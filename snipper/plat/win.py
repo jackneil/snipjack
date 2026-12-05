@@ -42,8 +42,12 @@ Windows, keys and the mouse
     cursor() -> (x, y)            Where the mouse is.
     set_cursor(x, y)              Move the mouse without clicking.
     beep()                        The system's warning sound.
-    flash(rect) -> handle|None    Show a white see-through tile over rect that never takes focus.
+    flash(rect, text=None) -> handle|None
+                                  Show a see-through tile that never takes focus: plain white over
+                                  rect, or with text, a small card of those words centered on rect.
     unflash(handle)               Take that tile down.
+    ocr(img) -> str               The words in a PIL image, lines joined top to bottom. Raises
+                                  core.OcrUnavailable(reason) when text can't be read here.
     alert(text, title)            A warning box that does not block the caller.
 
 Hotkeys and the tray
@@ -97,7 +101,7 @@ import traceback
 from ctypes import wintypes
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
 from .. import core
 
@@ -106,7 +110,7 @@ __all__ = [
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
     "window_at", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down", "press_paste", "press_enter", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "alert",
+    "set_cursor", "beep", "flash", "unflash", "alert", "ocr",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon",
@@ -246,6 +250,12 @@ user32.IsIconic.argtypes = [wintypes.HWND]
 user32.BringWindowToTop.argtypes = [wintypes.HWND]
 user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
 user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.restype = LRESULT
+gdi32 = ctypes.WinDLL("gdi32")
+gdi32.CreateFontW.argtypes = [ctypes.c_int] * 5 + [wintypes.DWORD] * 8 + [wintypes.LPCWSTR]
+gdi32.CreateFontW.restype = wintypes.HFONT
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 dwmapi = ctypes.WinDLL("dwmapi")
 dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
 dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
@@ -579,15 +589,35 @@ def beep():
     user32.MessageBeep(0x30)  # MB_ICONEXCLAMATION
 
 
-def flash(rect):
-    """A white see-through tile over rect that never takes focus; returns its handle or None."""
+_flash_fonts = {}  # flash tile -> the font it shows its words in
+
+
+def flash(rect, text=None):
+    """A see-through tile that never takes focus: plain white over rect, or a small card with
+    text centered on rect. Returns its handle or None."""
     left, top, right, bottom = rect
     ex_style = 0x08000000 | 0x80 | 0x20 | 0x8 | 0x80000  # noactivate, tool, click-through, topmost, layered
-    hwnd = user32.CreateWindowExW(ex_style, "STATIC", None, 0x80000000 | 0x6,  # WS_POPUP | SS_WHITERECT
-                                  left, top, right - left, bottom - top, None, None, None, None)
+    if text is None:
+        hwnd = user32.CreateWindowExW(ex_style, "STATIC", None, 0x80000000 | 0x6,  # WS_POPUP | SS_WHITERECT
+                                      left, top, right - left, bottom - top, None, None, None, None)
+        alpha, font = 110, None
+    else:
+        scale = system_dpi() / 96
+        width, height = int(380 * scale), int(56 * scale)
+        x, y = (left + right - width) // 2, (top + bottom - height) // 2
+        hwnd = user32.CreateWindowExW(ex_style, "STATIC", text, 0x80000000 | 0x800000 | 0x1 | 0x200,
+                                      x, y, width, height, None, None, None, None)  # popup, border, centered
+        alpha = 240
+        font = gdi32.CreateFontW(-int(15 * system_dpi() / 72), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+        if hwnd and font:
+            user32.SendMessageW(hwnd, 0x0030, font, 1)  # WM_SETFONT
     if not hwnd:
+        if font:
+            gdi32.DeleteObject(font)
         return None
-    user32.SetLayeredWindowAttributes(hwnd, 0, 110, 0x2)  # LWA_ALPHA
+    if font:
+        _flash_fonts[hwnd] = font
+    user32.SetLayeredWindowAttributes(hwnd, 0, alpha, 0x2)  # LWA_ALPHA
     user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
     return hwnd
 
@@ -596,6 +626,73 @@ def unflash(handle):
     """Take a flash tile down."""
     if handle:
         user32.DestroyWindow(handle)
+        font = _flash_fonts.pop(handle, None)
+        if font:
+            gdi32.DeleteObject(font)
+
+
+def ocr(img):
+    """The words in a PIL image, lines top to bottom, through Windows' own text reader
+    (Windows.Media.Ocr). Raises core.OcrUnavailable with a plain reason when it can't read.
+
+    >>> from PIL import ImageDraw, ImageFont
+    >>> img = Image.new("RGB", (540, 150), "white")
+    >>> draw = ImageDraw.Draw(img)
+    >>> font = ImageFont.truetype("segoeui.ttf", 40)
+    >>> draw.text((20, 10), "Magic Snipper 123", fill="black", font=font)
+    >>> draw.text((20, 80), "second line", fill="black", font=font)
+    >>> ocr(img)
+    'Magic Snipper 123\\nsecond line'
+    >>> ocr(Image.new("RGB", (200, 60), "white"))
+    ''
+    """
+    # the reader's blocking wait refuses to run on a thread in a single-threaded COM apartment,
+    # which the Tk thread is once the shell has been called, so it runs on a thread of its own
+    done = {}
+
+    def work():
+        try:
+            done["text"] = _ocr_here(img)
+        except BaseException as error:
+            done["error"] = error
+    worker = threading.Thread(target=work, name="snipper-ocr", daemon=True)
+    worker.start()
+    worker.join(30)
+    if worker.is_alive():
+        raise core.OcrUnavailable("the Windows text reader didn't answer.")
+    if "error" in done:
+        raise done["error"]
+    return done["text"]
+
+
+def _ocr_here(img):
+    try:
+        from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
+        from winrt.windows.media.ocr import OcrEngine
+        from winrt.windows.storage.streams import DataWriter
+    except ImportError:
+        raise core.OcrUnavailable("the Windows text reader isn't installed with this copy of the app.") from None
+    engine = OcrEngine.try_create_from_user_profile_languages()
+    if engine is None:
+        raise core.OcrUnavailable("Windows has no text-reading language installed. Add one under Settings, "
+                                  "Time and language, Language and region.")
+    factor = core.ocr_scale(img.width, img.height, OcrEngine.max_image_dimension)
+    if factor != 1:
+        img = img.resize((max(1, round(img.width * factor)), max(1, round(img.height * factor))),
+                         Image.Resampling.LANCZOS)
+    red, green, blue, alpha = img.convert("RGBA").split()
+    writer = DataWriter()
+    writer.write_bytes(Image.merge("RGBA", (blue, green, red, alpha)).tobytes())
+    bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8, img.width,
+                                                    img.height, BitmapAlphaMode.PREMULTIPLIED)
+    result = engine.recognize_async(bitmap).get()
+    lines = []
+    for line in result.lines:
+        words = list(line.words)
+        top = min((w.bounding_rect.y for w in words), default=0)
+        left = min((w.bounding_rect.x for w in words), default=0)
+        lines.append((top, left, line.text))
+    return core.join_lines(lines)
 
 
 def alert(text, title):

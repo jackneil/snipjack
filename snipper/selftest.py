@@ -17,7 +17,7 @@ import traceback
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
@@ -219,7 +219,7 @@ class SelfTest:
         """The 20 checks the personal tool had, in its order."""
         app, check, pump = self.app, self.check, self.pump
         vx, vy, _, _ = plat.virtual_screen()
-        check("all four hotkeys register", not app.hotkeys.failed, f"{', '.join(app.hotkeys.failed)} taken")
+        check("all the hotkeys register", not app.hotkeys.failed, f"{', '.join(app.hotkeys.failed)} taken")
         app.run("pick")
         pump(2, until=lambda: app.canvas is not None)
         pump(0.3)
@@ -434,6 +434,39 @@ class SelfTest:
               target.pastes and app.trace.get("click") == target.spot(),
               (target.pastes, app.trace.get("click"), target.spot(), app.status.get()))
 
+
+    def section_text(self):
+        """Copy as text reads the words in the area onto the clipboard."""
+        app, check, pump = self.app, self.check, self.pump
+        source = self.ensure_source()
+        source.show("Magic Snipper 123")
+        pump(0.4)
+        app.save(box=list(source.box()))
+        plat.clear_clipboard()
+        app.hotkeys.fake("text")
+        pump(0.3)
+        self.wait_idle()
+        got = plat.clipboard_text() or ""
+        check("Copy as text puts the words in the area on the clipboard", " ".join(got.split()) == "Magic Snipper 123",
+              (got, app.status.get()))
+        check("...and says how many characters it copied",
+              app.status.get() == "Copied 17 characters." and app.last_flash_text == "Copied 17 characters",
+              (app.status.get(), app.last_flash_text))
+        source.show("First line\nSecond line 42")
+        pump(0.4)
+        app.run("text")
+        self.wait_idle()
+        got = plat.clipboard_text() or ""
+        check("...lines come out top to bottom", [" ".join(line.split()) for line in got.splitlines()]
+              == ["First line", "Second line 42"], got)
+        source.show("")
+        pump(0.4)
+        app.run("text")
+        self.wait_idle()
+        check("an area with no words says so and leaves the clipboard alone",
+              app.status.get() == "No text found in the area." and plat.clipboard_text() == got,
+              (app.status.get(), plat.clipboard_text()))
+        source.show("Magic Snipper 123")
 
     def section_shortcuts(self):
         """Change a shortcut from the keys pressed; refused ones keep the old shortcut."""

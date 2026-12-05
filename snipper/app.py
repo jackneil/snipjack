@@ -38,6 +38,8 @@ class App:
         self.hotkeys = None
         self.tray = None
         self.last_flash = None
+        self.last_flash_text = None
+        self.flashing = None  # the flash on screen now, if any
         self.trace = {}  # what the paste sent and when, for the self-test
         self.test_hook = None  # the self-test's hand in the paste, called before each keystroke
         self.shown = None
@@ -222,7 +224,8 @@ class App:
             return
         try:
             {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
-             "paste": self.paste, "panel": self.show_panel, "show": self.show_picks}[action]()
+             "paste": self.paste, "panel": self.show_panel, "show": self.show_picks,
+             "text": self.copy_text}[action]()
         except Exception:
             log.error(traceback.format_exc())
             self._done(WENT_WRONG)
@@ -236,15 +239,26 @@ class App:
             self.show_panel()
 
     def _hide_panel_then(self, step, rects=None):
-        """Get the window out of the way when it covers what we copy or click."""
+        """Get the window, and any flash still showing, out of the way of what we copy or click."""
         self.reshow = False
+        wait = 80 if self._clear_flash() else 0  # a message card left on the area would be copied too
         if self.panel is not None and self.panel.state() == "normal" and (
                 rects is None or any(self._covers(rect) for rect in rects)):
             self.panel.withdraw()
             self.reshow = True
-            self.root.after(150, step)
+            wait = 150
+        if wait:
+            self.root.after(wait, step)
         else:
             step()
+
+    def _clear_flash(self, handle=None):
+        """Take down the flash on screen (only if it is still handle, when given); True if there was one."""
+        if self.flashing is None or (handle is not None and handle != self.flashing):
+            return False
+        plat.unflash(self.flashing)
+        self.flashing = None
+        return True
 
     def _covers(self, rect):
         p = self.panel
@@ -358,6 +372,29 @@ class App:
             self.flash(box)
             self._done("Copied.")
         self._hide_panel_then(copy, rects=[box])
+
+    def copy_text(self):
+        """Read the words in the area and put them on the clipboard as plain text."""
+        box = self.saved_box()
+        if box is None:
+            self.show_panel("Pick an area first.")
+            return
+        self.busy = True
+
+        def read():
+            image = plat.grab(box)
+            try:
+                text = plat.ocr(image)
+            except core.OcrUnavailable as reason:
+                self.flash(box, "Couldn't read the text")
+                self._done(f"Couldn't copy the text: {reason}")
+                return
+            said = core.copied_text_message(text)
+            if text.strip():
+                plat.text_to_clipboard(text)
+            self.flash(box, said)
+            self._done(f"{said}.")
+        self._hide_panel_then(read, rects=[box])
 
     def paste(self, image=None, on_done=None):
         """Copy the area (or send the given picture), click the paste spot, paste, and press Enter
@@ -541,12 +578,13 @@ class App:
         top.bind("<Escape>", close)
         self.root.after(int(seconds * 1000), close)
 
-    def flash(self, box):
-        """A quick white flash over the copied area that never takes focus."""
-        handle = plat.flash(box)
-        self.last_flash = handle
+    def flash(self, box, text=None):
+        """A quick white flash over the copied area, or a short message on it, that never takes focus."""
+        self._clear_flash()
+        handle = plat.flash(box, text)
+        self.last_flash, self.last_flash_text, self.flashing = handle, text, handle
         if handle:
-            self.root.after(180, lambda: plat.unflash(handle))
+            self.root.after(180 if text is None else 1600, lambda: self._clear_flash(handle))
 
     # -- the window --
 
@@ -647,6 +685,8 @@ class App:
             row=6, column=0, sticky="we", pady=(px(12), px(4)), ipady=px(4))
         ttk.Button(f, text="3.  Copy and paste now", command=lambda: self.run("paste")).grid(
             row=6, column=1, sticky="we", padx=(px(12), 0), pady=(px(12), px(4)), ipady=px(4))
+        ttk.Button(f, text="Copy as text", width=22, command=lambda: self.run("text")).grid(
+            row=7, column=0, sticky="we", pady=px(4), ipady=px(2))
         self.hint_text.set(core.shortcuts_hint(self.settings()["hotkeys"]))
         ttk.Label(f, textvariable=self.hint_text, foreground="#666", wraplength=wrap).grid(
             row=9, column=0, columnspan=2, sticky="w", pady=(px(10), 0))

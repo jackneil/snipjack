@@ -18,7 +18,7 @@ LOG_FILE = "snipper.log"
 ICON_FILE = "snipper.ico"
 
 HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch")
-ACTIVE_HOTKEYS = ("pick", "again", "paste", "panel")  # text and watch arrive with their features
+ACTIVE_HOTKEYS = ("pick", "again", "paste", "panel", "text")  # watch arrives with its feature
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
                    "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
 ACTION_NAMES = {"pick": "Pick a new area", "again": "Copy the area again", "paste": "Copy and paste now",
@@ -364,19 +364,22 @@ def _shown(hotkeys, action):
         return None
 
 
+_HINT_WORDS = (("paste", "copies and pastes"), ("again", "only copies"), ("text", "copies the words"),
+               ("watch", "watches the area"), ("pick", "picks a new area"))
+
+
 def shortcuts_hint(hotkeys):
     """The line under the panel's buttons that lists the shortcuts.
 
     >>> shortcuts_hint(DEFAULT_HOTKEYS)
-    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
+    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
     >>> shortcuts_hint({"paste": "ctrl+shift+f8"})
     'From anywhere: Ctrl+Shift+F8 copies and pastes. The tray icon opens this window.'
     >>> shortcuts_hint({})
     'The tray icon opens this window.'
     """
-    parts = [f"{shown} {what}" for action, what in (("paste", "copies and pastes"), ("again", "only copies"),
-                                                    ("pick", "picks a new area"))
-             if (shown := _shown(hotkeys, action))]
+    parts = [f"{shown} {what}" for action, what in _HINT_WORDS
+             if action in ACTIVE_HOTKEYS and (shown := _shown(hotkeys, action))]
     panel = _shown(hotkeys, "panel")
     tail = f"{panel} or the tray icon opens this window." if panel else "The tray icon opens this window."
     return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
@@ -390,6 +393,7 @@ def tray_menu(hotkeys):
     ("Show what's picked", 'show')
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
     ('Copy the area\\tCtrl+Alt+C', 'again')
+    ('Copy as text\\tCtrl+Alt+T', 'text')
     ('Pick a new area\\tCtrl+Alt+A', 'pick')
     None
     ('Quit Jacked Magic Snipper', 'quit')
@@ -400,8 +404,8 @@ def tray_menu(hotkeys):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
-            row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Pick a new area", "pick"),
-            None, (f"Quit {APP_NAME}", "quit")]
+            row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
+            row("Pick a new area", "pick"), None, (f"Quit {APP_NAME}", "quit")]
 
 
 # ---- settings v2 ----
@@ -620,6 +624,50 @@ def paste_options(settings):
     ((True, 1.0), (False, 7.0))
     """
     return bool(settings.get("enter", True)), clamp_delay(settings.get("delay", 1.0))
+
+
+# ---- reading text ----
+
+class OcrUnavailable(Exception):
+    """Text can't be read on this computer; str() is the reason in plain words."""
+
+
+def ocr_scale(width, height, max_side=10000):
+    """How much to scale a picture before reading text from it: small ones are doubled (the
+    reader misses small print), ones past the reader's size limit are shrunk to fit.
+
+    >>> ocr_scale(320, 40), ocr_scale(1500, 900), ocr_scale(20000, 500)
+    (2, 1, 0.5)
+    """
+    if max(width, height) > max_side:
+        return max_side / max(width, height)
+    if width * height < 1_000_000 and max(width, height) * 2 <= max_side:
+        return 2
+    return 1
+
+
+def join_lines(lines):
+    """Lines read from a picture, as (top, left, text), joined top to bottom.
+
+    >>> join_lines([(84, 22, "second line"), (25, 23, "Magic Snipper 123"), (25, 300, "right side")])
+    'Magic Snipper 123\\nright side\\nsecond line'
+    >>> join_lines([])
+    ''
+    """
+    return "\n".join(text for _top, _left, text in sorted(lines, key=lambda line: (line[0], line[1])))
+
+
+def copied_text_message(text):
+    """What Copy as text says it did.
+
+    >>> copied_text_message("abc"), copied_text_message("a" * 1234), copied_text_message("x")
+    ('Copied 3 characters', 'Copied 1,234 characters', 'Copied 1 character')
+    >>> copied_text_message("  \\n ")
+    'No text found in the area'
+    """
+    if not text.strip():
+        return "No text found in the area"
+    return f"Copied {len(text):,} character{'' if len(text) == 1 else 's'}"
 
 
 # ---- boxes and spots ----
