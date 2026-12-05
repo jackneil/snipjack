@@ -25,9 +25,13 @@ Windows, keys and the mouse
                                   "rect", "id"}; exe is the program's file name, rect a rect or None.
     foreground_window() -> id     The window that has the keyboard now.
     modifiers_down() -> bool      True while Ctrl, Alt, Shift, the Windows key or Enter is held.
-    press_paste()                 Send the paste keystroke (Ctrl+V) to whatever has focus.
-    press_enter()                 Send Enter to whatever has focus.
-    click(x, y)                   Move the mouse to a point and left-click there.
+    buttons_down() -> bool        True while a mouse button is held.
+    press_paste() -> bool         Send the paste keystroke (Ctrl+V) to whatever has focus, as one
+                                  uninterrupted burst. False when the OS refused it.
+    press_enter() -> bool         Send Enter the same way.
+    click(x, y) -> bool           Left-click at a point: the move and both button events go in as
+                                  one burst carrying the point, so a mouse the user moves meanwhile
+                                  can't pull the click elsewhere. False when the OS refused it.
     cursor() -> (x, y)            Where the mouse is.
     set_cursor(x, y)              Move the mouse without clicking.
     beep()                        The system's warning sound.
@@ -61,6 +65,13 @@ Icon
     window_icon(root, path)       Use that icon for every Tk window.
     promote_tray_icon(tooltip)    Windows 11 hides a new tray icon behind the arrow; show the one
                                   whose tooltip is this one. True when it found it.
+
+Self-test helpers (a platform may leave these out; the self-test then skips the checks that
+need them)
+    watch_clicks()                A `with` block whose .presses lists the screen point of every
+                                  left-button press as the OS processed it. Tk's own events are no
+                                  witness here: Tk can credit a press to whatever widget the pointer
+                                  is over when it reads the message.
 """
 import ctypes
 import io
@@ -81,11 +92,13 @@ from .. import core
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "grab",
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
-    "window_at", "foreground_window", "modifiers_down", "press_paste", "press_enter", "click", "cursor",
+    "window_at", "foreground_window", "modifiers_down", "buttons_down", "press_paste", "press_enter", "click",
+    "cursor",
     "set_cursor", "beep", "flash", "unflash", "alert",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon",
+    "watch_clicks",
 ]
 
 log = logging.getLogger("snipper")
@@ -107,7 +120,33 @@ _NAMED_VKS = {"space": 0x20, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "insert": 
               "right": 0x27, "down": 0x28}
 
 LRESULT = ctypes.c_ssize_t
+ULONG_PTR = ctypes.c_size_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0004
+MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_ABSOLUTE, KEYEVENTF_KEYUP = 0x4000, 0x8000, 0x0002
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD), ("wParamH", wintypes.WORD)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
 
 
 class WNDCLASSW(ctypes.Structure):
@@ -188,8 +227,8 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
-user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
@@ -307,28 +346,116 @@ def modifiers_down():
     return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in keys)
 
 
+def buttons_down():
+    """True while a mouse button is held."""
+    return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04))  # left, right, middle
+
+
+def _send(*events):
+    """Hand events to SendInput in one call, which the OS keeps together; True when all went in.
+
+    >>> ctypes.sizeof(INPUT)
+    40
+    >>> _send()
+    True
+    """
+    if not events:
+        return True
+    array = (INPUT * len(events))(*events)
+    return user32.SendInput(len(events), array, ctypes.sizeof(INPUT)) == len(events)
+
+
+def _key(vk, up=False):
+    return INPUT(type=1, ki=KEYBDINPUT(wVk=vk, dwFlags=KEYEVENTF_KEYUP if up else 0))  # INPUT_KEYBOARD
+
+
 def _press(*vks):
-    for vk in vks:
-        user32.keybd_event(vk, 0, 0, 0)
-    for vk in reversed(vks):
-        user32.keybd_event(vk, 0, 0x2, 0)  # KEYEVENTF_KEYUP
+    return _send(*[_key(vk) for vk in vks], *[_key(vk, up=True) for vk in reversed(vks)])
 
 
 def press_paste():
-    """Send Ctrl+V to whatever has focus."""
-    _press(VK_CONTROL, VK_V)
+    """Send Ctrl+V to whatever has focus; False when the OS refused it."""
+    return _press(VK_CONTROL, VK_V)
 
 
 def press_enter():
-    """Send Enter to whatever has focus."""
-    _press(VK_RETURN)
+    """Send Enter to whatever has focus; False when the OS refused it."""
+    return _press(VK_RETURN)
 
 
 def click(x, y):
-    """Move the mouse to (x, y) and left-click."""
-    user32.SetCursorPos(x, y)
-    user32.mouse_event(0x2, 0, 0, 0, 0)  # left down
-    user32.mouse_event(0x4, 0, 0, 0, 0)  # left up
+    """Left-click at (x, y). One SendInput call carries three events (move, press, release), each
+    with the point, and the cursor is pinned to that pixel while they go in, so neither the user's
+    mouse nor another program moving the cursor can pull the click elsewhere. (One event with all
+    the flags together is not enough: a low-level mouse hook saw 3 of 10 such presses land where
+    another thread had just moved the cursor.)"""
+    nx, ny = core.absolute_coords(x, y, virtual_screen())
+    where = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+
+    def mouse(flags):
+        return INPUT(type=0, mi=MOUSEINPUT(dx=nx, dy=ny, dwFlags=flags))  # INPUT_MOUSE
+    pin = wintypes.RECT(x, y, x + 1, y + 1)
+    user32.ClipCursor(ctypes.byref(pin))
+    try:
+        return _send(mouse(where), mouse(where | MOUSEEVENTF_LEFTDOWN), mouse(where | MOUSEEVENTF_LEFTUP))
+    finally:
+        user32.ClipCursor(None)
+
+
+_HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class _MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+user32.SetWindowsHookExW.restype = wintypes.HHOOK
+user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+user32.CallNextHookEx.restype = LRESULT
+user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+user32.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
+
+
+class watch_clicks:
+    """Self-test helper: while open, .presses lists the screen point of every left-button press
+    as the OS itself processes it (a low-level mouse hook on its own thread). Use as a `with`."""
+
+    def __init__(self):
+        self.presses = []
+        self._proc = _HOOKPROC(self._hook)
+        self._ready = threading.Event()
+        self._thread_id = None
+        self._thread = threading.Thread(target=self._loop, name="snipper-click-watch", daemon=True)
+
+    def _hook(self, code, wparam, lparam):
+        if code == 0 and wparam == 0x201:  # WM_LBUTTONDOWN
+            info = ctypes.cast(lparam, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
+            self.presses.append((info.pt.x, info.pt.y))
+        return user32.CallNextHookEx(None, code, wparam, lparam)
+
+    def _loop(self):
+        hook = user32.SetWindowsHookExW(14, self._proc, kernel32.GetModuleHandleW(None), 0)  # WH_MOUSE_LL
+        self._thread_id = kernel32.GetCurrentThreadId()
+        self._ready.set()
+        msg = wintypes.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                pass
+        finally:
+            if hook:
+                user32.UnhookWindowsHookEx(hook)
+
+    def __enter__(self):
+        self._thread.start()
+        self._ready.wait(2)
+        return self
+
+    def __exit__(self, *_exc):
+        if self._thread_id:
+            user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+            self._thread.join(2)
 
 
 def cursor():

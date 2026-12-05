@@ -30,6 +30,8 @@ def parse_args(argv=None):
                         help="check everything on this desktop and exit; uses the instance selftest and a "
                              "temporary data folder unless told otherwise")
     parser.add_argument("--shot", metavar="PATH", help="with --selftest, save a picture of the window here")
+    parser.add_argument("--checks", metavar="NAMES",
+                        help="with --selftest, run only these sections (comma separated)")
     parser.add_argument("--import-settings", metavar="PATH",
                         help="copy the picks from an old settings.json into this copy's settings, and exit")
     parser.add_argument("--instance", metavar="NAME",
@@ -57,19 +59,27 @@ def import_v1(src, folder):
     0
     >>> json.loads((folder / "new" / "settings.json").read_text())["spot"]
     {'x': 5, 'y': 6}
+    >>> _ = old.write_text(json.dumps({"enter": False, "tray_promoted": True}))
+    >>> import_v1(old, folder / "new")
+    Copied enter from old.json. Left out whether the tray icon was shown: this app's tray icon is new to Windows, so it gets shown once on its own.
+    0
+    >>> json.loads((folder / "new" / "settings.json").read_text())["tray_promoted"]
+    False
     >>> import_v1(folder / "missing.json", folder / "new")
     2
     """
     dest = Path(folder) / core.SETTINGS_FILE
     try:
-        carried = core.import_settings(src, dest)
+        carried, left_out = core.import_settings(src, dest)
     except (OSError, ValueError) as error:
         print(f"Couldn't import {src}: {error}", file=sys.stderr)
         return 2
     if not carried:
         print(f"{Path(src).name} had nothing to carry over.")
         return 1
-    print(f"Copied {core.join_words(carried)} from {Path(src).name}.")
+    note = (" Left out whether the tray icon was shown: this app's tray icon is new to Windows, "
+            "so it gets shown once on its own." if left_out else "")
+    print(f"Copied {core.join_words(carried)} from {Path(src).name}.{note}")
     return 0
 
 
@@ -116,7 +126,7 @@ def run(args, folder):
     if args.selftest:
         from . import selftest
         try:
-            return selftest.run(root, app, args.shot)
+            return selftest.run(root, app, args.shot, args.checks)
         finally:
             root.destroy()
     app.start_background()

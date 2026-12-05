@@ -22,7 +22,7 @@ ACTIVE_HOTKEYS = ("pick", "again", "paste", "panel")  # text and watch arrive wi
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
                    "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
 NESTED = ("hotkeys", "history", "watch", "updates")
-V1_KEYS = ("box", "spot", "target", "enter", "delay", "tray_promoted")
+IMPORT_KEYS = ("box", "spot", "target", "enter", "delay")  # tray_promoted stays behind: own tray entry
 
 MODIFIERS = ("ctrl", "alt", "shift", "cmd")  # cmd is the Windows key on Windows, Command on a Mac
 _MOD_ALIASES = {"ctrl": "ctrl", "control": "ctrl", "alt": "alt", "option": "alt", "opt": "alt",
@@ -350,15 +350,16 @@ def _spot_dict(value):
 
 
 def migrate_v1(old):
-    """Settings v2 from the old v1 dict: carries box, spot, target, enter, delay and
-    tray_promoted, and nothing else.
+    """Settings v2 from the old v1 dict: carries box, spot, target, enter and delay, and
+    nothing else. tray_promoted stays behind on purpose: this app's tray icon is a new entry
+    in Windows' list, so it has to be shown once on its own.
 
     >>> v1 = {"box": [10, 20, 330, 260], "spot": [500, 600], "enter": False, "delay": 2.5,
     ...       "target": {"exe": "notepad.exe", "cls": "Notepad", "title": "x"}, "tray_promoted": True,
     ...       "something": 1}
     >>> v2 = migrate_v1(v1)
     >>> v2["version"], v2["box"], v2["spot"], v2["enter"], v2["delay"], v2["tray_promoted"]
-    (2, [10, 20, 330, 260], {'x': 500, 'y': 600}, False, 2.5, True)
+    (2, [10, 20, 330, 260], {'x': 500, 'y': 600}, False, 2.5, False)
     >>> v2["target"]
     {'exe': 'notepad.exe', 'cls': 'Notepad', 'title': 'x', 'rect': None}
     >>> "something" in v2, v2["hotkeys"] == DEFAULT_HOTKEYS
@@ -382,8 +383,6 @@ def migrate_v1(old):
         new["enter"] = bool(old["enter"])
     if "delay" in old:
         new["delay"] = clamp_delay(old["delay"])
-    if "tray_promoted" in old:
-        new["tray_promoted"] = bool(old["tray_promoted"])
     return new
 
 
@@ -467,20 +466,22 @@ def update_settings(path, **changes):
 
 def import_settings(src, dest):
     """Carry the picks from a v1 settings.json at src into the v2 file at dest. Settings
-    already at dest that v1 never had (hotkeys and the rest) are kept. Returns the keys
-    carried. Raises OSError when src can't be read, ValueError when it is not settings.
+    already at dest that v1 never had (hotkeys and the rest) are kept, and tray_promoted is
+    never carried. Returns (keys carried, keys left out). Raises OSError when src can't be
+    read, ValueError when it is not settings.
 
     >>> import tempfile
     >>> folder = Path(tempfile.mkdtemp())
     >>> old = folder / "old.json"
-    >>> _ = old.write_text(json.dumps({"box": [1, 2, 30, 40], "spot": [5, 6], "enter": False, "junk": 1}))
+    >>> _ = old.write_text(json.dumps({"box": [1, 2, 30, 40], "spot": [5, 6], "enter": False,
+    ...                                "tray_promoted": True, "junk": 1}))
     >>> dest = folder / "new" / "settings.json"
     >>> save_settings(dest, {"version": 2, "hotkeys": {"pick": "ctrl+shift+q"}})
     >>> import_settings(old, dest)
-    ['box', 'spot', 'enter']
+    (['box', 'spot', 'enter'], ['tray_promoted'])
     >>> s = load_settings(dest)
-    >>> s["box"], s["spot"], s["enter"], s["hotkeys"]["pick"], "junk" in s
-    ([1, 2, 30, 40], {'x': 5, 'y': 6}, False, 'ctrl+shift+q', False)
+    >>> s["box"], s["spot"], s["enter"], s["hotkeys"]["pick"], s["tray_promoted"], "junk" in s
+    ([1, 2, 30, 40], {'x': 5, 'y': 6}, False, 'ctrl+shift+q', False, False)
     >>> _ = old.write_text("[1, 2]")
     >>> import_settings(old, dest)
     Traceback (most recent call last):
@@ -491,11 +492,12 @@ def import_settings(src, dest):
     if not isinstance(raw, dict):
         raise ValueError("that file does not hold settings")
     picked = normalize(raw)
-    carried = [key for key in V1_KEYS if key in raw]
+    carried = [key for key in IMPORT_KEYS if key in raw]
+    left_out = [key for key in ("tray_promoted",) if key in raw]
     settings = load_settings(dest)
     settings.update({key: picked[key] for key in carried})
     save_settings(dest, settings)
-    return carried
+    return carried, left_out
 
 
 def clamp_delay(value, fallback=1.0):
@@ -580,6 +582,21 @@ def drag_box(start, end, origin=(0, 0), min_size=3):
     if right - left < min_size or bottom - top < min_size:
         return None
     return left + origin[0], top + origin[1], right + origin[0], bottom + origin[1]
+
+
+def absolute_coords(x, y, screen):
+    """A screen point as the 0..65535 numbers a synthetic absolute mouse event takes across the
+    whole virtual screen. Windows maps n back to left + floor(n * width / 65536), so round up.
+
+    >>> screen = (-1080, 0, 4520, 2112)
+    >>> absolute_coords(-1080, 0, screen), absolute_coords(508, 601, screen)
+    ((0, 0), (23025, 18650))
+    >>> nx, ny = absolute_coords(3439, 2111, screen)
+    >>> -1080 + nx * 4520 // 65536, ny * 2112 // 65536
+    (3439, 2111)
+    """
+    vx, vy, vw, vh = screen
+    return ((x - vx) * 65536 + vw - 1) // vw, ((y - vy) * 65536 + vh - 1) // vh
 
 
 def spot_offset(point, rect):

@@ -7,6 +7,7 @@ import traceback
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
+from types import SimpleNamespace
 
 from PIL import ImageTk
 
@@ -17,6 +18,7 @@ log = logging.getLogger("snipper")
 HINT_AREA = "Drag a box over what you want to copy.  Esc or right-click cancels."
 HINT_SPOT = "Click the box you want it pasted into.  Esc or right-click cancels."
 WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
+MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
 
 
 class App:
@@ -37,6 +39,7 @@ class App:
         self.tray = None
         self.last_flash = None
         self.trace = {}  # what the paste sent and when, for the self-test
+        self.test_hook = None  # the self-test's hand in the paste, called before each keystroke
         self.shown = None
         self.testing = testing  # in the self-test, the picker only takes the test's own events
         self.status = tk.StringVar(master=root, value="")
@@ -172,11 +175,16 @@ class App:
         self._hide_panel_then(lambda: self.overlay("point", HINT_SPOT, chosen))
 
     def _save_spot(self, point):
+        target = self.remember_spot(point)
+        self._done(f"Paste spot saved: {core.describe(target)}.")
+
+    def remember_spot(self, point):
+        """Save point as the paste spot, with the window under it; returns that window."""
         target = plat.window_at(*point)
         if target:
             target.pop("id")
         self.save(spot={"x": point[0], "y": point[1]}, target=target)
-        self._done(f"Paste spot saved: {core.describe(target)}.")
+        return target
 
     def overlay(self, mode, hint, chosen):
         """Freeze the screen; mode 'box' takes a dragged box, 'point' a click."""
@@ -254,56 +262,103 @@ class App:
             self._done("Copied.")
         self._hide_panel_then(copy, rects=[box])
 
-    def paste(self):
+    def paste(self, image=None, on_done=None):
+        """Copy the area (or send the given picture), click the paste spot, paste, and press Enter
+        when that's on. on_done(pasted) runs at the end, whichever way it ends."""
         box = self.saved_box()
         spot, target = self.saved_spot()
-        if box is None or spot is None or not target:
+        if (image is None and box is None) or spot is None or not target:
             self.show_panel("Pick an area and a paste spot first.")
+            if on_done:
+                on_done(False)
             return
         self.busy = True
-        x, y = spot
-        deadline = time.time() + 3
-        self._hide_panel_then(lambda: self._paste_when_keys_up(box, spot, target, deadline),
-                              rects=[box, (x, y, x + 1, y + 1)])
-
-    def _paste_when_keys_up(self, box, spot, target, deadline):
-        if plat.modifiers_down():  # the hotkey's own Ctrl and Alt are probably still held
-            if time.time() < deadline:
-                self.root.after(30, lambda: self._paste_when_keys_up(box, spot, target, deadline))
-            else:
-                self._done("Didn't paste: a Ctrl, Alt, Shift or Windows key stayed down.")
-            return
-        now = plat.window_at(*spot)
-        if not core.same_window_kind(now, target):
-            plat.beep()
-            self.reshow = True
-            self._done(f"Didn't paste: the paste spot is over {core.describe(now)} now, "
-                       f"not {core.describe(target)}. Pick the spot again.")
-            return
-        plat.image_to_clipboard(plat.grab(box))
+        self.trace = {}
         enter, delay = self.options()
-        back = plat.cursor()
-        plat.click(*spot)
-        where = core.describe(now)
+        job = SimpleNamespace(box=box, image=image, spot=spot, target=target, deadline=time.time() + 3,
+                              enter=enter, delay=delay, on_done=on_done, window=None, where="", point=None,
+                              back=None, mouse_back=False, pasted=False, text_put=False)
+        rects = [(spot[0], spot[1], spot[0] + 1, spot[1] + 1)] + ([box] if image is None else [])
+        self._hide_panel_then(lambda: self._paste_when_keys_up(job), rects=rects)
 
-        def paste_keys():
-            plat.press_paste()
-            plat.set_cursor(*back)
-            self.trace.update(paste=time.time(), restored=back)
-            if enter:
-                self.root.after(int(delay * 1000), send_enter)
+    def _paste_when_keys_up(self, job):
+        if plat.modifiers_down() or plat.buttons_down():  # the hotkey's own Ctrl and Alt are probably still held
+            if time.time() < job.deadline:
+                self.root.after(30, lambda: self._paste_when_keys_up(job))
             else:
-                self._done(f"Pasted into {where}.")
+                self._paste_end(job, "Didn't paste: a key or mouse button stayed down.")
+            return
+        if not self._paste_window(job):
+            return
+        if job.image is None:
+            job.image = plat.grab(job.box)
+        plat.image_to_clipboard(job.image)
+        job.back = plat.cursor()
+        self.trace.update(back=job.back, click=job.point)
+        if not plat.click(*job.point):
+            self._paste_end(job, "Didn't paste: Windows refused the click.", alert=True)
+            return
+        self.root.after(200, lambda: self._paste_step(job, "image"))
 
-        def send_enter():
-            if plat.foreground_window() != now["id"]:
-                self._done(f"Pasted into {where}, but skipped Enter: another window took over.")
-                return
+    def _paste_window(self, job):
+        """Find the window the paste goes to and the point to click in it, or refuse and say why."""
+        now = plat.window_at(*job.spot)
+        if not core.same_window_kind(now, job.target):
+            self._paste_end(job, f"Didn't paste: the paste spot is over {core.describe(now)} now, "
+                                 f"not {core.describe(job.target)}. Pick the spot again.", alert=True)
+            return False
+        job.window, job.where, job.point = now, core.describe(now), job.spot
+        return True
+
+    def _in_front(self, job, step):
+        """True when the paste's window still has the keyboard; otherwise end the paste and say so."""
+        if self.test_hook is not None:
+            self.test_hook(step)
+        if plat.foreground_window() == job.window["id"]:
+            return True
+        self._paste_end(job, {
+            "image": "The paste spot's window wasn't in front, so nothing was pasted.",
+            "enter": f"Pasted into {job.where}, but skipped Enter: another window took over.",
+        }[step], alert=step == "image")
+        return False
+
+    def _paste_step(self, job, step):
+        if not self._in_front(job, step):
+            return
+        if step == "image":
+            plat.press_paste()
+            job.pasted = True
+            self.trace["paste"] = time.time()
+            self._mouse_back(job)
+            if job.enter:
+                self.root.after(int(job.delay * 1000), lambda: self._paste_step(job, "enter"))
+            else:
+                self._paste_end(job, f"Pasted into {job.where}.")
+        elif step == "enter":
             plat.press_enter()
             self.trace["enter"] = time.time()
-            self._done(f"Pasted into {where} and pressed Enter.")
+            self._paste_end(job, f"Pasted into {job.where} and pressed Enter.")
 
-        self.root.after(200, paste_keys)
+    def _mouse_back(self, job):
+        if job.back is not None and not job.mouse_back:
+            plat.set_cursor(*job.back)
+            job.mouse_back = True
+            self.trace["restored"] = job.back
+
+    def _paste_end(self, job, status, alert=False):
+        """The one way out of a paste: mouse back, picture back on the clipboard, busy cleared."""
+        self._mouse_back(job)
+        if job.text_put:  # give the target a moment to read the text before the picture goes back
+            job.text_put = False
+            self.root.after(MESSAGE_WAIT_MS, lambda: (plat.image_to_clipboard(job.image),
+                                                      self._paste_end(job, status, alert)))
+            return
+        if alert:
+            plat.beep()
+            self.reshow = True
+        self._done(status)
+        if job.on_done:
+            job.on_done(job.pasted)
 
     def show_picks(self, seconds=4):
         """Outline the copy area and ring the paste spot, so the user can see what's picked."""

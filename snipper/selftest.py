@@ -4,40 +4,192 @@ It runs as its own instance in a temporary data folder, so it never touches the 
 lock or tray icon of a copy that is already running. Its hotkeys are combos an everyday
 copy does not use, and it presses them by posting the hotkey message to the app's hotkey
 thread, so a person's keyboard is never needed. The picker ignores real mouse and key
-events while the test runs; the paste checks do move the mouse and send Ctrl+V and Enter
-to the test's own window.
+events while the test runs; the paste checks do move the mouse and send Ctrl+V and Enter,
+always to the test's own windows.
+
+Sections run in order; --checks picks some of them. A watchdog ends the run if it hangs.
 """
+import os
+import threading
 import time
 import tkinter as tk
+import traceback
 
 from . import core, plat
 
-TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7",
-                "paste": "ctrl+alt+shift+f8", "panel": "ctrl+alt+shift+f9"}
-HELD_COMBO = "ctrl+alt+shift+f10"  # a helper holds this one, to prove a taken combo is reported
+SECTIONS = ("base", "instance", "click")
+TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
+                "panel": "ctrl+alt+shift+f9", "text": "ctrl+alt+shift+f10", "watch": "ctrl+alt+shift+f11"}
+HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
 OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
+TIME_LIMIT_S = 300
 
 
-def run(root, app, shot_path=None):
-    results = []
+class Target:
+    """A test window with a text box that records the clicks, pastes and Enters that reach it."""
 
-    def check(name, ok, detail=""):
-        results.append(bool(ok))
+    def __init__(self, root, title, geometry):
+        self.win = tk.Toplevel(root)
+        self.win.title(title)
+        self.win.attributes("-topmost", True)
+        self.win.geometry(geometry)
+        self.text = tk.Text(self.win)
+        self.text.pack(fill="both", expand=True)
+        self.pastes, self.enters, self.clicks = [], [], []
+        self.text.bind("<Control-v>", self._paste)
+        self.text.bind("<Return>", self._enter)
+        self.text.bind("<Button-1>", lambda e: self.clicks.append((e.x_root, e.y_root)), add="+")
+
+    def _paste(self, _event):
+        words = plat.clipboard_text()
+        self.pastes.append((time.time(), words))
+        if words:
+            self.text.insert("insert", words)
+        return "break"
+
+    def _enter(self, _event):
+        self.enters.append(time.time())
+        return "break"
+
+    def clear(self):
+        self.pastes.clear()
+        self.enters.clear()
+        self.clicks.clear()
+        self.text.delete("1.0", "end")
+
+    def spot(self):
+        return self.win.winfo_rootx() + 200, self.win.winfo_rooty() + 70
+
+    def rect(self):
+        x, y = self.win.winfo_rootx(), self.win.winfo_rooty()
+        return x, y, x + self.win.winfo_width(), y + self.win.winfo_height()
+
+
+class Decoy:
+    """A small window that only counts clicks: where a stray click would land."""
+
+    def __init__(self, root, geometry):
+        self.win = tk.Toplevel(root)
+        self.win.title("Jacked Magic Snipper self-test decoy")
+        self.win.attributes("-topmost", True)
+        self.win.geometry(geometry)
+        self.clicks = []
+        pad = tk.Frame(self.win, bg="#ffe9a8")
+        pad.pack(fill="both", expand=True)
+        pad.bind("<Button-1>", lambda e: self.clicks.append((e.x_root, e.y_root)))
+
+    def center(self):
+        return (self.win.winfo_rootx() + self.win.winfo_width() // 2,
+                self.win.winfo_rooty() + self.win.winfo_height() // 2)
+
+
+class SelfTest:
+    def __init__(self, root, app, shot_path=None, only=None):
+        self.root, self.app, self.shot_path = root, app, shot_path
+        self.only = [s.strip() for s in only.split(",") if s.strip()] if only else None
+        self.results = []
+        self.target = None
+        self.helpers = []  # hotkey threads and windows to take down at the end
+
+    # -- the basics --
+
+    def check(self, name, ok, detail=""):
+        self.results.append(bool(ok))
         print(("PASS " if ok else "FAIL ") + name + ("" if ok else f" ({detail})"), flush=True)
 
-    def pump(seconds, until=lambda: False):
+    def pump(self, seconds, until=lambda: False):
         end = time.time() + seconds
         while time.time() < end and not until():
-            root.update()
+            self.root.update()
             time.sleep(0.02)
 
-    app.testing = True
-    app.save(hotkeys=dict(app.settings()["hotkeys"], **TEST_HOTKEYS))
-    app.start_background()
-    saved_text = plat.clipboard_text()
-    vx, vy, _, _ = plat.virtual_screen()
-    target = holder = probe = None
-    try:
+    def shot(self, suffix, rect):
+        if self.shot_path:
+            plat.grab(rect).save(self.shot_path.replace(".png", f"{suffix}.png"))
+
+    def window_shot(self, suffix, win):
+        left, top = win.winfo_rootx() - 8, win.winfo_rooty() - 32
+        self.shot(suffix, (left, top, left + win.winfo_width() + 16, top + win.winfo_height() + 40))
+
+    def ensure_target(self):
+        if self.target is None:
+            self.target = Target(self.root, "Jacked Magic Snipper self-test target", "760x300+300+500")
+            self.pump(0.5)
+        return self.target
+
+    def aim(self, box=None):
+        """Point the paste spot at the target's text box (and the copy area at box) without the picker."""
+        target = self.ensure_target()
+        target.win.lift()
+        self.pump(0.2)
+        self.app.remember_spot(target.spot())
+        if box is not None:
+            self.app.save(box=list(box))
+
+    def wait_idle(self, seconds=5):
+        self.pump(seconds, until=lambda: not self.app.busy)
+
+    # -- running it --
+
+    def run(self):
+        unknown = [s for s in self.only or [] if s not in SECTIONS]
+        if unknown:
+            print(f"FAIL unknown sections: {', '.join(unknown)} (known: {', '.join(SECTIONS)})", flush=True)
+            return 1
+        watchdog = threading.Timer(TIME_LIMIT_S, self._out_of_time)
+        watchdog.daemon = True
+        watchdog.start()
+        app = self.app
+        app.testing = True
+        app.save(hotkeys=dict(app.settings()["hotkeys"], **TEST_HOTKEYS))
+        app.start_background()
+        saved_text = plat.clipboard_text()
+        try:
+            for name in SECTIONS:
+                if self.only is None or name in self.only:
+                    try:
+                        getattr(self, f"section_{name}")()
+                    except Exception:
+                        self.check(f"the {name} section ran to its end", False,
+                                   traceback.format_exc().strip().splitlines()[-1])
+                        print(traceback.format_exc(), flush=True)
+                    finally:
+                        app.test_hook = None
+        finally:
+            self.clean_up(saved_text)
+            watchdog.cancel()
+        print(f"{sum(self.results)} of {len(self.results)} checks passed", flush=True)
+        return 0 if self.results and all(self.results) else 1
+
+    def clean_up(self, saved_text):
+        app = self.app
+        if app.canvas is not None:
+            app.canvas.winfo_toplevel().destroy()
+        for helper in reversed(self.helpers):
+            try:
+                helper.stop() if hasattr(helper, "stop") else helper.destroy()
+            except Exception:
+                pass
+        if self.target is not None:
+            self.target.win.destroy()
+        app.stop_background()
+        if saved_text is not None:
+            plat.text_to_clipboard(saved_text)
+
+    def _out_of_time(self):
+        print(f"FAIL the self-test ran past its {TIME_LIMIT_S} second limit and was stopped", flush=True)
+        try:
+            if self.app.tray is not None:
+                self.app.tray.remove()
+        finally:
+            os._exit(3)
+
+    # -- sections --
+
+    def section_base(self):
+        """The 20 checks the personal tool had, in its order."""
+        app, check, pump = self.app, self.check, self.pump
+        vx, vy, _, _ = plat.virtual_screen()
         check("all four hotkeys register", not app.hotkeys.failed, f"{', '.join(app.hotkeys.failed)} taken")
         app.run("pick")
         pump(2, until=lambda: app.canvas is not None)
@@ -61,18 +213,8 @@ def run(root, app, shot_path=None):
         check("the flash leaves focus where it was", plat.foreground_window() == before)
         pump(0.4)
 
-        target = tk.Toplevel(root)
-        target.title("Jacked Magic Snipper self-test target")
-        target.attributes("-topmost", True)
-        target.geometry("760x300+300+500")
-        text = tk.Text(target)
-        text.pack(fill="both", expand=True)
-        got = {}
-        text.bind("<Control-v>", lambda e: got.setdefault("paste", time.time()) and "break")
-        text.bind("<Return>", lambda e: got.setdefault("enter", time.time()) and "break")
-        pump(0.5)
-        cx, cy = target.winfo_rootx() + 200, target.winfo_rooty() + 70
-
+        target = self.ensure_target()
+        cx, cy = target.spot()
         app.run("spot")
         pump(2, until=lambda: app.canvas is not None)
         pump(0.3)
@@ -88,35 +230,34 @@ def run(root, app, shot_path=None):
         back = plat.cursor()
         plat.clear_clipboard()
         app.hotkeys.fake("paste")
-        pump(4, until=lambda: "enter" in got and not app.busy)
-        check("the paste hotkey clicks the spot and pastes", "paste" in got, got)
+        pump(4, until=lambda: target.enters and not app.busy)
+        check("the paste hotkey clicks the spot and pastes", target.pastes, target.pastes)
         sent = app.trace
-        check("...then presses Enter after the wait", "enter" in got and "enter" in sent and "paste" in sent
-              and sent["enter"] - sent["paste"] >= 0.39, (got, sent))
+        check("...then presses Enter after the wait", target.enters and "enter" in sent and "paste" in sent
+              and sent["enter"] - sent["paste"] >= 0.39, (target.enters, sent))
         check("...with the area on the clipboard", plat.clipboard_image_size() == (320, 240),
               plat.clipboard_image_size())
         check("...and puts the mouse back", sent.get("restored") == back, (sent.get("restored"), back))
 
-        tx, ty = target.winfo_rootx(), target.winfo_rooty()
+        tx, ty, tr, tb = target.rect()
         real_box = app.settings()["box"]
         app.save(box=[tx + 30, ty + 130, tx + 250, ty + 270])
         app.run("show")
         pump(1, until=lambda: app.shown is not None)
         pump(0.4)
         check("Show what's picked draws the box and the ring", app.shown is not None)
-        if shot_path and app.shown is not None:
-            plat.grab((tx, ty, tx + target.winfo_width(), ty + target.winfo_height())).save(
-                shot_path.replace(".png", "_show.png"))
+        if app.shown is not None:
+            self.shot("_show", (tx, ty, tr, tb))
         pump(5, until=lambda: app.shown is None and not app.busy)
         check("...and takes it down by itself", app.shown is None and not app.busy)
         app.save(box=real_box)
 
-        got.clear()
+        target.clear()
         app.save(target=dict(saved_target or {}, cls="SomeOtherApp"))
         app.hotkeys.fake("paste")
         pump(1.5, until=lambda: not app.busy and app.status.get().startswith("Didn't"))
         pump(0.5)
-        check("a different window under the spot gets nothing", not got, got)
+        check("a different window under the spot gets nothing", not target.pastes, target.pastes)
         check("...and the window says why", app.status.get().startswith("Didn't paste"), app.status.get())
         check("the Jacked Magic Snipper window opens", app.panel is not None and app.panel.state() == "normal")
         check("the tray icon shows", app.tray is not None and app.tray.added)
@@ -126,10 +267,14 @@ def run(root, app, shot_path=None):
             app.tray.fake_click()
             pump(2, until=lambda: app.panel.state() == "normal")
             check("clicking the tray icon opens the window", app.panel.state() == "normal")
+        app.save(target=saved_target)
 
-        # the instance profile: a taken combo, its own lock, its own show event
+    def section_instance(self):
+        """A taken combo, its own lock, its own show event."""
+        app, check, pump = self.app, self.check, self.pump
         holder = plat.start_hotkeys([("watch", HELD_COMBO)], lambda action: None)
         probe = plat.start_hotkeys([("watch", HELD_COMBO)], lambda action: None)
+        self.helpers += [holder, probe]
         app.report_hotkeys(probe.failed)
         said = core.taken_message([HELD_COMBO])
         app.show_panel()
@@ -142,33 +287,77 @@ def run(root, app, shot_path=None):
               not holder.failed and probe.failed == [HELD_COMBO] and in_status
               and said in logged and app.keys_label.winfo_ismapped(),
               (holder.failed, probe.failed, in_status, said in logged, app.keys_label.winfo_ismapped()))
+        app.report_hotkeys([])
         check("this copy holds its own instance lock, apart from the everyday copy's",
               not plat.claim_instance(app.names["mutex"])
               and app.names["mutex"] not in (OLD_MUTEX, core.instance_names("main")["mutex"]),
               app.names["mutex"])
-        if app.panel is not None:
-            app.panel.withdraw()
-            pump(0.3)
-            signalled = plat.signal_show(app.names["show_event"])
-            pump(2, until=lambda: app.panel.state() == "normal")
-            check("a second launch opens the window", signalled and app.panel.state() == "normal",
-                  (signalled, app.panel.state()))
+        app.panel.withdraw()
+        pump(0.3)
+        signalled = plat.signal_show(app.names["show_event"])
+        pump(2, until=lambda: app.panel.state() == "normal")
+        check("a second launch opens the window", signalled and app.panel.state() == "normal",
+              (signalled, app.panel.state()))
+        self.window_shot("", app.panel)
 
-        if shot_path and app.panel is not None:
-            pump(0.4)
-            p = app.panel
-            left, top = p.winfo_rootx() - 8, p.winfo_rooty() - 32
-            plat.grab((left, top, left + p.winfo_width() + 16, top + p.winfo_height() + 40)).save(shot_path)
-    finally:
-        if app.canvas is not None:
-            app.canvas.winfo_toplevel().destroy()
-        if target is not None:
-            target.destroy()
-        for helper in (probe, holder):
-            if helper is not None:
-                helper.stop()
-        app.stop_background()
-        if saved_text is not None:
-            plat.text_to_clipboard(saved_text)
-    print(f"{sum(results)} of {len(results)} checks passed", flush=True)
-    return 0 if results and all(results) else 1
+    def section_click(self):
+        """The click lands on the spot even while the real mouse is moved, and a paste whose window
+        lost the front sends nothing."""
+        app, check, pump = self.app, self.check, self.pump
+        target = self.ensure_target()
+        tx, ty, _, _ = target.rect()
+        self.aim(box=(tx + 30, ty + 130, tx + 250, ty + 270))
+        app.save(enter=False)
+        decoy = Decoy(self.root, "300x200+1500+500")
+        self.helpers.append(decoy.win)
+        pump(0.4)
+        parked = decoy.center()
+        jiggling = threading.Event()
+        jiggling.set()
+        rounds = []
+
+        def jiggle():
+            while jiggling.is_set():
+                plat.set_cursor(*parked)
+                time.sleep(0.002)
+        if not hasattr(plat, "watch_clicks"):
+            check("the paste click lands on the spot while the mouse is pulled elsewhere", False,
+                  "this platform has no click witness")
+            return
+        mover = threading.Thread(target=jiggle, daemon=True)
+        mover.start()
+        try:
+            # the OS's own record of each press is the witness: Tk can credit a press to whichever
+            # of its widgets the pointer is over when it reads the message
+            with plat.watch_clicks() as witness:
+                for _ in range(3):
+                    witness.presses.clear()
+                    app.hotkeys.fake("paste")
+                    pump(0.3)
+                    self.wait_idle()
+                    rounds.append((app.trace.get("click"), list(witness.presses)))
+        finally:
+            jiggling.clear()
+            mover.join(1)
+        check("the paste click lands on the spot while the mouse is pulled elsewhere, 3 times out of 3",
+              all(point is not None and got == [point] for point, got in rounds), rounds)
+
+        target.clear()
+
+        def steal(step):
+            if step == "image":
+                decoy.win.focus_force()
+                decoy.win.update()
+        app.test_hook = steal
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        app.test_hook = None
+        check("a paste whose window lost the front sends nothing and says so",
+              app.status.get() == "The paste spot's window wasn't in front, so nothing was pasted."
+              and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
+              (app.status.get(), target.pastes, app.trace))
+
+
+def run(root, app, shot_path=None, only=None):
+    return SelfTest(root, app, shot_path, only).run()
