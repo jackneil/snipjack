@@ -1,0 +1,442 @@
+"""The app layer: the panel, the overlays, the flash, show-what's-picked, and the paste with
+its guards. It reaches the OS only through plat, and keeps its pure logic in core."""
+import logging
+import queue
+import time
+import traceback
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk
+
+from PIL import ImageTk
+
+from . import APP_NAME, core, plat
+
+log = logging.getLogger("snipper")
+
+HINT_AREA = "Drag a box over what you want to copy.  Esc or right-click cancels."
+HINT_SPOT = "Click the box you want it pasted into.  Esc or right-click cancels."
+WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
+
+
+class App:
+    def __init__(self, root, folder, names, testing=False):
+        self.root = root
+        self.folder = Path(folder)
+        self.settings_file = self.folder / core.SETTINGS_FILE
+        self.icon = self.folder / core.ICON_FILE
+        self.names = names
+        self.events = queue.Queue()
+        self.picking = False
+        self.busy = False
+        self.reshow = False
+        self.canvas = None
+        self.panel = None
+        self.keys_label = None
+        self.hotkeys = None
+        self.tray = None
+        self.last_flash = None
+        self.trace = {}  # what the paste sent and when, for the self-test
+        self.shown = None
+        self.testing = testing  # in the self-test, the picker only takes the test's own events
+        self.status = tk.StringVar(master=root, value="")
+        self.keys_text = tk.StringVar(master=root, value="")
+        self.area_text = tk.StringVar(master=root)
+        self.spot_text = tk.StringVar(master=root)
+        self.enter_var = tk.BooleanVar(master=root)
+        self.delay_var = tk.StringVar(master=root)
+        root.after(50, self._poll)
+
+    # -- what was picked, kept between runs --
+
+    def settings(self):
+        return core.load_settings(self.settings_file)
+
+    def save(self, **changes):
+        core.update_settings(self.settings_file, **changes)
+
+    def saved_box(self):
+        return core.valid_box(self.settings()["box"], plat.virtual_screen())
+
+    def saved_spot(self):
+        settings = self.settings()
+        return core.valid_spot(settings["spot"], plat.virtual_screen()), settings["target"]
+
+    def options(self):
+        """(press Enter after pasting, seconds to wait before that Enter)."""
+        return core.paste_options(self.settings())
+
+    # -- hotkeys and the tray --
+
+    def start_background(self):
+        """Claim the hotkeys and put up the tray icon, on their own thread."""
+        hotkeys = self.settings()["hotkeys"]
+        bindings, bad = core.hotkey_bindings(hotkeys)
+        tray = {"menu": core.tray_menu(hotkeys), "tooltip": self.names["tooltip"],
+                "class_name": self.names["tray_class"], "icon": self.icon}
+        self.hotkeys = plat.start_hotkeys(bindings, self.events.put, tray)
+        self.tray = self.hotkeys.tray
+        self.report_hotkeys(self.hotkeys.failed, bad)
+
+    def report_hotkeys(self, taken, bad=()):
+        """Say which shortcuts don't work, in plain words: in the log, the panel, and (outside
+        the self-test) a warning box. Never fatal."""
+        text = " ".join(t for t in (core.taken_message(taken), core.bad_hotkey_message(bad)) if t)
+        self.keys_text.set(text)
+        if not text:
+            return
+        log.warning(text)
+        self.status.set(text)
+        self._refresh_panel()
+        if not self.testing:
+            plat.alert(f"{APP_NAME} couldn't claim every shortcut. {text}", APP_NAME)
+
+    def stop_background(self):
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
+
+    def promote_later(self, tries=6):
+        if self.settings().get("tray_promoted"):
+            return
+        if plat.promote_tray_icon(self.names["tooltip"]):
+            self.save(tray_promoted=True)
+        elif tries > 1:
+            self.root.after(10000, lambda: self.promote_later(tries - 1))
+
+    # -- the event loop --
+
+    def _poll(self):
+        try:
+            while True:
+                self.run(self.events.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(50, self._poll)
+
+    def run(self, action):
+        if action == "quit":
+            self.root.quit()
+            return
+        if self.picking or self.busy:
+            return
+        try:
+            {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
+             "paste": self.paste, "panel": self.show_panel, "show": self.show_picks}[action]()
+        except Exception:
+            log.error(traceback.format_exc())
+            self._done(WENT_WRONG)
+
+    def _done(self, status):
+        self.picking = self.busy = False
+        self.status.set(status)
+        self._refresh_panel()
+        if self.reshow:
+            self.reshow = False
+            self.show_panel()
+
+    def _hide_panel_then(self, step, rects=None):
+        """Get the window out of the way when it covers what we copy or click."""
+        self.reshow = False
+        if self.panel is not None and self.panel.state() == "normal" and (
+                rects is None or any(self._covers(rect) for rect in rects)):
+            self.panel.withdraw()
+            self.reshow = True
+            self.root.after(150, step)
+        else:
+            step()
+
+    def _covers(self, rect):
+        p = self.panel
+        left, top = p.winfo_rootx() - 10, p.winfo_rooty() - 40
+        return core.rects_overlap(rect, (left, top, left + p.winfo_width() + 20, top + p.winfo_height() + 50))
+
+    # -- picking --
+
+    def pick_area(self):
+        def chosen(box, shot, vx, vy):
+            if box:
+                left, top, right, bottom = box
+                plat.image_to_clipboard(shot.crop((left - vx, top - vy, right - vx, bottom - vy)))
+                self.save(box=list(box))
+            self._done("Area picked and copied." if box else "Cancelled.")
+        self.picking = True
+        self._hide_panel_then(lambda: self.overlay("box", HINT_AREA, chosen))
+
+    def pick_spot(self):
+        def chosen(point, shot, vx, vy):
+            if not point:
+                self._done("Cancelled.")
+                return
+            self.root.after(200, lambda: self._save_spot(point))  # let the overlay vanish first
+        self.picking = True
+        self._hide_panel_then(lambda: self.overlay("point", HINT_SPOT, chosen))
+
+    def _save_spot(self, point):
+        target = plat.window_at(*point)
+        if target:
+            target.pop("id")
+        self.save(spot={"x": point[0], "y": point[1]}, target=target)
+        self._done(f"Paste spot saved: {core.describe(target)}.")
+
+    def overlay(self, mode, hint, chosen):
+        """Freeze the screen; mode 'box' takes a dragged box, 'point' a click."""
+        self.picking = True
+        vx, vy, _, _ = plat.virtual_screen()
+        shot = plat.grab()
+        top = tk.Toplevel(self.root)
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.geometry(f"{shot.width}x{shot.height}+{vx}+{vy}")
+        canvas = tk.Canvas(top, width=shot.width, height=shot.height,
+                           highlightthickness=0, cursor="crosshair")
+        canvas.pack()
+        canvas.photo = ImageTk.PhotoImage(shot)
+        canvas.create_image(0, 0, image=canvas.photo, anchor="nw")
+        label = canvas.create_text(-vx + plat.primary_size()[0] // 2, -vy + 40,
+                                   fill="white", font=("Segoe UI", 13), text=hint)
+        x0, y0, x1, y1 = canvas.bbox(label)
+        canvas.tag_lower(canvas.create_rectangle(x0 - 12, y0 - 6, x1 + 12, y1 + 6,
+                                                 fill="#222", outline=""), label)
+        rect = canvas.create_rectangle(0, 0, 0, 0, outline="#ff2d55", width=2)
+        start = {}
+
+        def finish(result):
+            top.destroy()
+            self.canvas = None
+            try:
+                chosen(result, shot, vx, vy)
+            except Exception:
+                log.error(traceback.format_exc())
+                self._done(WENT_WRONG)
+
+        def theirs(event):
+            return self.testing and not event.send_event
+
+        def press_(event):
+            if theirs(event):
+                return
+            start.update(x=event.x, y=event.y)
+            if mode == "box":
+                canvas.coords(rect, event.x, event.y, event.x, event.y)
+
+        def drag(event):
+            if start and mode == "box" and not theirs(event):
+                canvas.coords(rect, start["x"], start["y"], event.x, event.y)
+
+        def release(event):
+            if not start or theirs(event):
+                return
+            if mode == "point":
+                finish((event.x + vx, event.y + vy))
+                return
+            finish(core.drag_box((start["x"], start["y"]), (event.x, event.y), (vx, vy)))
+
+        canvas.bind("<ButtonPress-1>", press_)
+        canvas.bind("<Motion>", drag)
+        canvas.bind("<ButtonRelease-1>", release)
+        canvas.bind("<ButtonPress-3>", lambda e: None if theirs(e) else finish(None))
+        top.bind("<Escape>", lambda e: None if theirs(e) else finish(None))
+        top.focus_force()
+        self.canvas = canvas
+
+    # -- copying and pasting --
+
+    def copy_again(self):
+        box = self.saved_box()
+        if box is None:
+            self.pick_area()
+            return
+        self.busy = True
+
+        def copy():
+            plat.image_to_clipboard(plat.grab(box))
+            self.flash(box)
+            self._done("Copied.")
+        self._hide_panel_then(copy, rects=[box])
+
+    def paste(self):
+        box = self.saved_box()
+        spot, target = self.saved_spot()
+        if box is None or spot is None or not target:
+            self.show_panel("Pick an area and a paste spot first.")
+            return
+        self.busy = True
+        x, y = spot
+        deadline = time.time() + 3
+        self._hide_panel_then(lambda: self._paste_when_keys_up(box, spot, target, deadline),
+                              rects=[box, (x, y, x + 1, y + 1)])
+
+    def _paste_when_keys_up(self, box, spot, target, deadline):
+        if plat.modifiers_down():  # the hotkey's own Ctrl and Alt are probably still held
+            if time.time() < deadline:
+                self.root.after(30, lambda: self._paste_when_keys_up(box, spot, target, deadline))
+            else:
+                self._done("Didn't paste: a Ctrl, Alt, Shift or Windows key stayed down.")
+            return
+        now = plat.window_at(*spot)
+        if not core.same_window_kind(now, target):
+            plat.beep()
+            self.reshow = True
+            self._done(f"Didn't paste: the paste spot is over {core.describe(now)} now, "
+                       f"not {core.describe(target)}. Pick the spot again.")
+            return
+        plat.image_to_clipboard(plat.grab(box))
+        enter, delay = self.options()
+        back = plat.cursor()
+        plat.click(*spot)
+        where = core.describe(now)
+
+        def paste_keys():
+            plat.press_paste()
+            plat.set_cursor(*back)
+            self.trace.update(paste=time.time(), restored=back)
+            if enter:
+                self.root.after(int(delay * 1000), send_enter)
+            else:
+                self._done(f"Pasted into {where}.")
+
+        def send_enter():
+            if plat.foreground_window() != now["id"]:
+                self._done(f"Pasted into {where}, but skipped Enter: another window took over.")
+                return
+            plat.press_enter()
+            self.trace["enter"] = time.time()
+            self._done(f"Pasted into {where} and pressed Enter.")
+
+        self.root.after(200, paste_keys)
+
+    def show_picks(self, seconds=4):
+        """Outline the copy area and ring the paste spot, so the user can see what's picked."""
+        box = self.saved_box()
+        spot, target = self.saved_spot()
+        if box is None and spot is None:
+            self.show_panel("Nothing picked yet.")
+            return
+        self.busy = True
+        rects = [box] if box else []
+        if spot:
+            rects.append(core.ring(spot, 40))
+        self._hide_panel_then(lambda: self._draw_picks(box, spot, target, seconds), rects=rects)
+
+    def _draw_picks(self, box, spot, target, seconds):
+        vx, vy, vw, vh = plat.virtual_screen()
+        key = "#010203"  # this color is see-through and click-through
+        top = tk.Toplevel(self.root)
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.attributes("-transparentcolor", key)
+        top.geometry(f"{vw}x{vh}+{vx}+{vy}")
+        canvas = tk.Canvas(top, width=vw, height=vh, bg=key, highlightthickness=0)
+        canvas.pack()
+        red, blue = "#e01b4c", "#1a5fb4"
+
+        def tag(x, y, text, color, anchor):
+            label = canvas.create_text(x, y, text=text, fill="white", font=("Segoe UI", 12, "bold"), anchor=anchor)
+            x0, y0, x1, y1 = canvas.bbox(label)
+            canvas.tag_lower(canvas.create_rectangle(x0 - 8, y0 - 4, x1 + 8, y1 + 4, fill=color, outline=""), label)
+
+        if box:
+            left, top_, right, bottom = box[0] - vx, box[1] - vy, box[2] - vx, box[3] - vy
+            canvas.create_rectangle(left - 3, top_ - 3, right + 3, bottom + 3, outline=red, width=4)
+            above = top_ > 40
+            tag(left - 3, top_ - 10 if above else bottom + 10, "Copies from here", red, "sw" if above else "nw")
+        if spot:
+            x, y = spot[0] - vx, spot[1] - vy
+            canvas.create_oval(x - 20, y - 20, x + 20, y + 20, outline=blue, width=4)
+            canvas.create_line(x - 32, y, x - 8, y, fill=blue, width=3)
+            canvas.create_line(x + 8, y, x + 32, y, fill=blue, width=3)
+            canvas.create_line(x, y - 32, x, y - 8, fill=blue, width=3)
+            canvas.create_line(x, y + 8, x, y + 32, fill=blue, width=3)
+            right_side = x + 460 < vw
+            tag(x + 28 if right_side else x - 28, y - 28, f"Pastes here: {core.describe(target)}", blue,
+                "sw" if right_side else "se")
+        self.shown = top
+
+        def close(_event=None):
+            if self.shown is top:
+                self.shown = None
+                top.destroy()
+                self._done("Red box: copies from there. Blue ring: pastes there.")
+
+        canvas.bind("<Button-1>", close)
+        top.bind("<Escape>", close)
+        self.root.after(int(seconds * 1000), close)
+
+    def flash(self, box):
+        """A quick white flash over the copied area that never takes focus."""
+        handle = plat.flash(box)
+        self.last_flash = handle
+        if handle:
+            self.root.after(180, lambda: plat.unflash(handle))
+
+    # -- the window --
+
+    def show_panel(self, status=None):
+        if status is not None:
+            self.status.set(status)
+        if self.panel is None:
+            self._build_panel()
+        self._refresh_panel()
+        self.panel.deiconify()
+        self.panel.lift()
+        self.panel.focus_force()
+
+    def _refresh_panel(self):
+        if self.panel is None:
+            return
+        box = self.saved_box()
+        spot, target = self.saved_spot()
+        enter, delay = self.options()
+        self.area_text.set(core.area_text(box))
+        self.spot_text.set(core.spot_text(spot, target))
+        self.enter_var.set(enter)
+        self.delay_var.set(f"{delay:g}")
+        if self.keys_text.get() and self.keys_text.get() != self.status.get():  # once the status moves on
+            self.keys_label.grid()
+        else:
+            self.keys_label.grid_remove()
+
+    def save_options(self, *_):
+        delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
+        self.save(enter=bool(self.enter_var.get()), delay=delay)
+
+    def _build_panel(self):
+        p = tk.Toplevel(self.root)
+        p.withdraw()
+        p.title(APP_NAME)
+        p.resizable(False, False)
+        p.protocol("WM_DELETE_WINDOW", p.withdraw)
+        f = ttk.Frame(p, padding=(16, 14))
+        f.grid(sticky="nsew")
+        ttk.Button(f, text="1.  Pick area", width=22, command=lambda: self.run("pick")).grid(
+            row=0, column=0, sticky="w", pady=3)
+        ttk.Label(f, textvariable=self.area_text, wraplength=330).grid(row=0, column=1, sticky="w", padx=(12, 0))
+        ttk.Button(f, text="2.  Pick paste spot", width=22, command=lambda: self.run("spot")).grid(
+            row=1, column=0, sticky="w", pady=3)
+        ttk.Label(f, textvariable=self.spot_text, wraplength=330).grid(row=1, column=1, sticky="w", padx=(12, 0))
+        row = ttk.Frame(f)
+        row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(12, 2))
+        ttk.Checkbutton(row, text="Press Enter", variable=self.enter_var, command=self.save_options).pack(side="left")
+        spin = ttk.Spinbox(row, from_=0, to=60, increment=0.5, width=5, textvariable=self.delay_var,
+                           command=self.save_options)
+        spin.pack(side="left", padx=6)
+        for event in ("<FocusOut>", "<KeyRelease>"):
+            spin.bind(event, self.save_options)
+        ttk.Label(row, text="seconds after pasting").pack(side="left")
+        ttk.Button(f, text="Show what's picked", width=22, command=lambda: self.run("show")).grid(
+            row=3, column=0, sticky="we", pady=(12, 6), ipady=4)
+        ttk.Button(f, text="3.  Copy and paste now", command=lambda: self.run("paste")).grid(
+            row=3, column=1, sticky="we", padx=(12, 0), pady=(12, 6), ipady=4)
+        ttk.Label(f, textvariable=self.status, foreground="#1a5fb4", wraplength=520).grid(
+            row=4, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, foreground="#666", wraplength=520,
+                  text=core.shortcuts_hint(self.settings()["hotkeys"])).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.keys_label = ttk.Label(f, textvariable=self.keys_text, foreground="#b3681c", wraplength=520)
+        self.keys_label.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.panel = p
+        self._refresh_panel()
+        p.update_idletasks()
+        width, height = p.winfo_reqwidth(), p.winfo_reqheight()
+        screen_w, screen_h = plat.primary_size()
+        p.geometry(f"+{(screen_w - width) // 2}+{(screen_h - height) // 3}")

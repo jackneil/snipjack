@@ -1,0 +1,765 @@
+"""The Windows platform layer: every ctypes and Win32 call the app makes lives here.
+
+plat.mac exports the same names with the same contracts. Coordinates are physical pixels
+on the virtual screen (all monitors together; it can start left of or above 0). A rect is
+(left, top, right, bottom); a screen is (left, top, width, height). A window "id" is an
+opaque value that only needs to compare equal to itself.
+
+Screen
+    set_dpi_aware()               Make the process use real pixels, so the box drawn is the box copied.
+    set_app_id(app_id)            Name the process for the taskbar, so instances do not group together.
+    system_dpi() -> int           Dots per inch of the main display (96 at 100 percent).
+    virtual_screen() -> screen    (left, top, width, height) of all monitors together.
+    primary_size() -> (w, h)      Size of the main monitor, for centering windows and hints.
+    grab(bbox=None) -> Image      A PIL image of rect bbox, or of the whole virtual screen.
+
+Clipboard
+    image_to_clipboard(img)       Replace the clipboard with img, as a bitmap and as a PNG.
+    text_to_clipboard(text)       Replace the clipboard with plain text.
+    clipboard_text() -> str|None  The clipboard's plain text, or None when it holds none.
+    clipboard_image_size()        (width, height) of the clipboard's bitmap, or None.
+    clear_clipboard()             Empty the clipboard.
+
+Windows, keys and the mouse
+    window_at(x, y) -> dict|None  The top-level window under a point: {"exe", "cls", "title",
+                                  "rect", "id"}; exe is the program's file name, rect a rect or None.
+    foreground_window() -> id     The window that has the keyboard now.
+    modifiers_down() -> bool      True while Ctrl, Alt, Shift, the Windows key or Enter is held.
+    press_paste()                 Send the paste keystroke (Ctrl+V) to whatever has focus.
+    press_enter()                 Send Enter to whatever has focus.
+    click(x, y)                   Move the mouse to a point and left-click there.
+    cursor() -> (x, y)            Where the mouse is.
+    set_cursor(x, y)              Move the mouse without clicking.
+    beep()                        The system's warning sound.
+    flash(rect) -> handle|None    Show a white see-through tile over rect that never takes focus.
+    unflash(handle)               Take that tile down.
+    alert(text, title)            A warning box that does not block the caller.
+
+Hotkeys and the tray
+    start_hotkeys(bindings, on_action, tray=None, timeout=5.0) -> Hotkeys
+                                  Start the thread that owns the global hotkeys and the tray icon.
+                                  bindings: [(action, "ctrl+alt+a"), ...], action in core.HOTKEY_ACTIONS.
+                                  on_action(name) is called on that thread for a hotkey or a tray
+                                  click, so it must be thread-safe (a queue's put). tray: None, or
+                                  {"menu": core.tray_menu(...), "tooltip", "class_name", "icon"}.
+                                  A combo the OS refuses never raises.
+    Hotkeys.failed                The combos the OS refused (another app holds them), canonical form.
+    Hotkeys.tray                  The Tray, or None.
+    Hotkeys.fake(action)          Deliver that action's hotkey as if pressed (for the self-test).
+    Hotkeys.stop()                Let the hotkeys go and take the tray icon down.
+    Tray.added                    True when the icon made it into the notification area.
+    Tray.remove()                 Take the icon down.
+    Tray.fake_click()             Deliver a left click on the icon (for the self-test).
+
+One copy at a time
+    claim_instance(name) -> bool  Take the named lock; False when another copy holds it.
+    signal_show(name) -> bool     Ask the copy that serves the named event to open its window.
+    serve_show(name, on_show)     Call on_show() (on a helper thread) each time someone signals.
+
+Icon
+    make_icon(folder) -> Path     Write the app icon into folder once, and return its path.
+    window_icon(root, path)       Use that icon for every Tk window.
+    promote_tray_icon(tooltip)    Windows 11 hides a new tray icon behind the arrow; show the one
+                                  whose tooltip is this one. True when it found it.
+"""
+import ctypes
+import io
+import logging
+import queue
+import struct
+import sys
+import threading
+import time
+import traceback
+from ctypes import wintypes
+from pathlib import Path
+
+from PIL import ImageGrab
+
+from .. import core
+
+__all__ = [
+    "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "grab",
+    "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
+    "window_at", "foreground_window", "modifiers_down", "press_paste", "press_enter", "click", "cursor",
+    "set_cursor", "beep", "flash", "unflash", "alert",
+    "start_hotkeys", "Hotkeys", "Tray",
+    "claim_instance", "signal_show", "serve_show",
+    "make_icon", "window_icon", "promote_tray_icon",
+]
+
+log = logging.getLogger("snipper")
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
+WM_QUIT, WM_HOTKEY, WM_APP = 0x0012, 0x0312, 0x8000
+CF_UNICODETEXT, CF_DIB = 13, 8
+VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN, VK_V = 0x10, 0x11, 0x12, 0x5B, 0x5C, 0x0D, 0x56
+ERROR_ALREADY_EXISTS = 183
+INFINITE = 0xFFFFFFFF
+
+_MOD_CODES = {"ctrl": MOD_CONTROL, "alt": MOD_ALT, "shift": MOD_SHIFT, "cmd": MOD_WIN}
+_NAMED_VKS = {"space": 0x20, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "insert": 0x2D, "delete": 0x2E,
+              "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "left": 0x25, "up": 0x26,
+              "right": 0x27, "down": 0x28}
+
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+
+
+class NOTIFYICONDATAW(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
+                ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
+                ("szInfo", wintypes.WCHAR * 256), ("uVersion", wintypes.UINT),
+                ("szInfoTitle", wintypes.WCHAR * 64), ("dwInfoFlags", wintypes.DWORD),
+                ("guidItem", ctypes.c_byte * 16), ("hBalloonIcon", wintypes.HICON)]
+
+
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalLock.restype = wintypes.LPVOID
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalFree.restype = wintypes.HGLOBAL
+kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateMutexW.restype = wintypes.HANDLE
+kernel32.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateEventW.restype = wintypes.HANDLE
+kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.OpenEventW.restype = wintypes.HANDLE
+kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+kernel32.WaitForSingleObject.restype = wintypes.DWORD
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+user32.GetMessageW.restype = wintypes.BOOL
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+                                wintypes.UINT]
+user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+]
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+user32.MessageBeep.argtypes = [wintypes.UINT]
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
+user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+user32.GetSystemMetrics.restype = ctypes.c_int
+user32.GetDpiForSystem.restype = wintypes.UINT
+shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
+user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+user32.RegisterClassW.restype = wintypes.WORD
+user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.DefWindowProcW.restype = LRESULT
+user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+user32.RegisterWindowMessageW.restype = wintypes.UINT
+user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                              wintypes.UINT]
+user32.LoadImageW.restype = wintypes.HANDLE
+user32.CreatePopupMenu.restype = wintypes.HMENU
+user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+user32.SetMenuDefaultItem.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.UINT]
+user32.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                  wintypes.HWND, wintypes.LPVOID]
+user32.DestroyMenu.argtypes = [wintypes.HMENU]
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+user32.DispatchMessageW.restype = LRESULT
+
+PNG_FORMAT = user32.RegisterClipboardFormatW("PNG")
+
+
+# ---- the screen ----
+
+def set_dpi_aware():
+    """Real pixels everywhere, so the box drawn is the box copied."""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except OSError:
+        user32.SetProcessDPIAware()
+
+
+def set_app_id(app_id):
+    """Name the process for the taskbar, so its windows group under their own button."""
+    shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+
+
+def system_dpi():
+    """Dots per inch of the main display.
+
+    >>> system_dpi() >= 96
+    True
+    """
+    return int(user32.GetDpiForSystem())
+
+
+def virtual_screen():
+    """(left, top, width, height) of all monitors together.
+
+    >>> left, top, width, height = virtual_screen()
+    >>> width > 0 and height > 0
+    True
+    """
+    gm = user32.GetSystemMetrics
+    return gm(76), gm(77), gm(78), gm(79)
+
+
+def primary_size():
+    """(width, height) of the main monitor.
+
+    >>> width, height = primary_size()
+    >>> width > 0 and height > 0
+    True
+    """
+    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
+def grab(bbox=None):
+    """A picture of rect bbox on the virtual screen, or of all of it."""
+    return ImageGrab.grab(bbox=tuple(bbox) if bbox else None, all_screens=True)
+
+
+# ---- windows, keys and the mouse ----
+
+def window_at(x, y):
+    """The top-level window under a screen point: its app, class, title, rect and id."""
+    hwnd = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2)  # GA_ROOT
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    exe = ""
+    process = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if process:
+        buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        if kernel32.QueryFullProcessImageNameW(process, 0, buf, ctypes.byref(size)):
+            exe = Path(buf.value).name
+        kernel32.CloseHandle(process)
+    cls, title = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, cls, 256)
+    user32.GetWindowTextW(hwnd, title, 256)
+    rect = wintypes.RECT()
+    box = [rect.left, rect.top, rect.right, rect.bottom] if user32.GetWindowRect(hwnd, ctypes.byref(rect)) else None
+    return {"exe": exe, "cls": cls.value, "title": title.value, "rect": box, "id": hwnd}
+
+
+def foreground_window():
+    """The id of the window that has the keyboard now."""
+    return user32.GetForegroundWindow()
+
+
+def modifiers_down():
+    """True while Ctrl, Alt, Shift, a Windows key or Enter is held."""
+    keys = (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN)
+    return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in keys)
+
+
+def _press(*vks):
+    for vk in vks:
+        user32.keybd_event(vk, 0, 0, 0)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, 0x2, 0)  # KEYEVENTF_KEYUP
+
+
+def press_paste():
+    """Send Ctrl+V to whatever has focus."""
+    _press(VK_CONTROL, VK_V)
+
+
+def press_enter():
+    """Send Enter to whatever has focus."""
+    _press(VK_RETURN)
+
+
+def click(x, y):
+    """Move the mouse to (x, y) and left-click."""
+    user32.SetCursorPos(x, y)
+    user32.mouse_event(0x2, 0, 0, 0, 0)  # left down
+    user32.mouse_event(0x4, 0, 0, 0, 0)  # left up
+
+
+def cursor():
+    """Where the mouse is.
+
+    >>> len(cursor())
+    2
+    """
+    point = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    return point.x, point.y
+
+
+def set_cursor(x, y):
+    """Move the mouse without clicking."""
+    user32.SetCursorPos(x, y)
+
+
+def beep():
+    """The system's warning sound."""
+    user32.MessageBeep(0x30)  # MB_ICONEXCLAMATION
+
+
+def flash(rect):
+    """A white see-through tile over rect that never takes focus; returns its handle or None."""
+    left, top, right, bottom = rect
+    ex_style = 0x08000000 | 0x80 | 0x20 | 0x8 | 0x80000  # noactivate, tool, click-through, topmost, layered
+    hwnd = user32.CreateWindowExW(ex_style, "STATIC", None, 0x80000000 | 0x6,  # WS_POPUP | SS_WHITERECT
+                                  left, top, right - left, bottom - top, None, None, None, None)
+    if not hwnd:
+        return None
+    user32.SetLayeredWindowAttributes(hwnd, 0, 110, 0x2)  # LWA_ALPHA
+    user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+    return hwnd
+
+
+def unflash(handle):
+    """Take a flash tile down."""
+    if handle:
+        user32.DestroyWindow(handle)
+
+
+def alert(text, title):
+    """A warning box on its own thread, so the caller carries on."""
+    threading.Thread(target=user32.MessageBoxW, args=(None, text, title, 0x30), daemon=True).start()
+
+
+# ---- the clipboard ----
+
+def _open_clipboard():
+    for _ in range(40):
+        if user32.OpenClipboard(None):
+            return
+        time.sleep(0.025)
+    raise OSError("the clipboard stayed busy")
+
+
+def _global(data):
+    handle = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    ctypes.memmove(kernel32.GlobalLock(handle), data, len(data))
+    kernel32.GlobalUnlock(handle)
+    return handle
+
+
+def _set_clipboard(items):
+    _open_clipboard()
+    try:
+        user32.EmptyClipboard()
+        for fmt, data in items:
+            handle = _global(data)
+            if not user32.SetClipboardData(fmt, handle):
+                kernel32.GlobalFree(handle)
+                raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        user32.CloseClipboard()
+
+
+def _read_clipboard(fmt, reader):
+    _open_clipboard()
+    try:
+        handle = user32.GetClipboardData(fmt)
+        if not handle:
+            return None
+        ptr = kernel32.GlobalLock(handle)
+        try:
+            return reader(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def _text_bytes(text):
+    r"""CF_UNICODETEXT bytes: UTF-16 with the closing nul.
+
+    >>> _text_bytes("hi")
+    b'h\x00i\x00\x00\x00'
+    """
+    return (text + "\0").encode("utf-16-le")
+
+
+def _dib_size(header):
+    """(width, height) from the first 12 bytes of a CF_DIB (a BITMAPINFOHEADER); height can be
+    negative for a top-down bitmap.
+
+    >>> _dib_size(struct.pack("<Iii", 40, 320, -240))
+    (320, 240)
+    >>> _dib_size(None) is None
+    True
+    """
+    if header is None:
+        return None
+    width, height = struct.unpack_from("<ii", header, 4)
+    return width, abs(height)
+
+
+def image_to_clipboard(img):
+    """Put the image on the clipboard as a bitmap and as a PNG."""
+    bmp, png = io.BytesIO(), io.BytesIO()
+    img.convert("RGB").save(bmp, "BMP")
+    img.save(png, "PNG")
+    _set_clipboard([(CF_DIB, bmp.getvalue()[14:]), (PNG_FORMAT, png.getvalue())])
+
+
+def text_to_clipboard(text):
+    """Replace the clipboard with plain text."""
+    _set_clipboard([(CF_UNICODETEXT, _text_bytes(text))])
+
+
+def clipboard_text():
+    """The clipboard's plain text, or None when it holds none."""
+    return _read_clipboard(CF_UNICODETEXT, ctypes.wstring_at)
+
+
+def clipboard_image_size():
+    """(width, height) of the clipboard's bitmap, or None when it holds no picture."""
+    return _dib_size(_read_clipboard(CF_DIB, lambda p: ctypes.string_at(p, 12)))
+
+
+def clear_clipboard():
+    """Empty the clipboard."""
+    _set_clipboard([])
+
+
+# ---- hotkeys and the tray ----
+
+def combo_codes(combo):
+    """(RegisterHotKey modifier flags, virtual-key code) for a combo string.
+
+    >>> combo_codes("ctrl+alt+a")
+    (3, 65)
+    >>> combo_codes("ctrl+alt+shift+f9")
+    (7, 120)
+    >>> combo_codes("win+pageup"), combo_codes("ctrl+7")
+    ((8, 33), (2, 55))
+    >>> combo_codes("a")
+    Traceback (most recent call last):
+    ...
+    ValueError: 'a' needs Ctrl, Alt, Shift or Win with the key
+    """
+    mods, key = core.parse_hotkey(combo)
+    flags = 0
+    for mod in mods:
+        flags |= _MOD_CODES[mod]
+    if len(key) == 1:
+        vk = ord(key.upper())
+    elif key in _NAMED_VKS:
+        vk = _NAMED_VKS[key]
+    else:
+        vk = 0x70 + int(key[1:]) - 1  # VK_F1 onward
+    return flags, vk
+
+
+class Tray:
+    """The notification-area icon: click to open the window, right-click for a menu.
+
+    Made on the hotkey thread, whose message loop delivers its clicks.
+    """
+    CALLBACK = WM_APP + 1
+
+    def __init__(self, on_action, menu, tooltip, class_name, icon):
+        self.on_action = on_action
+        self.items, cid = [], 0
+        for row in menu:
+            if row is None:
+                self.items.append((None, None, None))
+            else:
+                cid += 1
+                self.items.append((cid, row[0], row[1]))
+        self.taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")  # set before the window exists
+        self.proc = WNDPROC(self._proc)  # kept on self: Windows calls it for as long as the window lives
+        instance = kernel32.GetModuleHandleW(None)
+        user32.RegisterClassW(ctypes.byref(WNDCLASSW(lpfnWndProc=self.proc, hInstance=instance,
+                                                     lpszClassName=class_name)))
+        self.hwnd = user32.CreateWindowExW(0, class_name, tooltip, 0, 0, 0, 0, 0, None, None, instance, None)
+        handle = user32.LoadImageW(None, str(icon), 1, 0, 0, 0x10 | 0x40)  # IMAGE_ICON, from file, default size
+        self.nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW), hWnd=self.hwnd, uID=1,
+                                   uFlags=0x1 | 0x2 | 0x4, uCallbackMessage=self.CALLBACK, hIcon=handle,
+                                   szTip=tooltip[:127])
+        self.added = self.add()
+
+    def add(self):
+        return bool(shell32.Shell_NotifyIconW(0, ctypes.byref(self.nid)))  # NIM_ADD
+
+    def remove(self):
+        shell32.Shell_NotifyIconW(2, ctypes.byref(self.nid))  # NIM_DELETE
+
+    def fake_click(self):
+        """Deliver a left click on the icon, as the self-test's stand-in for a person."""
+        user32.PostMessageW(self.hwnd, self.CALLBACK, 1, 0x202)
+
+    def _proc(self, hwnd, msg, wparam, lparam):
+        try:
+            if msg == self.CALLBACK:
+                event = lparam & 0xFFFF
+                if event == 0x202:  # WM_LBUTTONUP
+                    self.on_action("panel")
+                elif event == 0x205:  # WM_RBUTTONUP
+                    self._menu()
+                return 0
+            if msg == self.taskbar_created:  # Explorer restarted: put the icon back
+                self.add()
+                return 0
+        except Exception:
+            log.error(traceback.format_exc())
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _menu(self):
+        menu = user32.CreatePopupMenu()
+        for cid, text, _ in self.items:
+            if cid is None:
+                user32.AppendMenuW(menu, 0x800, 0, None)  # MF_SEPARATOR
+            else:
+                user32.AppendMenuW(menu, 0, cid, text)
+        user32.SetMenuDefaultItem(menu, 1, False)
+        x, y = cursor()
+        user32.SetForegroundWindow(self.hwnd)
+        chosen = user32.TrackPopupMenu(menu, 0x100 | 0x2, x, y, 0, self.hwnd, None)  # return the pick, right button
+        user32.PostMessageW(self.hwnd, 0, 0, 0)
+        user32.DestroyMenu(menu)
+        action = {cid: act for cid, _, act in self.items if cid}.get(chosen)
+        if action:
+            self.on_action(action)
+
+
+class Hotkeys:
+    """The thread that owns the global hotkeys and the tray icon. Use start_hotkeys()."""
+
+    def __init__(self, bindings, on_action, tray=None):
+        self.bindings = list(bindings)
+        self.on_action = on_action
+        self.tray_spec = tray
+        self.failed = []
+        self.tray = None
+        self.thread_id = None
+        self._ids = {}
+        self._ready = queue.Queue()
+        self._thread = threading.Thread(target=self._loop, name="snipper-hotkeys", daemon=True)
+
+    def _loop(self):
+        msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # make this thread's queue
+        registered, failed = [], []
+        try:
+            for action, combo in self.bindings:
+                hid = core.hotkey_id(action)
+                self._ids[hid] = action
+                try:
+                    mods, vk = combo_codes(combo)
+                except ValueError:
+                    failed.append(combo)
+                    continue
+                if user32.RegisterHotKey(None, hid, mods | MOD_NOREPEAT, vk):
+                    registered.append(hid)
+                else:
+                    failed.append(combo)
+            self.thread_id = kernel32.GetCurrentThreadId()
+            if self.tray_spec:
+                try:
+                    self.tray = Tray(self.on_action, **self.tray_spec)
+                except Exception:
+                    log.error(traceback.format_exc())
+        finally:
+            self._ready.put(failed)
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_HOTKEY and msg.wParam in self._ids:
+                self.on_action(self._ids[msg.wParam])
+            else:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        for hid in registered:
+            user32.UnregisterHotKey(None, hid)
+        if self.tray is not None:
+            self.tray.remove()
+
+    def fake(self, action):
+        """Deliver that action's hotkey as if it were pressed."""
+        user32.PostThreadMessageW(self.thread_id, WM_HOTKEY, core.hotkey_id(action), 0)
+
+    def stop(self, timeout=2.0):
+        """Let the hotkeys go, take the tray icon down, and end the thread."""
+        if self.thread_id and self._thread.is_alive():
+            user32.PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0)
+            self._thread.join(timeout)
+
+
+def start_hotkeys(bindings, on_action, tray=None, timeout=5.0):
+    """Start the hotkey and tray thread; returns its Hotkeys once registration is done."""
+    hotkeys = Hotkeys(bindings, on_action, tray)
+    hotkeys._thread.start()
+    hotkeys.failed = hotkeys._ready.get(timeout=timeout)
+    return hotkeys
+
+
+# ---- one copy at a time ----
+
+def claim_instance(name):
+    r"""Take the named lock for this process; False when another copy already holds it.
+
+    >>> import os
+    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}"
+    >>> claim_instance(name), claim_instance(name)
+    (True, False)
+    """
+    ctypes.set_last_error(0)
+    handle = kernel32.CreateMutexW(None, False, name)
+    return bool(handle) and ctypes.get_last_error() != ERROR_ALREADY_EXISTS
+
+
+def signal_show(name):
+    r"""Ask the copy serving the named event to open its window; False when none serves it.
+
+    >>> import os, threading
+    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}-show"
+    >>> signal_show(name)
+    False
+    >>> shown = threading.Event()
+    >>> serve_show(name, shown.set)
+    True
+    >>> signal_show(name), shown.wait(2)
+    (True, True)
+    """
+    event = kernel32.OpenEventW(0x0002, False, name)  # EVENT_MODIFY_STATE
+    if not event:
+        return False
+    try:
+        return bool(kernel32.SetEvent(event))
+    finally:
+        kernel32.CloseHandle(event)
+
+
+def serve_show(name, on_show):
+    """Make the named event and call on_show() on a helper thread each time it is signalled."""
+    event = kernel32.CreateEventW(None, False, False, name)
+    if not event:
+        return False
+
+    def wait():
+        while kernel32.WaitForSingleObject(event, INFINITE) == 0:
+            on_show()
+    threading.Thread(target=wait, name="snipper-show", daemon=True).start()
+    return True
+
+
+# ---- the icon ----
+
+def make_icon(folder):
+    """A blue tile with white crop corners, for the tray, the window and the shortcuts.
+    Written into folder once; returns its path.
+
+    >>> import tempfile
+    >>> path = make_icon(tempfile.mkdtemp())
+    >>> path.name, path.stat().st_size > 1000
+    ('snipper.ico', True)
+    """
+    path = Path(folder) / core.ICON_FILE
+    if path.exists():
+        return path
+    from PIL import Image, ImageDraw
+    size, margin, arm, width = 256, 62, 58, 24
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=52, fill=(26, 95, 180, 255))
+    half = width // 2
+    for x, y, dx, dy in ((margin, margin, 1, 1), (size - margin, margin, -1, 1),
+                         (margin, size - margin, 1, -1), (size - margin, size - margin, -1, -1)):
+        draw.rectangle([min(x - dx * half, x + dx * arm), y - half,
+                        max(x - dx * half, x + dx * arm), y + half], fill="white")
+        draw.rectangle([x - half, min(y - dy * half, y + dy * arm),
+                        x + half, max(y - dy * half, y + dy * arm)], fill="white")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, format="ICO", sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40),
+                                        (48, 48), (64, 64), (256, 256)])
+    return path
+
+
+def window_icon(root, path):
+    """Use the icon at path for every Tk window."""
+    root.iconbitmap(default=str(path))
+
+
+def promote_tray_icon(tooltip):
+    """Windows 11 hides a new tray icon behind the ^ arrow. Show the one this program made
+    with this tooltip, once; after that it's the user's to move."""
+    import winreg
+    tail = "\\".join(Path(sys.executable).parts[-3:]).lower()
+    found = False
+    try:
+        settings = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\NotifyIconSettings")
+    except OSError:
+        return False
+    with settings:
+        index = 0
+        while True:
+            try:
+                name = winreg.EnumKey(settings, index)
+            except OSError:
+                break
+            index += 1
+            try:
+                with winreg.OpenKey(settings, name, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+                    path_ = str(winreg.QueryValueEx(key, "ExecutablePath")[0]).lower()
+                    try:
+                        tip = str(winreg.QueryValueEx(key, "InitialTooltip")[0])
+                    except OSError:
+                        tip = ""
+                    if path_.endswith(tail) and tip == tooltip:
+                        winreg.SetValueEx(key, "IsPromoted", 0, winreg.REG_DWORD, 1)
+                        found = True
+            except OSError:
+                continue
+    return found

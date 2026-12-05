@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jacked-magic-snipper"
+dynamic = ["version"]
+description = "Copy an area of the screen with a hotkey, and paste it into another window."
+readme = { text = "Copy an area of the screen with a hotkey, and paste it into another window.", content-type = "text/plain" }
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Jack Neil" }]
+dependencies = ["pillow>=13.0.0"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.gui-scripts]
+jacked-magic-snipper = "snipper.__main__:main"
+
+[project.urls]
+Source = "https://github.com/jackneil/jacked-magic-snipper"
+
+[tool.setuptools]
+packages = ["snipper", "snipper.plat"]
+
+[tool.setuptools.dynamic]
+version = { attr = "snipper.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,153 @@
+"""Start Jacked Magic Snipper: python -m snipper [--hidden] [--selftest [--shot PATH]]
+[--import-settings PATH] [--instance NAME] [--data-dir PATH]."""
+import argparse
+import logging
+import shutil
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+from . import APP_NAME, __version__, core
+
+log = logging.getLogger("snipper")
+
+
+def parse_args(argv=None):
+    """Read the command line. --selftest implies --instance selftest.
+
+    >>> args = parse_args(["--selftest"])
+    >>> args.selftest, args.instance, args.data_dir
+    (True, 'selftest', None)
+    >>> parse_args([]).instance, parse_args(["--selftest", "--instance", "other"]).instance
+    ('main', 'other')
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m snipper",
+        description=f"{APP_NAME} {__version__}: copy an area of the screen, and paste it into another window.")
+    parser.add_argument("--hidden", action="store_true", help="start in the tray without opening the window")
+    parser.add_argument("--selftest", action="store_true",
+                        help="check everything on this desktop and exit; uses the instance selftest and a "
+                             "temporary data folder unless told otherwise")
+    parser.add_argument("--shot", metavar="PATH", help="with --selftest, save a picture of the window here")
+    parser.add_argument("--import-settings", metavar="PATH",
+                        help="copy the picks from an old settings.json into this copy's settings, and exit")
+    parser.add_argument("--instance", metavar="NAME",
+                        help='which copy this is (default "main"); each name gets its own lock and tray icon')
+    parser.add_argument("--data-dir", metavar="PATH", help="keep settings and the log here instead")
+    args = parser.parse_args(argv)
+    if args.instance is None:
+        args.instance = "selftest" if args.selftest else "main"
+    try:
+        core.instance_names(args.instance)
+    except ValueError as error:
+        parser.error(str(error))
+    return args
+
+
+def import_v1(src, folder):
+    """Carry the picks from an old settings file into folder's settings; returns the exit code.
+
+    >>> import json
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> old = folder / "old.json"
+    >>> _ = old.write_text(json.dumps({"box": [1, 2, 30, 40], "spot": [5, 6], "delay": 2}))
+    >>> import_v1(old, folder / "new")
+    Copied box, spot and delay from old.json.
+    0
+    >>> json.loads((folder / "new" / "settings.json").read_text())["spot"]
+    {'x': 5, 'y': 6}
+    >>> import_v1(folder / "missing.json", folder / "new")
+    2
+    """
+    dest = Path(folder) / core.SETTINGS_FILE
+    try:
+        carried = core.import_settings(src, dest)
+    except (OSError, ValueError) as error:
+        print(f"Couldn't import {src}: {error}", file=sys.stderr)
+        return 2
+    if not carried:
+        print(f"{Path(src).name} had nothing to carry over.")
+        return 1
+    print(f"Copied {core.join_words(carried)} from {Path(src).name}.")
+    return 0
+
+
+def _open_log(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(folder / core.LOG_FILE, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+
+
+def _close_log():
+    for handler in list(log.handlers):
+        log.removeHandler(handler)
+        handler.close()
+
+
+def run(args, folder):
+    import tkinter as tk
+
+    from . import plat
+    from .app import App
+
+    names = core.instance_names(args.instance)
+    _open_log(folder)
+    plat.set_dpi_aware()
+    plat.set_app_id(names["app_id"])
+    icon = plat.make_icon(folder)
+    if not plat.claim_instance(names["mutex"]):  # one copy of each instance is enough
+        if args.selftest:
+            print(f"FAIL another copy of the {names['name']} instance is running, so the self-test can't start")
+            return 1
+        if not args.hidden:
+            plat.signal_show(names["show_event"])
+        return 0
+    root = tk.Tk()
+    root.withdraw()
+    plat.window_icon(root, icon)
+    root.tk.call("tk", "scaling", plat.system_dpi() / 72)
+    root.report_callback_exception = lambda *exc: log.error("".join(traceback.format_exception(*exc)))
+    app = App(root, folder, names, testing=args.selftest)
+    plat.serve_show(names["show_event"], lambda: app.events.put("panel"))
+    if args.selftest:
+        from . import selftest
+        try:
+            return selftest.run(root, app, args.shot)
+        finally:
+            root.destroy()
+    app.start_background()
+    if not args.hidden:
+        root.after(100, lambda: app.run("panel"))
+    root.after(3000, app.promote_later)
+    log.info("started")
+    root.mainloop()
+    app.stop_background()
+    log.info("quit")
+    return 0
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    made_temp = False
+    if args.data_dir:
+        folder = Path(args.data_dir)
+    elif args.selftest:
+        folder, made_temp = Path(tempfile.mkdtemp(prefix="snipper-selftest-")), True
+    else:
+        folder = core.data_dir()
+    try:
+        if args.import_settings:
+            return import_v1(Path(args.import_settings), folder)
+        return run(args, folder)
+    finally:
+        _close_log()
+        if made_temp:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
