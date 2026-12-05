@@ -2,8 +2,11 @@
 its guards. It reaches the OS only through plat, and keeps its pure logic in core."""
 import logging
 import queue
+import threading
 import time
 import traceback
+import urllib.request
+import webbrowser
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -12,13 +15,14 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageTk
 
-from . import APP_NAME, __version__, core, plat
+from . import APP_NAME, REPO, __version__, core, plat
 
 log = logging.getLogger("snipper")
 
 HINT_AREA = "Drag a box over what you want to copy.  Esc or right-click cancels."
 HINT_SPOT = "Click the box you want it pasted into.  Esc or right-click cancels."
 WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
+LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"  # the self-test points this at a stub
 MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
 WATCH_SETTLE_MS = 600  # after a watch send, the wait before the area is looked at again
 
@@ -62,6 +66,11 @@ class App:
         self.history_keep_var = tk.StringVar(master=root)
         self.confirm = self._ask  # the self-test answers these itself
         self.open_folder = plat.open_folder
+        self.open_url = webbrowser.open
+        self.update = None  # (version, page) when a newer version is out
+        self.update_text = tk.StringVar(master=root, value="")
+        self.update_row = None
+        self.updates_var = tk.BooleanVar(master=root)
         self.watching = False
         self.detector = None
         self.watch_sent, self.watch_last, self.watch_last_at, self.watch_failures = 0, None, None, 0
@@ -130,7 +139,69 @@ class App:
             self.hotkeys.stop()
 
     def tray_rows(self):
-        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching)
+        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching,
+                              update=self.update[0] if self.update else None)
+
+    # -- new versions --
+
+    def check_updates(self, force=False):
+        """Ask GitHub whether a newer version is out, at most once a day (now, with force); the
+        answer comes back through the event queue. Never downloads or runs anything. True when it
+        asked."""
+        updates = self.settings()["updates"]
+        if not updates.get("check"):
+            return False
+        if not force and not core.update_due(updates.get("last"), time.time()):
+            return False
+        self.save(updates=dict(updates, last=time.time()))
+        threading.Thread(target=self._fetch_latest, args=(LATEST_URL,), name="snipper-updates", daemon=True).start()
+        return True
+
+    def _fetch_latest(self, url):
+        request = urllib.request.Request(url, headers={"User-Agent": f"jacked-magic-snipper/{__version__}",
+                                                       "Accept": "application/vnd.github+json"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as answer:
+                found = core.parse_latest(answer.read(500_000).decode("utf-8", "replace"))
+        except Exception as error:  # no network, a proxy, GitHub down: say nothing but in the log
+            log.info(f"update check failed: {error!r}")
+            return
+        self.events.put(("latest", found))
+
+    def _latest(self, found):
+        newer = found if found and core.is_newer(found[0], __version__) else None
+        self.update = newer
+        updates = self.settings()["updates"]
+        self.save(updates=dict(updates, latest=newer[0] if newer else None))
+        self._show_update()
+
+    def restore_update(self):
+        """Show a newer version found on an earlier day, without asking again."""
+        latest = self.settings()["updates"].get("latest")
+        if latest and core.is_newer(latest, __version__) and core.version_key(latest):
+            self.update = (str(latest), f"{core.RELEASES_PAGE}/latest")
+            self._show_update()
+
+    def _show_update(self):
+        self.update_text.set(f"Version {self.update[0]} is out" if self.update else "")
+        if self.tray is not None:
+            self.tray.set_menu(self.tray_rows())
+        self._refresh_panel()
+
+    def get_update(self):
+        """Open the release page in the browser. Nothing is downloaded or run here."""
+        if self.update:
+            self.open_url(self.update[1])
+
+    def check_updates_daily(self):
+        """Look again every hour; check_updates itself keeps it to once a day."""
+        self.check_updates()
+        self.root.after(3600 * 1000, self.check_updates_daily)
+
+    def save_update_options(self, *_):
+        updates = self.settings()["updates"]
+        if bool(self.updates_var.get()) != bool(updates.get("check")):
+            self.save(updates=dict(updates, check=bool(self.updates_var.get())))
 
     # -- clip history --
 
@@ -476,8 +547,15 @@ class App:
         self.root.after(50, self._poll)
 
     def run(self, action):
+        if isinstance(action, tuple):  # news from a helper thread, never dropped for being busy
+            if action[0] == "latest":
+                self._latest(action[1])
+            return
         if action == "quit":
             self.root.quit()
+            return
+        if action == "get_update":
+            self.get_update()
             return
         if action == "watch" and self.capture is None:  # stopping must work even mid-send
             try:
@@ -901,6 +979,10 @@ class App:
             self.keys_label.grid()
         else:
             self.keys_label.grid_remove()
+        if self.update:
+            self.update_row.grid()
+        else:
+            self.update_row.grid_remove()
 
     def save_options(self, *_):
         delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
@@ -958,10 +1040,14 @@ class App:
             build(tab, wrap)
             self.notebook.add(tab, text=name)
             self.tab_names.append(name)
+        self.update_row = ttk.Frame(outer)
+        self.update_row.grid(row=1, column=0, sticky="w", pady=(px(8), 0))
+        ttk.Label(self.update_row, textvariable=self.update_text, foreground="#1f7a3f").pack(side="left")
+        ttk.Button(self.update_row, text="Get it", command=self.get_update).pack(side="left", padx=px(10))
         ttk.Label(outer, textvariable=self.status, foreground="#1a5fb4", wraplength=wrap).grid(
-            row=1, column=0, sticky="w", pady=(px(8), 0))
+            row=2, column=0, sticky="w", pady=(px(8), 0))
         self.keys_label = ttk.Label(outer, textvariable=self.keys_text, foreground="#b3681c", wraplength=wrap)
-        self.keys_label.grid(row=2, column=0, sticky="w", pady=(px(4), 0))
+        self.keys_label.grid(row=3, column=0, sticky="w", pady=(px(4), 0))
         self.panel = p
         self._refresh_panel()
         p.update_idletasks()
@@ -1056,6 +1142,15 @@ class App:
         for event in ("<FocusOut>", "<KeyRelease>"):
             keep_spin.bind(event, self.save_history_options)
         ttk.Label(f, text="clips").grid(row=7, column=2, sticky="w")
+        self.updates_var.set(bool(self.settings()["updates"].get("check")))
+        ttk.Label(f, text="This app", font=("Segoe UI", 9, "bold")).grid(
+            row=8, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
+        ttk.Checkbutton(f, text="Check for new versions", variable=self.updates_var,
+                        command=self.save_update_options).grid(row=9, column=0, columnspan=3, sticky="w")
+        ttk.Label(f, foreground="#666", wraplength=wrap,
+                  text="Once a day it asks GitHub whether a newer version is out. It never downloads or "
+                       "installs anything; Get it opens the release page in your browser.").grid(
+            row=10, column=0, columnspan=3, sticky="w")
         interval, cooldown, threshold = core.watch_numbers(self.settings()["watch"])
         self.watch_vars["interval"].set(f"{interval:g}")
         self.watch_vars["cooldown"].set(f"{cooldown:g}")

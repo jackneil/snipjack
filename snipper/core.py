@@ -10,7 +10,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import APP_NAME, BUNDLE_ID
+from . import APP_NAME, BUNDLE_ID, REPO
 
 SETTINGS_VERSION = 2
 SETTINGS_FILE = "settings.json"
@@ -387,7 +387,7 @@ def shortcuts_hint(hotkeys):
     return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
 
 
-def tray_menu(hotkeys, watching=False):
+def tray_menu(hotkeys, watching=False, update=None):
     """The tray menu as (label, action) rows, None for a separator; the first row is the default.
 
     >>> for row in tray_menu(DEFAULT_HOTKEYS): print(row)
@@ -401,16 +401,17 @@ def tray_menu(hotkeys, watching=False):
     ('Clip history', 'history')
     None
     ('Quit Jacked Magic Snipper', 'quit')
-    >>> tray_menu({})[2], tray_menu({}, watching=True)[5]
-    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'))
+    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({}, update="1.2.0")[-3]
+    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), ('Version 1.2.0 is out: get it', 'get_update'))
     """
     def row(text, action):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
+    news = [(f"Version {update} is out: get it", "get_update")] if update else []
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
             row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
             row("Stop watching" if watching else "Watch the area", "watch"), row("Pick a new area", "pick"),
-            ("Clip history", "history"), None, (f"Quit {APP_NAME}", "quit")]
+            ("Clip history", "history"), *news, None, (f"Quit {APP_NAME}", "quit")]
 
 
 # ---- settings v2 ----
@@ -422,7 +423,7 @@ def default_settings():
     >>> list(s)
     ['version', 'box', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
     >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["watch"], s["updates"]
-    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'interval': 5, 'cooldown': 30, 'threshold': 0.02}, {'check': True, 'last': None})
+    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'interval': 5, 'cooldown': 30, 'threshold': 0.02}, {'check': True, 'last': None, 'latest': None})
     >>> default_settings()["hotkeys"] is s["hotkeys"]
     False
     """
@@ -430,7 +431,7 @@ def default_settings():
             "delay": 1.0, "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5, "cooldown": 30, "threshold": 0.02},
-            "updates": {"check": True, "last": None}, "autostart": False, "tray_promoted": False}
+            "updates": {"check": True, "last": None, "latest": None}, "autostart": False, "tray_promoted": False}
 
 
 def _box_list(value):
@@ -929,6 +930,76 @@ def history_options(settings):
     except (TypeError, ValueError):
         keep = 50
     return bool(history.get("on", True)), keep
+
+
+# ---- new versions ----
+
+RELEASES_PAGE = f"https://github.com/{REPO}/releases"
+_VERSION_RE = re.compile(r"v?(\d+(?:\.\d+){0,3})(?:\.?(dev|a|b|rc)(\d*))?")
+_FINAL_TAG_RE = re.compile(r"v?\d+(?:\.\d+){0,3}")
+_STAGES = {"dev": 0, "a": 1, "b": 2, "rc": 3}
+
+
+def version_key(text):
+    """A version as something that sorts right (dev, then a, b and rc, then the release), or None.
+
+    >>> version_key("v1.2"), version_key("1.0.0.dev0"), version_key("1.0.0rc2"), version_key("x")
+    ((1, 2, 0, 0, 4, 0), (1, 0, 0, 0, 0, 0), (1, 0, 0, 0, 3, 2), None)
+    """
+    match = _VERSION_RE.fullmatch(str(text).strip())
+    if not match:
+        return None
+    numbers = [int(n) for n in match.group(1).split(".")] + [0, 0, 0]
+    stage = _STAGES.get(match.group(2), 4)
+    return (*numbers[:4], stage, int(match.group(3) or 0))
+
+
+def is_newer(a, b):
+    """True when version a is newer than version b (False when either can't be read).
+
+    >>> is_newer("1.2.0", "1.0.0.dev0"), is_newer("v1.0.0", "1.0.0.dev0"), is_newer("1.0.0", "1.0.0")
+    (True, True, False)
+    >>> is_newer("0.9", "1.0.0.dev0"), is_newer("junk", "1.0")
+    (False, False)
+    """
+    key_a, key_b = version_key(a), version_key(b)
+    return key_a is not None and key_b is not None and key_a > key_b
+
+
+def parse_latest(json_text):
+    """(version, page to open) from GitHub's latest-release answer, or None when it isn't a final
+    release. The page is built from the tag, never taken from the answer.
+
+    >>> parse_latest('{"tag_name": "v1.2.0", "html_url": "https://elsewhere.example/", "draft": false, "prerelease": false}')
+    ('1.2.0', 'https://github.com/jackneil/jacked-magic-snipper/releases/tag/v1.2.0')
+    >>> parse_latest('{"tag_name": "v1.3.0", "prerelease": true}'), parse_latest('{"tag_name": "v2.0.0", "draft": true}')
+    (None, None)
+    >>> parse_latest('{"tag_name": "v1.3.0-beta"}'), parse_latest('{"tag_name": "v1.2/../x"}'), parse_latest("[]")
+    (None, None, None)
+    >>> parse_latest("not json")
+    """
+    try:
+        release = json.loads(json_text)
+    except ValueError:
+        return None
+    if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+        return None
+    tag = release.get("tag_name")
+    if not isinstance(tag, str) or not _FINAL_TAG_RE.fullmatch(tag):
+        return None
+    return tag.lstrip("v"), f"{RELEASES_PAGE}/tag/{tag}"
+
+
+def update_due(last, now, every=86400):
+    """True when it's time to ask about new versions again: never asked, a day gone, or a clock
+    that went backwards.
+
+    >>> update_due(None, 100.0), update_due(100.0, 50000.0), update_due(100.0, 86500.0), update_due(900.0, 100.0)
+    (True, False, True, True)
+    """
+    if not isinstance(last, (int, float)):
+        return True
+    return now - last >= every or now < last
 
 
 # ---- boxes and spots ----

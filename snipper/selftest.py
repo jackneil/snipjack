@@ -15,10 +15,12 @@ import time
 import tkinter as tk
 import traceback
 from datetime import datetime
+from webbrowser import open as webbrowser_open
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "updates",
+            "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
@@ -637,6 +639,85 @@ class SelfTest:
         app.confirm = app._ask
         app.history_win.destroy()
         app.history_win = None
+
+    def section_updates(self):
+        """The update check, against a stub on this computer: a newer release shows a line and a
+        tray item that open the release page; once a day at most; never when it's switched off;
+        a dead network says nothing but in the log."""
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from . import __version__
+        from . import app as app_module
+        app, check, pump = self.app, self.check, self.pump
+        hits = []
+        body = json.dumps({"tag_name": "v9.9.9", "html_url": "https://elsewhere.example/", "draft": False,
+                           "prerelease": False}).encode()
+
+        class Stub(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append({"agent": self.headers.get("User-Agent"), "accept": self.headers.get("Accept")})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        real_url, opened = app_module.LATEST_URL, []
+        app_module.LATEST_URL = f"http://127.0.0.1:{server.server_port}/repos/x/releases/latest"
+        app.open_url = opened.append
+        try:
+            app.save(updates={"check": True, "last": None, "latest": None})
+            asked = app.check_updates()
+            pump(5, until=lambda: app.update is not None)
+            app.show_panel()
+            pump(0.4)
+            check('a newer release shows "Version 9.9.9 is out" with a Get it button',
+                  asked and app.update_text.get() == "Version 9.9.9 is out" and app.update_row.winfo_ismapped(),
+                  (asked, app.update_text.get(), hits))
+            check("...the request names the app and its version, the way the GitHub API asks",
+                  hits[:1] == [{"agent": f"jacked-magic-snipper/{__version__}",
+                                "accept": "application/vnd.github+json"}], hits)
+            tray_rows = [row[2] for row in app.tray.items if row[1] and "9.9.9" in row[1]] if app.tray else []
+            check("...the tray menu offers it too", tray_rows == ["get_update"], tray_rows)
+            self.window_shot("-update", app.panel)
+            app.get_update()
+            app.tray.on_action("get_update") if app.tray else None
+            pump(0.3)
+            check("...and Get it opens the release page on GitHub, not the address the answer gave",
+                  opened == ["https://github.com/jackneil/jacked-magic-snipper/releases/tag/v9.9.9"] * 2, opened)
+            again = app.check_updates()
+            pump(0.5)
+            check("it asks at most once a day", not again and len(hits) == 1, (again, len(hits)))
+            app.show_panel()
+            app.notebook.select(app.tab_names.index("Settings"))
+            app.updates_var.set(False)
+            app.save_update_options()
+            app.save(updates=dict(app.settings()["updates"], last=None))
+            off = app.check_updates()
+            pump(0.5)
+            check('with "Check for new versions" off, it never asks', not off and len(hits) == 1
+                  and app.settings()["updates"]["check"] is False, (off, len(hits)))
+            app_module.LATEST_URL = "http://127.0.0.1:9/repos/x/releases/latest"  # nothing listens there
+            app.updates_var.set(True)
+            app.save_update_options()
+            app.status.set("Quiet.")
+            asked = app.check_updates(force=True)
+            pump(6.5, until=lambda: "update check failed" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8"))
+            logged = "update check failed" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8")
+            check("a dead network says nothing on screen, only in the log",
+                  asked and logged and app.status.get() == "Quiet.", (asked, logged, app.status.get()))
+        finally:
+            app_module.LATEST_URL = real_url
+            app.open_url = webbrowser_open
+            server.shutdown()
+            app.update = None
+            app._show_update()
 
     def section_shortcuts(self):
         """Change a shortcut from the keys pressed; refused ones keep the old shortcut."""

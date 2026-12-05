@@ -130,9 +130,11 @@ def run(args, folder):
         finally:
             root.destroy()
     app.start_background()
+    app.restore_update()
     if not args.hidden:
         root.after(100, lambda: app.run("panel"))
     root.after(3000, app.promote_later)
+    root.after(5000, app.check_updates_daily)
     log.info("started")
     root.mainloop()
     app.stop_background()
