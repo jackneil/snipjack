@@ -18,7 +18,7 @@ from datetime import datetime
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
@@ -555,6 +555,88 @@ class SelfTest:
                 app.stop_watch("Stopped watching.")
             app.clock = time.monotonic
             source.show("Magic Snipper 123", bg="white")
+
+    def section_history(self):
+        """Every copy is kept, only the newest N stay, and the history window copies, pastes,
+        deletes and (after asking) clears."""
+        from PIL import Image
+        app, check, pump = self.app, self.check, self.pump
+        source = self.ensure_source()
+        target = self.ensure_target()
+        source.show("Magic Snipper 123")
+        pump(0.3)
+        self.aim()
+        app.save(history={"on": True, "keep": 50})
+        core.clear_history(app.history_dir)
+        x, y, _, _ = source.box()
+
+        def copy_clip(width):
+            app.save(box=[x, y, x + width, y + 80])
+            app.run("again")
+            self.wait_idle()
+            pump(0.05)
+
+        def size_of(stem):
+            with Image.open(app.history_dir / f"{stem}.png") as picture:
+                return picture.size
+
+        for i in range(3):
+            copy_clip(120 + 20 * i)
+        check("each copy is kept in the clip history", len(core.list_history(app.history_dir)) == 3,
+              core.list_history(app.history_dir))
+        app.save(history={"on": True, "keep": 3})
+        for i in range(3, 5):
+            copy_clip(120 + 20 * i)
+        stems = core.list_history(app.history_dir)
+        check("with keep at 3, only the newest 3 stay", len(stems) == 3 and size_of(stems[0]) == (200, 80),
+              (stems, [size_of(s) for s in stems]))
+        app.save(history={"on": False, "keep": 3})
+        copy_clip(260)
+        check("with the history off, nothing is written", core.list_history(app.history_dir) == stems,
+              core.list_history(app.history_dir))
+        app.save(history={"on": True, "keep": 3})
+        app.save(box=list(source.box()))
+        app.run("text")
+        self.wait_idle()
+        newest = core.list_history(app.history_dir)[0]
+        words = (app.history_dir / f"{newest}.txt").read_text(encoding="utf-8") if newest else ""
+        check("copied text is kept beside its picture", " ".join(words.split()) == "Magic Snipper 123", words)
+
+        app.run("history")
+        pump(1, until=lambda: app.history_win is not None)
+        pump(0.5)
+        stems = core.list_history(app.history_dir)
+        check("the history window shows each clip", app.history_cells == len(stems) == 3,
+              (app.history_cells, stems))
+        self.window_shot("-history", app.history_win)
+        oldest = stems[-1]
+        plat.clear_clipboard()
+        app.history_copy(oldest)
+        check("Copy in the history puts that clip on the clipboard", plat.clipboard_image_size() == size_of(oldest),
+              (plat.clipboard_image_size(), size_of(oldest)))
+        target.clear()
+        target.text.focus_set()
+        app.save(enter=False, message="")
+        app.history_paste(oldest)
+        pump(0.3)
+        self.wait_idle()
+        check("Paste to spot sends that clip to the paste spot, without adding it again",
+              len(target.pastes) == 1 and core.list_history(app.history_dir) == stems,
+              (target.pastes, app.status.get()))
+        app.history_delete(stems[0])
+        check("Delete takes one clip out", core.list_history(app.history_dir) == stems[1:]
+              and app.history_cells == 2, core.list_history(app.history_dir))
+        asked = []
+        app.confirm = lambda question: asked.append(question) or False
+        app.history_clear()
+        kept = len(core.list_history(app.history_dir))
+        app.confirm = lambda question: asked.append(question) or True
+        app.history_clear()
+        check("Clear all asks first, and only clears on yes",
+              kept == 2 and len(asked) == 2 and not core.list_history(app.history_dir), (kept, asked))
+        app.confirm = app._ask
+        app.history_win.destroy()
+        app.history_win = None
 
     def section_shortcuts(self):
         """Change a shortcut from the keys pressed; refused ones keep the old shortcut."""

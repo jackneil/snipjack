@@ -7,10 +7,10 @@ import traceback
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from types import SimpleNamespace
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from . import APP_NAME, __version__, core, plat
 
@@ -54,6 +54,14 @@ class App:
         self.delay_var = tk.StringVar(master=root)
         self.hint_text = tk.StringVar(master=root)
         self.message_var = tk.StringVar(master=root)
+        self.history_dir = self.folder / core.HISTORY_DIR
+        self.history_win = self.history_inner = None
+        self.history_images, self.history_cells = [], 0
+        self.history_count = tk.StringVar(master=root)
+        self.history_on_var = tk.BooleanVar(master=root)
+        self.history_keep_var = tk.StringVar(master=root)
+        self.confirm = self._ask  # the self-test answers these itself
+        self.open_folder = plat.open_folder
         self.watching = False
         self.detector = None
         self.watch_sent, self.watch_last, self.watch_last_at, self.watch_failures = 0, None, None, 0
@@ -123,6 +131,135 @@ class App:
 
     def tray_rows(self):
         return core.tray_menu(self.settings()["hotkeys"], watching=self.watching)
+
+    # -- clip history --
+
+    def _remember(self, image, text=None):
+        """Keep a copy in the clip history, when that's on."""
+        on, keep = core.history_options(self.settings())
+        if not on:
+            return
+        try:
+            core.save_history(self.history_dir, image, text, keep=keep)
+        except OSError:
+            log.error(traceback.format_exc())
+            return
+        if self.history_win is not None and self.history_win.winfo_exists():
+            self._fill_history()
+        self._refresh_history_count()
+
+    def _ask(self, question):
+        return messagebox.askyesno(APP_NAME, question, parent=self.history_win or self.panel or self.root)
+
+    def _refresh_history_count(self):
+        count = len(core.list_history(self.history_dir))
+        on, keep = core.history_options(self.settings())
+        if not on:
+            self.history_count.set(f"The history is off, so copies aren't kept. {count} older clips are here.")
+        else:
+            self.history_count.set(f"{count} clip{'' if count == 1 else 's'} kept (the newest {keep}).")
+
+    def show_history(self):
+        """The clip history window: a grid of pictures with Copy, Paste to spot and Delete."""
+        if self.history_win is not None and self.history_win.winfo_exists():
+            self._fill_history()
+            self.history_win.deiconify()
+            self.history_win.lift()
+            self.history_win.focus_force()
+            return
+        px = self.px
+        win = tk.Toplevel(self.root)
+        win.title("Clip history")
+        win.geometry(f"{px(800)}x{px(600)}")
+        bar = ttk.Frame(win, padding=(px(10), px(8)))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Open folder", command=lambda: self.open_folder(self.history_dir)).pack(side="left")
+        ttk.Button(bar, text="Clear all", command=self.history_clear).pack(side="left", padx=px(8))
+        ttk.Label(bar, textvariable=self.history_count).pack(side="left", padx=px(8))
+        canvas = tk.Canvas(win, highlightthickness=0)
+        scroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = ttk.Frame(canvas, padding=px(6))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
+        self.history_win, self.history_inner = win, inner
+        self._fill_history()
+        win.focus_force()
+
+    def _fill_history(self):
+        px = self.px
+        for child in self.history_inner.winfo_children():
+            child.destroy()
+        self.history_images = []
+        stems = core.list_history(self.history_dir)
+        self._refresh_history_count()
+        if not stems:
+            on, _keep = core.history_options(self.settings())
+            ttk.Label(self.history_inner, padding=px(12),
+                      text="Every copy shows up here." if on else "The history is off. Turn it on under Settings.").grid()
+        for index, stem in enumerate(stems):
+            cell = ttk.Frame(self.history_inner, padding=px(6))
+            cell.grid(row=index // 3, column=index % 3, sticky="n")
+            try:
+                with Image.open(self.history_dir / f"{stem}.png") as picture:
+                    picture.load()
+                    thumb = picture.copy()  # let go of the file, so Delete can remove it
+            except OSError:
+                continue
+            thumb.thumbnail((px(230), px(150)))
+            photo = ImageTk.PhotoImage(thumb)
+            self.history_images.append(photo)
+            ttk.Label(cell, image=photo, relief="solid").pack()
+            ttk.Label(cell, text=core.history_label(stem)).pack(pady=(px(2), px(2)))
+            buttons = ttk.Frame(cell)
+            buttons.pack()
+            ttk.Button(buttons, text="Copy", command=lambda s=stem: self.history_copy(s)).pack(side="left")
+            ttk.Button(buttons, text="Paste to spot", command=lambda s=stem: self.history_paste(s)).pack(
+                side="left", padx=px(4))
+            ttk.Button(buttons, text="Delete", command=lambda s=stem: self.history_delete(s)).pack(side="left")
+        self.history_cells = len(self.history_images)
+
+    def _history_image(self, stem):
+        with Image.open(self.history_dir / f"{stem}.png") as picture:
+            picture.load()
+            return picture.copy()
+
+    def history_copy(self, stem):
+        plat.image_to_clipboard(self._history_image(stem))
+        self.status.set(f"Copied the clip from {core.history_label(stem)}.")
+
+    def history_paste(self, stem):
+        if self.busy or self.picking:
+            return
+        self.paste(image=self._history_image(stem), remember=False)
+
+    def history_delete(self, stem):
+        core.delete_history(self.history_dir, stem)
+        self._fill_history()
+
+    def history_clear(self):
+        count = len(core.list_history(self.history_dir))
+        if count and self.confirm(f"Delete all {count} clips from the history? This can't be undone."):
+            core.clear_history(self.history_dir)
+            self.status.set("Cleared the clip history.")
+        if self.history_win is not None and self.history_win.winfo_exists():
+            self._fill_history()
+
+    def save_history_options(self, *_):
+        history = dict(self.settings()["history"])
+        history["on"] = bool(self.history_on_var.get())
+        try:
+            history["keep"] = int(float(self.history_keep_var.get()))
+        except ValueError:
+            pass
+        history["on"], history["keep"] = core.history_options({"history": history})
+        if history != self.settings()["history"]:
+            self.save(history=history)
+            core.prune_history(self.history_dir, history["keep"])
+            self._refresh_history_count()
 
     # -- watching the area --
 
@@ -354,7 +491,7 @@ class App:
         try:
             {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
              "paste": self.paste, "panel": self.show_panel, "show": self.show_picks,
-             "text": self.copy_text}[action]()
+             "text": self.copy_text, "history": self.show_history}[action]()
         except Exception:
             log.error(traceback.format_exc())
             self._done(WENT_WRONG)
@@ -400,8 +537,10 @@ class App:
         def chosen(box, shot, vx, vy):
             if box:
                 left, top, right, bottom = box
-                plat.image_to_clipboard(shot.crop((left - vx, top - vy, right - vx, bottom - vy)))
+                clip = shot.crop((left - vx, top - vy, right - vx, bottom - vy))
+                plat.image_to_clipboard(clip)
                 self.save(box=list(box))
+                self._remember(clip)
             self._done("Area picked and copied." if box else "Cancelled.")
         self.picking = True
         self._hide_panel_then(lambda: self.overlay("box", HINT_AREA, chosen))
@@ -497,8 +636,10 @@ class App:
         self.busy = True
 
         def copy():
-            plat.image_to_clipboard(plat.grab(box))
+            image = plat.grab(box)
+            plat.image_to_clipboard(image)
             self.flash(box)
+            self._remember(image)
             self._done("Copied.")
         self._hide_panel_then(copy, rects=[box])
 
@@ -522,12 +663,14 @@ class App:
             if text.strip():
                 plat.text_to_clipboard(text)
             self.flash(box, said)
+            self._remember(image, text)
             self._done(f"{said}.")
         self._hide_panel_then(read, rects=[box])
 
-    def paste(self, image=None, on_done=None):
+    def paste(self, image=None, on_done=None, remember=True):
         """Copy the area (or send the given picture), click the paste spot, paste, and press Enter
-        when that's on. on_done(pasted) runs at the end, whichever way it ends."""
+        when that's on. on_done(pasted) runs at the end, whichever way it ends. remember=False
+        keeps it out of the clip history (a clip pasted from the history is already there)."""
         box = self.saved_box()
         spot, target = self.saved_spot()
         if (image is None and box is None) or spot is None or not target:
@@ -541,7 +684,8 @@ class App:
         message = core.fill_message(str(self.settings().get("message") or ""), datetime.now())
         job = SimpleNamespace(box=box, image=image, spot=spot, target=target, deadline=time.time() + 3,
                               enter=enter, delay=delay, message=message, on_done=on_done, window=None, where="",
-                              point=None, back=None, mouse_back=False, pasted=False, text_put=False)
+                              point=None, back=None, mouse_back=False, pasted=False, text_put=False,
+                              remember=remember)
         rects = [(spot[0], spot[1], spot[0] + 1, spot[1] + 1)] + ([box] if image is None else [])
         self._hide_panel_then(lambda: self._paste_when_keys_up(job), rects=rects)
 
@@ -557,6 +701,8 @@ class App:
         if job.image is None:
             job.image = plat.grab(job.box)
         plat.image_to_clipboard(job.image)
+        if job.remember:
+            self._remember(job.image)
         job.back = plat.cursor()
         self.trace.update(back=job.back, click=job.point)
         if not plat.click(*job.point):
@@ -589,7 +735,8 @@ class App:
 
     def own_windows(self):
         """Ids of this app's own windows, which a paste never goes to."""
-        mine = [self.panel, self.capture, self.shown, self.canvas.winfo_toplevel() if self.canvas else None]
+        mine = [self.panel, self.capture, self.shown, self.history_win,
+                self.canvas.winfo_toplevel() if self.canvas else None]
         return {int(w.wm_frame(), 16) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):
@@ -806,7 +953,7 @@ class App:
         self.notebook.grid(row=0, column=0, sticky="nsew")
         self.tab_names = []
         for name, build in (("Snip", self._tab_snip), ("Shortcuts", self._tab_shortcuts),
-                            ("Settings", self._tab_settings)):
+                            ("History", self._tab_history), ("Settings", self._tab_settings)):
             tab = ttk.Frame(self.notebook, padding=(px(14), px(12)))
             build(tab, wrap)
             self.notebook.add(tab, text=name)
@@ -880,8 +1027,35 @@ class App:
                        "or Win. If another app already uses those keys, the old shortcut stays.").grid(
             row=len(core.ACTIVE_HOTKEYS), column=0, columnspan=3, sticky="w", pady=(px(12), 0))
 
+    def _tab_history(self, f, wrap):
+        px = self.px
+        self._refresh_history_count()
+        ttk.Label(f, wraplength=wrap,
+                  text="Every copy, paste, watch send and copied text is kept as a picture you can copy or "
+                       "paste again.").grid(row=0, column=0, sticky="w")
+        ttk.Label(f, textvariable=self.history_count, wraplength=wrap).grid(row=1, column=0, sticky="w", pady=px(8))
+        ttk.Button(f, text="Open clip history", width=22, command=lambda: self.run("history")).grid(
+            row=2, column=0, sticky="w", ipady=px(2))
+        ttk.Label(f, foreground="#666", wraplength=wrap,
+                  text="Turn it off or change how many are kept under Settings.").grid(
+            row=3, column=0, sticky="w", pady=(px(10), 0))
+
     def _tab_settings(self, f, wrap):
         px = self.px
+        on, keep = core.history_options(self.settings())
+        self.history_on_var.set(on)
+        self.history_keep_var.set(str(keep))
+        ttk.Label(f, text="Clip history", font=("Segoe UI", 9, "bold")).grid(
+            row=5, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
+        ttk.Checkbutton(f, text="Keep a history of clips", variable=self.history_on_var,
+                        command=self.save_history_options).grid(row=6, column=0, columnspan=3, sticky="w")
+        ttk.Label(f, text="Keep the newest").grid(row=7, column=0, sticky="w", pady=px(2))
+        keep_spin = ttk.Spinbox(f, from_=1, to=1000, increment=10, width=7, textvariable=self.history_keep_var,
+                                command=self.save_history_options)
+        keep_spin.grid(row=7, column=1, sticky="w", padx=px(6))
+        for event in ("<FocusOut>", "<KeyRelease>"):
+            keep_spin.bind(event, self.save_history_options)
+        ttk.Label(f, text="clips").grid(row=7, column=2, sticky="w")
         interval, cooldown, threshold = core.watch_numbers(self.settings()["watch"])
         self.watch_vars["interval"].set(f"{interval:g}")
         self.watch_vars["cooldown"].set(f"{cooldown:g}")

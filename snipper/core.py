@@ -398,6 +398,7 @@ def tray_menu(hotkeys, watching=False):
     ('Copy as text\\tCtrl+Alt+T', 'text')
     ('Watch the area\\tCtrl+Alt+W', 'watch')
     ('Pick a new area\\tCtrl+Alt+A', 'pick')
+    ('Clip history', 'history')
     None
     ('Quit Jacked Magic Snipper', 'quit')
     >>> tray_menu({})[2], tray_menu({}, watching=True)[5]
@@ -409,7 +410,7 @@ def tray_menu(hotkeys, watching=False):
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
             row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
             row("Stop watching" if watching else "Watch the area", "watch"), row("Pick a new area", "pick"),
-            None, (f"Quit {APP_NAME}", "quit")]
+            ("Clip history", "history"), None, (f"Quit {APP_NAME}", "quit")]
 
 
 # ---- settings v2 ----
@@ -804,6 +805,130 @@ def watch_status(sent, last_at):
     if not sent or last_at is None:
         return "Watching: nothing sent yet"
     return f"Watching: {sent} sent, last at {last_at.strftime('%H:%M')}"
+
+
+# ---- clip history ----
+
+HISTORY_DIR = "history"
+_STEM_RE = re.compile(r"\d{8}-\d{6}-\d{3}(?:-\d+)?")
+
+
+def history_stem(now):
+    """The file name (without .png) a clip taken at now gets.
+
+    >>> from datetime import datetime
+    >>> history_stem(datetime(2026, 12, 5, 18, 1, 2, 345678))
+    '20261205-180102-345'
+    """
+    return now.strftime("%Y%m%d-%H%M%S-") + f"{now.microsecond // 1000:03d}"
+
+
+def history_label(stem):
+    """When a clip was taken, for the history window.
+
+    >>> history_label("20261205-180102-345"), history_label("20260301-090000-000-2")
+    ('Dec 5, 18:01:02', 'Mar 1, 09:00:00')
+    """
+    from datetime import datetime
+    when = datetime.strptime(stem[:15], "%Y%m%d-%H%M%S")
+    return f"{when:%b} {when.day}, {when:%H:%M:%S}"
+
+
+def list_history(folder):
+    """The clips in a history folder, newest first. Only files named the way this app names
+    them count, so nothing else in the folder is ever touched.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> for name in ("20261205-180102-345.png", "20261205-180102-345.txt", "20261205-180103-001.png",
+    ...              "20261205-180103-001-2.png", "notes.png", "20261205-180104-000.txt"):
+    ...     _ = (folder / name).write_bytes(b"x")
+    >>> list_history(folder)
+    ['20261205-180103-001-2', '20261205-180103-001', '20261205-180102-345']
+    >>> list_history(folder / "missing")
+    []
+    """
+    try:
+        names = [p.stem for p in Path(folder).iterdir() if p.suffix == ".png" and _STEM_RE.fullmatch(p.stem)]
+    except OSError:
+        return []
+    return sorted(names, reverse=True)
+
+
+def delete_history(folder, stem):
+    """Delete one clip (its picture and its words). Names that aren't clips are refused.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> _ = (folder / "20261205-180102-345.png").write_bytes(b"x")
+    >>> delete_history(folder, "20261205-180102-345"), list_history(folder)
+    (True, [])
+    >>> delete_history(folder, "../settings")
+    False
+    """
+    if not _STEM_RE.fullmatch(stem):
+        return False
+    for suffix in (".png", ".txt"):
+        (Path(folder) / f"{stem}{suffix}").unlink(missing_ok=True)
+    return True
+
+
+def prune_history(folder, keep):
+    """Delete all but the newest keep clips; returns the ones deleted."""
+    old = list_history(folder)[max(0, keep):]
+    for stem in old:
+        delete_history(folder, stem)
+    return old
+
+
+def clear_history(folder):
+    """Delete every clip; returns how many there were."""
+    return len(prune_history(folder, 0))
+
+
+def save_history(folder, image, text=None, now=None, keep=50):
+    """Save a clip as a PNG (and its words beside it as .txt, when there are some), then keep only
+    the newest keep. Returns its name.
+
+    >>> import tempfile
+    >>> from datetime import datetime
+    >>> from PIL import Image
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> names = [save_history(folder, Image.new("RGB", (4, 4)), now=datetime(2026, 12, 5, 18, 0, s), keep=3)
+    ...          for s in range(5)]
+    >>> list_history(folder) == names[:1:-1]
+    True
+    >>> save_history(folder, Image.new("RGB", (4, 4)), "words", now=datetime(2026, 12, 5, 18, 0, 4), keep=3)
+    '20261205-180004-000-2'
+    >>> (folder / "20261205-180004-000-2.txt").read_text(), len(list_history(folder))
+    ('words', 3)
+    """
+    from datetime import datetime
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = base = history_stem(now or datetime.now())
+    count = 2
+    while (folder / f"{stem}.png").exists():
+        stem, count = f"{base}-{count}", count + 1
+    image.save(folder / f"{stem}.png", "PNG")
+    if text and text.strip():
+        (folder / f"{stem}.txt").write_text(text, encoding="utf-8")
+    prune_history(folder, keep)
+    return stem
+
+
+def history_options(settings):
+    """(keep a history, how many clips to keep) from settings, kept sensible.
+
+    >>> history_options(default_settings()), history_options({"history": {"on": 0, "keep": "9000"}})
+    ((True, 50), (False, 1000))
+    """
+    history = settings.get("history") if isinstance(settings.get("history"), dict) else {}
+    try:
+        keep = max(1, min(1000, int(history.get("keep", 50))))
+    except (TypeError, ValueError):
+        keep = 50
+    return bool(history.get("on", True)), keep
 
 
 # ---- boxes and spots ----

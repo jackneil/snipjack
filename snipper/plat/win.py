@@ -49,6 +49,7 @@ Windows, keys and the mouse
     ocr(img) -> str               The words in a PIL image, lines joined top to bottom. Raises
                                   core.OcrUnavailable(reason) when text can't be read here.
     alert(text, title)            A warning box that does not block the caller.
+    open_folder(path)             Show a folder in the file manager, making it first if needed.
 
 Hotkeys and the tray
     start_hotkeys(bindings, on_action, tray=None, timeout=5.0) -> Hotkeys
@@ -96,6 +97,7 @@ need them)
 import ctypes
 import io
 import logging
+import os
 import queue
 import struct
 import sys
@@ -114,7 +116,7 @@ __all__ = [
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
     "window_at", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down", "press_paste", "press_enter", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "alert", "ocr",
+    "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon",
@@ -702,6 +704,12 @@ def _ocr_here(img):
 def alert(text, title):
     """A warning box on its own thread, so the caller carries on."""
     threading.Thread(target=user32.MessageBoxW, args=(None, text, title, 0x30), daemon=True).start()
+
+
+def open_folder(path):
+    """Show a folder in the file manager (made first if it isn't there yet)."""
+    Path(path).mkdir(parents=True, exist_ok=True)
+    os.startfile(str(path))
 
 
 # ---- the clipboard ----
