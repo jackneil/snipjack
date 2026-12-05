@@ -16,9 +16,10 @@ SETTINGS_VERSION = 2
 SETTINGS_FILE = "settings.json"
 LOG_FILE = "snipper.log"
 ICON_FILE = "snipper.ico"
+WATCH_ICON_FILE = "snipper-watch.ico"
 
 HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch")
-ACTIVE_HOTKEYS = ("pick", "again", "paste", "panel", "text")  # watch arrives with its feature
+ACTIVE_HOTKEYS = HOTKEY_ACTIONS
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
                    "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
 ACTION_NAMES = {"pick": "Pick a new area", "again": "Copy the area again", "paste": "Copy and paste now",
@@ -86,6 +87,7 @@ def instance_names(name="main"):
     dev = name != "main"
     return {
         "name": name,
+        "title": f"{APP_NAME}{' (dev)' if dev else ''}",
         "mutex": f"Local\\jacked-magic-snipper-{name}",
         "show_event": f"Local\\jacked-magic-snipper-{name}-show",
         "tray_class": f"JackedMagicSnipperTray-{name}",
@@ -372,7 +374,7 @@ def shortcuts_hint(hotkeys):
     """The line under the panel's buttons that lists the shortcuts.
 
     >>> shortcuts_hint(DEFAULT_HOTKEYS)
-    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
+    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+W watches the area, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
     >>> shortcuts_hint({"paste": "ctrl+shift+f8"})
     'From anywhere: Ctrl+Shift+F8 copies and pastes. The tray icon opens this window.'
     >>> shortcuts_hint({})
@@ -385,7 +387,7 @@ def shortcuts_hint(hotkeys):
     return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
 
 
-def tray_menu(hotkeys):
+def tray_menu(hotkeys, watching=False):
     """The tray menu as (label, action) rows, None for a separator; the first row is the default.
 
     >>> for row in tray_menu(DEFAULT_HOTKEYS): print(row)
@@ -394,18 +396,20 @@ def tray_menu(hotkeys):
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
     ('Copy the area\\tCtrl+Alt+C', 'again')
     ('Copy as text\\tCtrl+Alt+T', 'text')
+    ('Watch the area\\tCtrl+Alt+W', 'watch')
     ('Pick a new area\\tCtrl+Alt+A', 'pick')
     None
     ('Quit Jacked Magic Snipper', 'quit')
-    >>> tray_menu({})[2]
-    ('Copy and paste now', 'paste')
+    >>> tray_menu({})[2], tray_menu({}, watching=True)[5]
+    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'))
     """
     def row(text, action):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
             row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
-            row("Pick a new area", "pick"), None, (f"Quit {APP_NAME}", "quit")]
+            row("Stop watching" if watching else "Watch the area", "watch"), row("Pick a new area", "pick"),
+            None, (f"Quit {APP_NAME}", "quit")]
 
 
 # ---- settings v2 ----
@@ -681,6 +685,125 @@ def copied_text_message(text):
     if not text.strip():
         return "No text found in the area"
     return f"Copied {len(text):,} character{'' if len(text) == 1 else 's'}"
+
+
+# ---- watching the area ----
+
+def thumbnail(img, width=64):
+    """A small grayscale copy of a picture, for spotting changes: (size, bytes).
+
+    >>> from PIL import Image
+    >>> size, data = thumbnail(Image.new("RGB", (640, 320), "white"))
+    >>> size, len(data), data[0]
+    ((64, 32), 2048, 255)
+    """
+    from PIL import Image
+    height = max(1, round(img.height * width / img.width))
+    small = img.convert("L").resize((width, height), Image.Resampling.BOX)
+    return small.size, small.tobytes()
+
+
+def changed_fraction(a, b, level=16):
+    """The share of pixels that moved by more than level gray steps between two thumbnails
+    (all of them when the sizes differ).
+
+    >>> changed_fraction(((2, 1), bytes([0, 100])), ((2, 1), bytes([10, 200])))
+    0.5
+    >>> changed_fraction(((2, 1), bytes([0, 0])), ((1, 2), bytes([0, 0])))
+    1.0
+    """
+    if a[0] != b[0]:
+        return 1.0
+    moved = sum(1 for x, y in zip(a[1], b[1]) if abs(x - y) > level)
+    return moved / max(1, len(a[1]))
+
+
+class ChangeDetector:
+    """Decides when a watched area has changed enough, and for long enough, to send. The first
+    picture only sets the starting point. A picture that differs from the last one sent by more
+    than threshold (the share of pixels moved by over level gray steps) counts only once the next
+    picture matches it, so a send never catches something half drawn.
+
+    >>> white, black, gray = (((4, 4), bytes([v] * 16)) for v in (255, 0, 128))
+    >>> d = ChangeDetector(threshold=0.02)
+    >>> d.feed(white), d.feed(white)
+    (False, False)
+    >>> d.feed(black), d.feed(black)
+    (False, True)
+    >>> d.sent(black)
+    >>> d.feed(black)
+    False
+    >>> d.feed(gray), d.feed(black), d.feed(black)
+    (False, False, False)
+    >>> d.feed(gray), d.feed(white), d.feed(white)
+    (False, False, True)
+    """
+
+    def __init__(self, threshold=0.02, level=16):
+        self.threshold, self.level = threshold, level
+        self.baseline = None  # the last picture sent, or the first one seen
+        self.pending = None  # a changed picture waiting to hold for one more look
+
+    def _differs(self, a, b):
+        return changed_fraction(a, b, self.level) > self.threshold
+
+    def feed(self, thumb):
+        """Look at the next picture; True when a change has held and is due to be sent."""
+        if self.baseline is None:
+            self.baseline = thumb
+            return False
+        if not self._differs(thumb, self.baseline):
+            self.pending = None
+            return False
+        if self.pending is not None and not self._differs(thumb, self.pending):
+            return True
+        self.pending = thumb
+        return False
+
+    def sent(self, thumb):
+        """The picture that went out (or what the area shows once it settles) is the new starting point."""
+        self.baseline, self.pending = thumb, None
+
+
+def cooldown_over(last_sent, now, cooldown):
+    """True when enough time has passed since the last send (or nothing has been sent yet).
+
+    >>> cooldown_over(None, 5.0, 30), cooldown_over(100.0, 129.9, 30), cooldown_over(100.0, 130.0, 30)
+    (True, False, True)
+    """
+    return last_sent is None or now - last_sent >= cooldown
+
+
+def watch_numbers(watch):
+    """(seconds between looks, seconds between sends, share of the area that must change) from
+    the watch settings, each kept to a sensible range.
+
+    >>> watch_numbers({"interval": 5, "cooldown": 30, "threshold": 0.02})
+    (5.0, 30.0, 0.02)
+    >>> watch_numbers({"interval": "x", "cooldown": -4, "threshold": 7})
+    (5.0, 0.0, 1.0)
+    >>> watch_numbers({"interval": 0.01})
+    (0.2, 30.0, 0.02)
+    """
+    def number(key, default, low, high):
+        try:
+            return max(low, min(high, float(watch.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+    return (number("interval", 5.0, 0.2, 3600.0), number("cooldown", 30.0, 0.0, 86400.0),
+            number("threshold", 0.02, 0.001, 1.0))
+
+
+def watch_status(sent, last_at):
+    """The status line while watching.
+
+    >>> from datetime import datetime
+    >>> watch_status(0, None), watch_status(3, datetime(2026, 12, 5, 14, 5))
+    ('Watching: nothing sent yet', 'Watching: 3 sent, last at 14:05')
+    """
+    if not sent or last_at is None:
+        return "Watching: nothing sent yet"
+    return f"Watching: {sent} sent, last at {last_at.strftime('%H:%M')}"
 
 
 # ---- boxes and spots ----

@@ -18,7 +18,7 @@ from datetime import datetime
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
@@ -503,6 +503,58 @@ class SelfTest:
         app.message_var.set("")
         app.save_message()
         app.save(enter=False)
+
+    def section_watch(self):
+        """Watch sends once per change, never during the wait between sends, never for an unchanged
+        area, and stops by itself when the window it pastes into is gone."""
+        app, check, pump = self.app, self.check, self.pump
+        source = self.ensure_source()
+        target = self.ensure_target()
+        source.show("Watch me", bg="white")
+        pump(0.3)
+        self.aim(box=source.box())
+        app.save(enter=False, message="", watch={"interval": 0.3, "cooldown": 30, "threshold": 0.02})
+        now = [1000.0]
+        app.clock = lambda: now[0]  # the wait between sends runs on this clock
+        target.clear()
+        target.text.focus_set()
+        try:
+            app.hotkeys.fake("watch")
+            pump(1, until=lambda: app.watching)
+            pump(1.6)
+            dotted = app.tray is not None and app.tray.icon.endswith(core.WATCH_ICON_FILE)
+            check("watching an unchanged area sends nothing", app.watching and app.watch_sent == 0 and not target.pastes,
+                  (app.watching, app.watch_sent, target.pastes, app.status.get()))
+            check("...the tray icon gets a red dot and its tooltip says watching",
+                  dotted and "watching" in app.tray.tooltip, (app.tray.icon, app.tray.tooltip) if app.tray else None)
+            source.show("Changed once", bg="#ffd6d6")
+            pump(5, until=lambda: app.watch_sent >= 1)
+            pump(1.5)
+            check("a change is sent once, after it holds for one more look",
+                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes, app.status.get()))
+            check("...and the status line counts it",
+                  app.status.get().startswith("Watching: 1 sent, last at "), app.status.get())
+            source.show("Changed twice", bg="#d6ffd6")
+            pump(1.8)
+            check("a second change during the wait between sends isn't sent yet",
+                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes))
+            now[0] += 30
+            pump(5, until=lambda: app.watch_sent >= 2)
+            pump(1.2)
+            check("...and goes, once, when the wait is over",
+                  app.watch_sent == 2 and len(target.pastes) == 2, (app.watch_sent, target.pastes))
+            saved_target = app.settings()["target"]
+            app.save(target=dict(saved_target, cls="SomeOtherApp", id=None))
+            pump(2, until=lambda: not app.watching)
+            check("when the window it pastes into is gone, watching stops and says so",
+                  not app.watching and app.status.get().startswith("Stopped watching: the ")
+                  and app.tray.icon.endswith(core.ICON_FILE), (app.watching, app.status.get()))
+            app.save(target=saved_target)
+        finally:
+            if app.watching:
+                app.stop_watch("Stopped watching.")
+            app.clock = time.monotonic
+            source.show("Magic Snipper 123", bg="white")
 
     def section_shortcuts(self):
         """Change a shortcut from the keys pressed; refused ones keep the old shortcut."""

@@ -68,6 +68,8 @@ Hotkeys and the tray
     Hotkeys.stop()                Let the hotkeys go and take the tray icon down.
     Tray.added                    True when the icon made it into the notification area.
     Tray.set_menu(menu)           Replace the right-click menu (same rows as start_hotkeys takes).
+    Tray.set_state(icon=None, tooltip=None)
+                                  Swap the icon (a make_icon path) and or the tooltip in place.
     Tray.remove()                 Take the icon down.
     Tray.fake_click()             Deliver a left click on the icon (for the self-test).
 
@@ -77,7 +79,9 @@ One copy at a time
     serve_show(name, on_show)     Call on_show() (on a helper thread) each time someone signals.
 
 Icon
-    make_icon(folder) -> Path     Write the app icon into folder once, and return its path.
+    make_icon(folder, watching=False) -> Path
+                                  Write the app icon (with watching, the one with a red dot) into
+                                  folder once, and return its path.
     window_icon(root, path)       Use that icon for every Tk window.
     promote_tray_icon(tooltip)    Windows 11 hides a new tray icon behind the arrow; show the one
                                   whose tooltip is this one. True when it found it.
@@ -850,7 +854,18 @@ class Tray:
         self.nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW), hWnd=self.hwnd, uID=1,
                                    uFlags=0x1 | 0x2 | 0x4, uCallbackMessage=self.CALLBACK, hIcon=handle,
                                    szTip=tooltip[:127])
+        self.icon, self.tooltip = str(icon), tooltip
         self.added = self.add()
+
+    def set_state(self, icon=None, tooltip=None):
+        """Swap the icon (a path) and or the tooltip of the icon already showing."""
+        if icon is not None:
+            self.nid.hIcon = user32.LoadImageW(None, str(icon), 1, 0, 0, 0x10 | 0x40)
+            self.icon = str(icon)
+        if tooltip is not None:
+            self.nid.szTip = tooltip[:127]
+            self.tooltip = tooltip
+        shell32.Shell_NotifyIconW(1, ctypes.byref(self.nid))  # NIM_MODIFY
 
     def set_menu(self, menu):
         """Replace the right-click menu: (label, action) rows, None for a separator."""
@@ -1090,19 +1105,20 @@ def serve_show(name, on_show):
 
 # ---- the icon ----
 
-def make_icon(folder):
-    """A blue tile with white crop corners, for the tray, the window and the shortcuts.
-    Written into folder once; returns its path.
+def make_icon(folder, watching=False):
+    """A blue tile with white crop corners, for the tray, the window and the shortcuts; the
+    watching one has a red dot. Written into folder once; returns its path.
 
     >>> import tempfile
-    >>> path = make_icon(tempfile.mkdtemp())
-    >>> path.name, path.stat().st_size > 1000
-    ('snipper.ico', True)
+    >>> folder = tempfile.mkdtemp()
+    >>> plain, dotted = make_icon(folder), make_icon(folder, watching=True)
+    >>> plain.name, dotted.name, plain.stat().st_size > 1000, plain.read_bytes() != dotted.read_bytes()
+    ('snipper.ico', 'snipper-watch.ico', True, True)
     """
-    path = Path(folder) / core.ICON_FILE
+    path = Path(folder) / (core.WATCH_ICON_FILE if watching else core.ICON_FILE)
     if path.exists():
         return path
-    from PIL import Image, ImageDraw
+    from PIL import ImageDraw
     size, margin, arm, width = 256, 62, 58, 24
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -1114,6 +1130,8 @@ def make_icon(folder):
                         max(x - dx * half, x + dx * arm), y + half], fill="white")
         draw.rectangle([x - half, min(y - dy * half, y + dy * arm),
                         x + half, max(y - dy * half, y + dy * arm)], fill="white")
+    if watching:
+        draw.ellipse((142, 142, 250, 250), fill=(224, 27, 36, 255), outline="white", width=12)
     path.parent.mkdir(parents=True, exist_ok=True)
     img.save(path, format="ICO", sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40),
                                         (48, 48), (64, 64), (256, 256)])

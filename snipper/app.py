@@ -20,6 +20,7 @@ HINT_AREA = "Drag a box over what you want to copy.  Esc or right-click cancels.
 HINT_SPOT = "Click the box you want it pasted into.  Esc or right-click cancels."
 WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
 MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
+WATCH_SETTLE_MS = 600  # after a watch send, the wait before the area is looked at again
 
 
 class App:
@@ -53,6 +54,14 @@ class App:
         self.delay_var = tk.StringVar(master=root)
         self.hint_text = tk.StringVar(master=root)
         self.message_var = tk.StringVar(master=root)
+        self.watching = False
+        self.detector = None
+        self.watch_sent, self.watch_last, self.watch_last_at, self.watch_failures = 0, None, None, 0
+        self._watch_after = None
+        self.clock = time.monotonic  # the self-test swaps in its own clock to check the wait between sends
+        self.watch_button = tk.StringVar(master=root, value="Watch the area")
+        self.watch_text = tk.StringVar(master=root, value="")
+        self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent")}
         self.shortcut_texts = {}
         self.taken = {}  # action -> combo another app held when we tried to claim it
         self.capture = None  # the Change shortcut window, while it's open
@@ -86,7 +95,7 @@ class App:
         """Claim the hotkeys and put up the tray icon, on their own thread."""
         hotkeys = self.settings()["hotkeys"]
         bindings, bad = core.hotkey_bindings(hotkeys)
-        tray = {"menu": core.tray_menu(hotkeys), "tooltip": self.names["tooltip"],
+        tray = {"menu": self.tray_rows(), "tooltip": self.names["tooltip"],
                 "class_name": self.names["tray_class"], "icon": self.icon}
         self.hotkeys = plat.start_hotkeys(bindings, self.events.put, tray)
         self.tray = self.hotkeys.tray
@@ -107,8 +116,119 @@ class App:
             plat.alert(f"{APP_NAME} couldn't claim every shortcut. {text}", APP_NAME)
 
     def stop_background(self):
+        if self.watching:
+            self.stop_watch("Stopped watching.")
         if self.hotkeys is not None:
             self.hotkeys.stop()
+
+    def tray_rows(self):
+        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching)
+
+    # -- watching the area --
+
+    def toggle_watch(self):
+        if self.watching:
+            self.stop_watch("Stopped watching.")
+            return
+        box = self.saved_box()
+        spot, target = self.saved_spot()
+        if box is None or spot is None or not target:
+            self.show_panel("Pick an area and a paste spot first.")
+            return
+        interval, _cooldown, threshold = core.watch_numbers(self.settings()["watch"])
+        self.watching = True
+        self.detector = core.ChangeDetector(threshold)
+        self.watch_sent, self.watch_last, self.watch_last_at, self.watch_failures = 0, None, None, 0
+        if self.panel is not None and self.panel.state() == "normal" and self._covers(box):
+            self.panel.withdraw()  # it would be watched too
+        if self.tray is not None:
+            self.tray.set_state(icon=plat.make_icon(self.folder, watching=True),
+                                tooltip=f"{self.names['title']}: watching, 0 sent")
+            self.tray.set_menu(self.tray_rows())
+        self._watch_show()
+        self._watch_next(0)
+
+    def stop_watch(self, why):
+        self.watching = False
+        if self._watch_after is not None:
+            self.root.after_cancel(self._watch_after)
+            self._watch_after = None
+        if self.tray is not None:
+            self.tray.set_state(icon=self.icon, tooltip=self.names["tooltip"])
+            self.tray.set_menu(self.tray_rows())
+        self.watch_button.set("Watch the area")
+        self.watch_text.set(why)
+        self.status.set(why)
+        self._refresh_panel()
+
+    def _watch_next(self, seconds):
+        if self.watching:
+            self._watch_after = self.root.after(int(seconds * 1000), self._watch_poll)
+
+    def _watch_show(self):
+        said = core.watch_status(self.watch_sent, self.watch_last_at)
+        self.watch_button.set("Stop watching")
+        self.watch_text.set(said)
+        self.status.set(said)
+        if self.tray is not None:
+            self.tray.set_state(tooltip=f"{self.names['title']}: watching, {self.watch_sent} sent")
+        self._refresh_panel()
+
+    def _watch_poll(self):
+        """One look at the area: send the normal paste when a change has held and the wait since the
+        last send is over; wait for a later look while keys or buttons are held or something is busy."""
+        self._watch_after = None
+        if not self.watching:
+            return
+        interval, cooldown, threshold = core.watch_numbers(self.settings()["watch"])
+        self.detector.threshold = threshold
+        box = self.saved_box()
+        spot, target = self.saved_spot()
+        if box is None:
+            self.stop_watch("Stopped watching: the area is off the screen.")
+            return
+        if spot is None or not target:
+            self.stop_watch("Stopped watching: there's no paste spot.")
+            return
+        if plat.find_window(target, exclude=self.own_windows()) is None:
+            self.stop_watch(f"Stopped watching: the {core.describe(target)} window it pastes into is gone.")
+            return
+        covered = self.panel is not None and self.panel.state() == "normal" and self._covers(box)
+        if (self.busy or self.picking or self.capture is not None or covered
+                or plat.modifiers_down() or plat.buttons_down()):
+            self._watch_next(interval)
+            return
+        self._clear_flash()
+        image = plat.grab(box)
+        thumb = core.thumbnail(image)
+        if self.detector.feed(thumb) and core.cooldown_over(self.watch_last, self.clock(), cooldown):
+            self.paste(image=image, on_done=lambda pasted: self._watch_done(pasted, box, interval))
+        else:
+            self._watch_next(interval)
+
+    def _watch_done(self, pasted, box, interval):
+        if not self.watching:
+            return
+        if pasted:
+            self.watch_sent += 1
+            self.watch_last, self.watch_last_at, self.watch_failures = self.clock(), datetime.now(), 0
+            self._watch_show()
+            # start again from what the area shows once the paste settles, so a paste that lands in
+            # the watched area doesn't count as the next change
+            self.root.after(WATCH_SETTLE_MS, lambda: self._watch_rebase(box, interval))
+            return
+        self.watch_failures += 1
+        if self.watch_failures >= 3:
+            self.stop_watch(f"Stopped watching after 3 tries: {self.status.get()}")
+        else:
+            self._watch_next(interval)
+
+    def _watch_rebase(self, box, interval):
+        if not self.watching:
+            return
+        self._clear_flash()
+        self.detector.sent(core.thumbnail(plat.grab(box)))
+        self._watch_next(interval)
 
     def promote_later(self, tries=6):
         if self.settings().get("tray_promoted"):
@@ -206,7 +326,7 @@ class App:
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
         self.hint_text.set(core.shortcuts_hint(hotkeys))
         if self.tray is not None:
-            self.tray.set_menu(core.tray_menu(hotkeys))
+            self.tray.set_menu(self.tray_rows())
 
     # -- the event loop --
 
@@ -221,6 +341,13 @@ class App:
     def run(self, action):
         if action == "quit":
             self.root.quit()
+            return
+        if action == "watch" and self.capture is None:  # stopping must work even mid-send
+            try:
+                self.toggle_watch()
+            except Exception:
+                log.error(traceback.format_exc())
+                self.stop_watch(WENT_WRONG)
             return
         if self.picking or self.busy or self.capture is not None:  # the Change window is taking keys
             return
@@ -632,6 +759,20 @@ class App:
         delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
         self.save(enter=bool(self.enter_var.get()), delay=delay)
 
+    def save_watch(self, *_):
+        watch = self.settings()["watch"]
+        changed = dict(watch)
+        for key, setting, scale in (("interval", "interval", 1), ("cooldown", "cooldown", 1),
+                                    ("percent", "threshold", 0.01)):
+            try:
+                changed[setting] = float(self.watch_vars[key].get()) * scale
+            except ValueError:
+                pass
+        interval, cooldown, threshold = core.watch_numbers(changed)
+        changed.update(interval=interval, cooldown=cooldown, threshold=threshold)
+        if changed != watch:
+            self.save(watch=changed)
+
     def save_message(self, *_):
         if self.message_var.get() != self.settings().get("message"):
             self.save(message=self.message_var.get())
@@ -716,6 +857,10 @@ class App:
             row=6, column=1, sticky="we", padx=(px(12), 0), pady=(px(12), px(4)), ipady=px(4))
         ttk.Button(f, text="Copy as text", width=22, command=lambda: self.run("text")).grid(
             row=7, column=0, sticky="we", pady=px(4), ipady=px(2))
+        ttk.Button(f, textvariable=self.watch_button, command=lambda: self.run("watch")).grid(
+            row=7, column=1, sticky="we", padx=(px(12), 0), pady=px(4), ipady=px(2))
+        ttk.Label(f, textvariable=self.watch_text, wraplength=wrap).grid(
+            row=8, column=0, columnspan=2, sticky="w")
         self.hint_text.set(core.shortcuts_hint(self.settings()["hotkeys"]))
         ttk.Label(f, textvariable=self.hint_text, foreground="#666", wraplength=wrap).grid(
             row=9, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
@@ -737,5 +882,22 @@ class App:
 
     def _tab_settings(self, f, wrap):
         px = self.px
+        interval, cooldown, threshold = core.watch_numbers(self.settings()["watch"])
+        self.watch_vars["interval"].set(f"{interval:g}")
+        self.watch_vars["cooldown"].set(f"{cooldown:g}")
+        self.watch_vars["percent"].set(f"{threshold * 100:g}")
+        ttk.Label(f, text="Watching the area", font=("Segoe UI", 9, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        for row, (before, key, low, high, step, after) in enumerate((
+                ("Look at it every", "interval", 1, 3600, 1, "seconds"),
+                ("Wait at least", "cooldown", 0, 86400, 5, "seconds between sends"),
+                ("Send when", "percent", 0.1, 100, 0.5, "percent of it changes")), start=1):
+            ttk.Label(f, text=before).grid(row=row, column=0, sticky="w", pady=px(2))
+            spin = ttk.Spinbox(f, from_=low, to=high, increment=step, width=7, textvariable=self.watch_vars[key],
+                               command=self.save_watch)
+            spin.grid(row=row, column=1, sticky="w", padx=px(6))
+            for event in ("<FocusOut>", "<KeyRelease>"):
+                spin.bind(event, self.save_watch)
+            ttk.Label(f, text=after).grid(row=row, column=2, sticky="w")
         ttk.Label(f, text=f"{APP_NAME} {__version__}", foreground="#666").grid(
             row=20, column=0, columnspan=3, sticky="w", pady=(px(14), 0))
