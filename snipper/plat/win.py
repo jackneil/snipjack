@@ -49,9 +49,14 @@ Hotkeys and the tray
                                   A combo the OS refuses never raises.
     Hotkeys.failed                The combos the OS refused (another app holds them), canonical form.
     Hotkeys.tray                  The Tray, or None.
+    Hotkeys.rebind(action, combo) -> str|None
+                                  Move one action to a new combo ("" turns it off), on the thread
+                                  that owns the registration, and wait for it (2 s at most). None
+                                  when done; a plain reason when not, and the old combo stays.
     Hotkeys.fake(action)          Deliver that action's hotkey as if pressed (for the self-test).
     Hotkeys.stop()                Let the hotkeys go and take the tray icon down.
     Tray.added                    True when the icon made it into the notification area.
+    Tray.set_menu(menu)           Replace the right-click menu (same rows as start_hotkeys takes).
     Tray.remove()                 Take the icon down.
     Tray.fake_click()             Deliver a left click on the icon (for the self-test).
 
@@ -109,6 +114,7 @@ shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 WM_QUIT, WM_HOTKEY, WM_APP = 0x0012, 0x0312, 0x8000
+WM_CONTROL = WM_APP + 2  # "rebind requests are waiting" for the hotkey thread
 CF_UNICODETEXT, CF_DIB = 13, 8
 VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN, VK_V = 0x10, 0x11, 0x12, 0x5B, 0x5C, 0x0D, 0x56
 ERROR_ALREADY_EXISTS = 183
@@ -638,15 +644,11 @@ class Tray:
     """
     CALLBACK = WM_APP + 1
 
-    def __init__(self, on_action, menu, tooltip, class_name, icon):
+    def __init__(self, on_action, menu, tooltip, class_name, icon, on_control=None):
         self.on_action = on_action
-        self.items, cid = [], 0
-        for row in menu:
-            if row is None:
-                self.items.append((None, None, None))
-            else:
-                cid += 1
-                self.items.append((cid, row[0], row[1]))
+        self.on_control = on_control
+        self.items = []
+        self.set_menu(menu)
         self.taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")  # set before the window exists
         self.proc = WNDPROC(self._proc)  # kept on self: Windows calls it for as long as the window lives
         instance = kernel32.GetModuleHandleW(None)
@@ -658,6 +660,17 @@ class Tray:
                                    uFlags=0x1 | 0x2 | 0x4, uCallbackMessage=self.CALLBACK, hIcon=handle,
                                    szTip=tooltip[:127])
         self.added = self.add()
+
+    def set_menu(self, menu):
+        """Replace the right-click menu: (label, action) rows, None for a separator."""
+        items, cid = [], 0
+        for row in menu:
+            if row is None:
+                items.append((None, None, None))
+            else:
+                cid += 1
+                items.append((cid, row[0], row[1]))
+        self.items = items  # one assignment, so the menu thread never sees half a list
 
     def add(self):
         return bool(shell32.Shell_NotifyIconW(0, ctypes.byref(self.nid)))  # NIM_ADD
@@ -680,6 +693,9 @@ class Tray:
                 return 0
             if msg == self.taskbar_created:  # Explorer restarted: put the icon back
                 self.add()
+                return 0
+            if msg == WM_CONTROL and self.on_control is not None:  # a window message survives an open menu
+                self.on_control()
                 return 0
         except Exception:
             log.error(traceback.format_exc())
@@ -713,31 +729,39 @@ class Hotkeys:
         self.failed = []
         self.tray = None
         self.thread_id = None
-        self._ids = {}
+        self._ids = {}  # hotkey id -> action, for every id this thread registered
+        self._current = {}  # action -> the id its combo is registered under now
+        self._combos = {}  # action -> the combo registered for it now
+        self._next_id = 100  # ids for re-registered combos, apart from the fixed first ones
+        self._requests = queue.Queue()
         self._ready = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="snipper-hotkeys", daemon=True)
+
+    def _register(self, action, combo, hid):
+        """Register combo under hid on this thread; a plain reason when that can't be done."""
+        try:
+            mods, vk = combo_codes(combo)
+        except ValueError:
+            return f'"{combo}" is not a shortcut this app can use.'
+        if not user32.RegisterHotKey(None, hid, mods | MOD_NOREPEAT, vk):
+            return core.taken_message([combo])
+        self._ids[hid] = action
+        self._current[action] = hid
+        self._combos[action] = combo
+        return None
 
     def _loop(self):
         msg = wintypes.MSG()
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # make this thread's queue
-        registered, failed = [], []
+        failed = []
         try:
             for action, combo in self.bindings:
-                hid = core.hotkey_id(action)
-                self._ids[hid] = action
-                try:
-                    mods, vk = combo_codes(combo)
-                except ValueError:
-                    failed.append(combo)
-                    continue
-                if user32.RegisterHotKey(None, hid, mods | MOD_NOREPEAT, vk):
-                    registered.append(hid)
-                else:
+                if self._register(action, combo, core.hotkey_id(action)):
                     failed.append(combo)
             self.thread_id = kernel32.GetCurrentThreadId()
             if self.tray_spec:
                 try:
-                    self.tray = Tray(self.on_action, **self.tray_spec)
+                    self.tray = Tray(self.on_action, on_control=self._serve, **self.tray_spec)
                 except Exception:
                     log.error(traceback.format_exc())
         finally:
@@ -745,17 +769,68 @@ class Hotkeys:
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY and msg.wParam in self._ids:
                 self.on_action(self._ids[msg.wParam])
+            elif msg.message == WM_CONTROL and not msg.hWnd:
+                self._serve()
             else:
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
-        for hid in registered:
+        for hid in self._current.values():
             user32.UnregisterHotKey(None, hid)
         if self.tray is not None:
             self.tray.remove()
 
+    def _serve(self):
+        """Carry out the rebind requests waiting for this thread."""
+        while True:
+            try:
+                action, combo, reply = self._requests.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                reply.put(self._rebind_here(action, combo))
+            except Exception:
+                log.error(traceback.format_exc())
+                reply.put("The shortcut couldn't be changed: something went wrong.")
+
+    def _rebind_here(self, action, combo):
+        old = self._current.get(action)
+        if not combo:
+            if old is not None:
+                user32.UnregisterHotKey(None, old)
+                del self._current[action]
+                self._combos.pop(action, None)
+            return None
+        if old is not None and self._combos.get(action) == combo:
+            return None
+        hid = self._next_id
+        self._next_id += 1
+        problem = self._register(action, combo, hid)  # the new one first; the old one goes only once it holds
+        if problem:
+            if old is not None:
+                self._current[action] = old
+            return problem
+        if old is not None:
+            user32.UnregisterHotKey(None, old)
+            self._ids.pop(old, None)
+        return None
+
+    def rebind(self, action, combo, timeout=2.0):
+        """Move action to combo ("" turns it off). Runs on the hotkey thread, which must own the
+        registration, and waits for it. None when done; a plain reason when not (the old one stays)."""
+        reply = queue.Queue()
+        self._requests.put((action, combo, reply))
+        if self.tray is not None:
+            user32.PostMessageW(self.tray.hwnd, WM_CONTROL, 0, 0)
+        else:
+            user32.PostThreadMessageW(self.thread_id, WM_CONTROL, 0, 0)
+        try:
+            return reply.get(timeout=timeout)
+        except queue.Empty:
+            return "The shortcut couldn't be changed just now. Try again."
+
     def fake(self, action):
         """Deliver that action's hotkey as if it were pressed."""
-        user32.PostThreadMessageW(self.thread_id, WM_HOTKEY, core.hotkey_id(action), 0)
+        user32.PostThreadMessageW(self.thread_id, WM_HOTKEY, self._current.get(action, core.hotkey_id(action)), 0)
 
     def stop(self, timeout=2.0):
         """Let the hotkeys go, take the tray icon down, and end the thread."""

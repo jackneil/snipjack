@@ -17,7 +17,8 @@ import traceback
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "panel")
+NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
                 "panel": "ctrl+alt+shift+f9", "text": "ctrl+alt+shift+f10", "watch": "ctrl+alt+shift+f11"}
@@ -289,6 +290,8 @@ class SelfTest:
               and said in logged and app.keys_label.winfo_ismapped(),
               (holder.failed, probe.failed, in_status, said in logged, app.keys_label.winfo_ismapped()))
         app.report_hotkeys([])
+        holder.stop()
+        probe.stop()
         check("this copy holds its own instance lock, apart from the everyday copy's",
               not plat.claim_instance(app.names["mutex"])
               and app.names["mutex"] not in (OLD_MUTEX, core.instance_names("main")["mutex"]),
@@ -359,6 +362,71 @@ class SelfTest:
               and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
               (app.status.get(), target.pastes, app.trace))
 
+
+    def section_shortcuts(self):
+        """Change a shortcut from the keys pressed; refused ones keep the old shortcut."""
+        app, check, pump = self.app, self.check, self.pump
+        noop = lambda action: None  # noqa: E731
+        old = app.settings()["hotkeys"]["pick"]
+        app.show_panel()
+        app.notebook.select(app.tab_names.index("Shortcuts"))
+        app.change_shortcut("pick")
+        pump(1, until=lambda: app.capture is not None)
+        cap = app.capture
+        cap.event_generate("<KeyPress-a>")
+        pump(0.2)
+        nagged = app.capture_note.get()
+        for keysym in ("Control_L", "Alt_L", "Shift_L", "F3"):
+            cap.event_generate(f"<KeyPress-{keysym}>")
+        pump(1, until=lambda: app.capture is None)
+        saved = app.settings()["hotkeys"]["pick"]
+        check("Change takes the new shortcut from the keys pressed",
+              nagged == "Hold Ctrl, Alt or Win with the key." and app.capture is None and saved == NEW_COMBO
+              and app.status.get() == '"Pick a new area" is now Ctrl+Alt+Shift+F3.',
+              (nagged, saved, app.status.get()))
+        new_probe = plat.start_hotkeys([("pick", NEW_COMBO)], noop)
+        old_probe = plat.start_hotkeys([("pick", old)], noop)
+        new_probe.stop()
+        old_probe.stop()
+        check("...registers it with Windows and lets the old one go",
+              new_probe.failed == [NEW_COMBO] and old_probe.failed == [], (new_probe.failed, old_probe.failed))
+        tray_rows = [row[1] for row in app.tray.items if row[1]] if app.tray else []
+        check("...and the tab, the hint line and the tray menu all show it",
+              app.shortcut_texts["pick"].get() == "Ctrl+Alt+Shift+F3" and "Ctrl+Alt+Shift+F3" in app.hint_text.get()
+              and any("Ctrl+Alt+Shift+F3" in text for text in tray_rows),
+              (app.shortcut_texts["pick"].get(), app.hint_text.get(), tray_rows))
+        app.hotkeys.fake("pick")
+        pump(2, until=lambda: app.canvas is not None)
+        opened = app.canvas is not None
+        if opened:
+            app.canvas.winfo_toplevel().event_generate("<Escape>", sendevent=True)
+            pump(1, until=lambda: app.canvas is None and not app.picking)
+        check("...and the moved shortcut still runs its action", opened and not app.picking, (opened, app.picking))
+        app.show_panel()
+        pump(0.6)
+        self.window_shot("-shortcuts-changed", app.panel)
+
+        holder = plat.start_hotkeys([("watch", HELD_COMBO)], noop)
+        self.helpers.append(holder)
+        changed = app.set_shortcut("pick", HELD_COMBO)
+        check("a shortcut another app holds is refused in plain words, and the old one stays",
+              not changed and app.status.get() == "Ctrl+Alt+Shift+F5 is taken by another app. Kept Ctrl+Alt+Shift+F3."
+              and app.settings()["hotkeys"]["pick"] == NEW_COMBO, (changed, app.status.get()))
+        holder.stop()
+        again = app.settings()["hotkeys"]["again"]
+        changed = app.set_shortcut("again", NEW_COMBO)
+        check("a shortcut this app already uses for something else is refused",
+              not changed and app.status.get() == (
+                  f'Ctrl+Alt+Shift+F3 is already the shortcut for "Pick a new area". '
+                  f"Kept {core.display_hotkey(again)}.") and app.settings()["hotkeys"]["again"] == again,
+              (changed, app.status.get()))
+        app.change_shortcut("again")
+        pump(1, until=lambda: app.capture is not None)
+        app.capture.event_generate("<KeyPress-Escape>")
+        pump(1, until=lambda: app.capture is None)
+        check("Esc in the Change window keeps the old shortcut",
+              app.capture is None and app.settings()["hotkeys"]["again"] == again, app.status.get())
+        app.set_shortcut("pick", old)
 
     def section_panel(self):
         """Every tab of the window, at this screen's scaling and at 200 percent."""

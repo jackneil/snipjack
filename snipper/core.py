@@ -188,6 +188,91 @@ def display_hotkey(combo, mac=False):
     return "+".join([names[m] for m in mods] + [shown])
 
 
+_TK_KEYS = {"Return": "enter", "KP_Enter": "enter", "Escape": "esc", "Prior": "pageup", "Next": "pagedown",
+            "space": "space", "Tab": "tab", "Insert": "insert", "Delete": "delete", "Home": "home",
+            "End": "end", "Left": "left", "Right": "right", "Up": "up", "Down": "down"}
+_TK_MODIFIERS = {"Control_L": "ctrl", "Control_R": "ctrl", "Alt_L": "alt", "Alt_R": "alt",
+                 "Shift_L": "shift", "Shift_R": "shift", "Win_L": "cmd", "Win_R": "cmd", "Super_L": "cmd",
+                 "Super_R": "cmd", "Meta_L": "cmd", "Meta_R": "cmd"}
+
+
+def modifier_for_keysym(keysym):
+    """The modifier a Tk keysym is, or None.
+
+    >>> modifier_for_keysym("Control_R"), modifier_for_keysym("Win_L"), modifier_for_keysym("a")
+    ('ctrl', 'cmd', None)
+    """
+    return _TK_MODIFIERS.get(keysym)
+
+
+def key_for_keysym(keysym):
+    """The key name a Tk keysym stands for in a shortcut, or None when it can't be one.
+
+    >>> [key_for_keysym(k) for k in ("a", "Q", "7", "F4", "F24", "Prior", "Return", "odiaeresis", "F25")]
+    ['a', 'q', '7', 'f4', 'f24', 'pageup', 'enter', None, None]
+    """
+    if keysym in _TK_KEYS:
+        return _TK_KEYS[keysym]
+    low = keysym.lower()
+    return low if _known_key(low) and low not in NAMED_KEYS else None
+
+
+def capture_combo(keysym, held):
+    """What one key press in the Change window means, given the modifiers held: (combo, None)
+    when it makes a shortcut, (None, problem) when it can't, (None, None) for a modifier on its
+    own (keep waiting for the key).
+
+    >>> capture_combo("Control_L", set())
+    (None, None)
+    >>> capture_combo("F3", {"ctrl", "alt", "shift"})
+    ('ctrl+alt+shift+f3', None)
+    >>> capture_combo("a", {"shift"})
+    (None, 'Hold Ctrl, Alt or Win with the key.')
+    >>> capture_combo("odiaeresis", {"ctrl"})
+    (None, "That key can't be part of a shortcut. Try a letter, a number or F1 to F24.")
+    """
+    if modifier_for_keysym(keysym):
+        return None, None
+    key = key_for_keysym(keysym)
+    if key is None:
+        return None, "That key can't be part of a shortcut. Try a letter, a number or F1 to F24."
+    if not held & {"ctrl", "alt", "cmd"}:
+        return None, "Hold Ctrl, Alt or Win with the key."
+    return format_hotkey((tuple(m for m in MODIFIERS if m in held), key)), None
+
+
+def canonical_hotkey(combo):
+    """The canonical form of a combo from settings, or None when it isn't one.
+
+    >>> canonical_hotkey("Shift+Ctrl+X"), canonical_hotkey(""), canonical_hotkey("zz")
+    ('ctrl+shift+x', None, None)
+    """
+    try:
+        return format_hotkey(parse_hotkey(combo))
+    except ValueError:
+        return None
+
+
+def hotkey_clash(hotkeys, action, combo):
+    """The other action that already uses combo, or None.
+
+    >>> hotkey_clash(DEFAULT_HOTKEYS, "again", "ctrl+alt+a"), hotkey_clash(DEFAULT_HOTKEYS, "pick", "ctrl+alt+a")
+    ('pick', None)
+    """
+    for other, raw in hotkeys.items():
+        if other != action and canonical_hotkey(raw) == combo:
+            return other
+    return None
+
+
+def clash_message(combo, other):
+    """
+    >>> clash_message("ctrl+alt+a", "pick")
+    'Ctrl+Alt+A is already the shortcut for "Pick a new area".'
+    """
+    return f'{display_hotkey(combo)} is already the shortcut for "{ACTION_NAMES[other]}".'
+
+
 def display_hotkey_or_off(combo):
     """A settings combo as the Shortcuts tab shows it, whatever the file holds.
 

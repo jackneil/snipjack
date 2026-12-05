@@ -50,6 +50,9 @@ class App:
         self.delay_var = tk.StringVar(master=root)
         self.hint_text = tk.StringVar(master=root)
         self.shortcut_texts = {}
+        self.taken = {}  # action -> combo another app held when we tried to claim it
+        self.capture = None  # the Change shortcut window, while it's open
+        self.capture_note = None
         self.notebook = None
         self.tab_names = []
         root.after(50, self._poll)
@@ -83,6 +86,7 @@ class App:
                 "class_name": self.names["tray_class"], "icon": self.icon}
         self.hotkeys = plat.start_hotkeys(bindings, self.events.put, tray)
         self.tray = self.hotkeys.tray
+        self.taken = {action: combo for action, combo in bindings if combo in self.hotkeys.failed}
         self.report_hotkeys(self.hotkeys.failed, bad)
 
     def report_hotkeys(self, taken, bad=()):
@@ -110,6 +114,96 @@ class App:
         elif tries > 1:
             self.root.after(10000, lambda: self.promote_later(tries - 1))
 
+    # -- changing a shortcut --
+
+    def change_shortcut(self, action):
+        """Open the small window that takes the next key combination for action."""
+        if self.capture is not None:
+            self.capture.lift()
+            return
+        px = self.px
+        win = tk.Toplevel(self.panel or self.root)
+        win.title("Change shortcut")
+        win.resizable(False, False)
+        win.attributes("-topmost", True)
+        frame = ttk.Frame(win, padding=(px(18), px(14)))
+        frame.grid()
+        current = self.settings()["hotkeys"].get(action)
+        ttk.Label(frame, text=f'Press the new shortcut for "{core.ACTION_NAMES[action]}".').grid(sticky="w")
+        ttk.Label(frame, foreground="#666", wraplength=px(400),
+                  text="Hold Ctrl, Alt or Win and press a letter, a number or an F key. Esc keeps the old one.").grid(
+            sticky="w", pady=(px(4), px(8)))
+        self.capture_note = tk.StringVar(master=self.root, value=f"Now: {core.display_hotkey_or_off(current)}")
+        ttk.Label(frame, textvariable=self.capture_note, foreground="#1a5fb4", wraplength=px(400)).grid(sticky="w")
+        held = set()
+
+        def close():
+            self.capture = None
+            win.destroy()
+
+        def press(event):
+            mod = core.modifier_for_keysym(event.keysym)
+            if mod:
+                held.add(mod)
+            elif event.keysym == "Escape":
+                close()
+                self.status.set(f'"{core.ACTION_NAMES[action]}" keeps {core.display_hotkey_or_off(current)}.')
+            else:
+                combo, problem = core.capture_combo(event.keysym, held)
+                if problem:
+                    self.capture_note.set(problem)
+                else:
+                    close()
+                    self.set_shortcut(action, combo)
+            return "break"  # keep Alt and F10 away from Tk's menu keys
+
+        def release(event):
+            held.discard(core.modifier_for_keysym(event.keysym))
+            return "break"
+
+        win.bind("<KeyPress>", press)
+        win.bind("<KeyRelease>", release)
+        win.protocol("WM_DELETE_WINDOW", close)
+        self.capture = win
+        win.update_idletasks()
+        if self.panel is not None and self.panel.state() == "normal":
+            win.geometry(f"+{self.panel.winfo_rootx() + px(40)}+{self.panel.winfo_rooty() + px(60)}")
+        win.focus_force()
+
+    def set_shortcut(self, action, combo):
+        """Move action to combo: checked against this app's other shortcuts, registered with the
+        OS, then saved. Says how it went in the status line; True when it changed."""
+        hotkeys = self.settings()["hotkeys"]
+        old = hotkeys.get(action)
+        kept = f"Kept {core.display_hotkey_or_off(old)}."
+        name = core.ACTION_NAMES[action]
+        if core.canonical_hotkey(old) == combo and action not in self.taken:
+            self.status.set(f'"{name}" already is {core.display_hotkey(combo)}.')
+            return False
+        other = core.hotkey_clash(hotkeys, action, combo)
+        problem = core.clash_message(combo, other) if other else (
+            self.hotkeys.rebind(action, combo) if self.hotkeys is not None else None)
+        if problem:
+            self.status.set(f"{problem} {kept}")
+            self._refresh_panel()
+            return False
+        self.save(hotkeys=dict(hotkeys, **{action: combo}))
+        if self.taken.pop(action, None):
+            self.keys_text.set(core.taken_message(list(self.taken.values())))
+        self._hotkeys_changed()
+        self.status.set(f'"{name}" is now {core.display_hotkey(combo)}.')
+        self._refresh_panel()
+        return True
+
+    def _hotkeys_changed(self):
+        """Show the current shortcuts everywhere they're listed: the tab, the hint, the tray menu."""
+        hotkeys = self.settings()["hotkeys"]
+        for action, shown in self.shortcut_texts.items():
+            shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
+        self.hint_text.set(core.shortcuts_hint(hotkeys))
+        if self.tray is not None:
+            self.tray.set_menu(core.tray_menu(hotkeys))
+
     # -- the event loop --
 
     def _poll(self):
@@ -124,7 +218,7 @@ class App:
         if action == "quit":
             self.root.quit()
             return
-        if self.picking or self.busy:
+        if self.picking or self.busy or self.capture is not None:  # the Change window is taking keys
             return
         try:
             {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
@@ -538,7 +632,13 @@ class App:
             ttk.Label(f, text=core.ACTION_NAMES[action]).grid(row=row, column=0, sticky="w", pady=px(3))
             shown = self.shortcut_texts.setdefault(action, tk.StringVar(master=self.root))
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
-            ttk.Label(f, textvariable=shown, width=24).grid(row=row, column=1, sticky="w", padx=(px(16), 0))
+            ttk.Label(f, textvariable=shown, width=22).grid(row=row, column=1, sticky="w", padx=(px(16), 0))
+            ttk.Button(f, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
+                row=row, column=2, sticky="e", padx=(px(8), 0))
+        ttk.Label(f, foreground="#666", wraplength=wrap,
+                  text="These work from any app. Change one, then press the new keys while holding Ctrl, Alt "
+                       "or Win. If another app already uses those keys, the old shortcut stays.").grid(
+            row=len(core.ACTIVE_HOTKEYS), column=0, columnspan=3, sticky="w", pady=(px(12), 0))
 
     def _tab_settings(self, f, wrap):
         px = self.px
