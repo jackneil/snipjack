@@ -17,7 +17,8 @@ import traceback
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click")
+SECTIONS = ("base", "instance", "click", "panel")
+SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
                 "panel": "ctrl+alt+shift+f9", "text": "ctrl+alt+shift+f10", "watch": "ctrl+alt+shift+f11"}
 HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
@@ -357,6 +358,38 @@ class SelfTest:
               app.status.get() == "The paste spot's window wasn't in front, so nothing was pasted."
               and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
               (app.status.get(), target.pastes, app.trace))
+
+
+    def section_panel(self):
+        """Every tab of the window, at this screen's scaling and at 200 percent."""
+        from tkinter import font as tkfont
+        app, check, pump = self.app, self.check, self.pump
+        base = float(self.root.tk.call("tk", "scaling"))
+        seen = {}
+        try:
+            for label, factor in (("100", 1), ("200", 2)):
+                self.root.tk.call("tk", "scaling", base * factor)
+                app.rebuild_panel()
+                pump(0.5)
+                opened = []
+                for index, name in enumerate(app.tab_names):
+                    app.notebook.select(index)
+                    pump(0.3)
+                    opened.append(app.notebook.index("current") == index)
+                    self.window_shot(f"-{label}-{name.lower()}", app.panel)
+                seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names),
+                               "size": (app.panel.winfo_width(), app.panel.winfo_height()),
+                               "line": tkfont.nametofont("TkDefaultFont").metrics("linespace")}
+        finally:
+            self.root.tk.call("tk", "scaling", base)
+            app.rebuild_panel()
+            pump(0.3)
+        check(f"every tab of the window opens ({', '.join(app.tab_names)})",
+              seen["100"]["tabs"] and seen["200"]["tabs"], seen)
+        width, height = seen["200"]["size"]
+        check("at 200 percent the text is twice as tall and the window still fits a 2560 x 1440 screen",
+              seen["200"]["line"] >= 1.9 * seen["100"]["line"]
+              and width <= SCREEN_AT_200[0] and height <= SCREEN_AT_200[1] - 80, seen)
 
 
 def run(root, app, shot_path=None, only=None):

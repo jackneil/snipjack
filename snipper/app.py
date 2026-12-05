@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from PIL import ImageTk
 
-from . import APP_NAME, core, plat
+from . import APP_NAME, __version__, core, plat
 
 log = logging.getLogger("snipper")
 
@@ -48,6 +48,10 @@ class App:
         self.spot_text = tk.StringVar(master=root)
         self.enter_var = tk.BooleanVar(master=root)
         self.delay_var = tk.StringVar(master=root)
+        self.hint_text = tk.StringVar(master=root)
+        self.shortcut_texts = {}
+        self.notebook = None
+        self.tab_names = []
         root.after(50, self._poll)
 
     # -- what was picked, kept between runs --
@@ -455,43 +459,88 @@ class App:
         delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
         self.save(enter=bool(self.enter_var.get()), delay=delay)
 
+    def ui_scale(self):
+        """1.0 at 100 percent display scaling, 2.0 at 200 percent."""
+        return float(self.root.tk.call("tk", "scaling")) * 72 / 96
+
+    def px(self, n):
+        """A layout size in pixels, grown with the display scaling."""
+        return int(round(n * self.ui_scale()))
+
+    def rebuild_panel(self):
+        """Build the window again, for a new display scaling."""
+        if self.panel is not None:
+            self.panel.destroy()
+            self.panel = None
+        self.show_panel()
+
     def _build_panel(self):
         p = tk.Toplevel(self.root)
         p.withdraw()
         p.title(APP_NAME)
         p.resizable(False, False)
         p.protocol("WM_DELETE_WINDOW", p.withdraw)
-        f = ttk.Frame(p, padding=(16, 14))
-        f.grid(sticky="nsew")
-        ttk.Button(f, text="1.  Pick area", width=22, command=lambda: self.run("pick")).grid(
-            row=0, column=0, sticky="w", pady=3)
-        ttk.Label(f, textvariable=self.area_text, wraplength=330).grid(row=0, column=1, sticky="w", padx=(12, 0))
-        ttk.Button(f, text="2.  Pick paste spot", width=22, command=lambda: self.run("spot")).grid(
-            row=1, column=0, sticky="w", pady=3)
-        ttk.Label(f, textvariable=self.spot_text, wraplength=330).grid(row=1, column=1, sticky="w", padx=(12, 0))
-        row = ttk.Frame(f)
-        row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(12, 2))
-        ttk.Checkbutton(row, text="Press Enter", variable=self.enter_var, command=self.save_options).pack(side="left")
-        spin = ttk.Spinbox(row, from_=0, to=60, increment=0.5, width=5, textvariable=self.delay_var,
-                           command=self.save_options)
-        spin.pack(side="left", padx=6)
-        for event in ("<FocusOut>", "<KeyRelease>"):
-            spin.bind(event, self.save_options)
-        ttk.Label(row, text="seconds after pasting").pack(side="left")
-        ttk.Button(f, text="Show what's picked", width=22, command=lambda: self.run("show")).grid(
-            row=3, column=0, sticky="we", pady=(12, 6), ipady=4)
-        ttk.Button(f, text="3.  Copy and paste now", command=lambda: self.run("paste")).grid(
-            row=3, column=1, sticky="we", padx=(12, 0), pady=(12, 6), ipady=4)
-        ttk.Label(f, textvariable=self.status, foreground="#1a5fb4", wraplength=520).grid(
-            row=4, column=0, columnspan=2, sticky="w")
-        ttk.Label(f, foreground="#666", wraplength=520,
-                  text=core.shortcuts_hint(self.settings()["hotkeys"])).grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.keys_label = ttk.Label(f, textvariable=self.keys_text, foreground="#b3681c", wraplength=520)
-        self.keys_label.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        px = self.px
+        wrap = px(540)
+        outer = ttk.Frame(p, padding=(px(12), px(10)))
+        outer.grid(sticky="nsew")
+        self.notebook = ttk.Notebook(outer)
+        self.notebook.grid(row=0, column=0, sticky="nsew")
+        self.tab_names = []
+        for name, build in (("Snip", self._tab_snip), ("Shortcuts", self._tab_shortcuts),
+                            ("Settings", self._tab_settings)):
+            tab = ttk.Frame(self.notebook, padding=(px(14), px(12)))
+            build(tab, wrap)
+            self.notebook.add(tab, text=name)
+            self.tab_names.append(name)
+        ttk.Label(outer, textvariable=self.status, foreground="#1a5fb4", wraplength=wrap).grid(
+            row=1, column=0, sticky="w", pady=(px(8), 0))
+        self.keys_label = ttk.Label(outer, textvariable=self.keys_text, foreground="#b3681c", wraplength=wrap)
+        self.keys_label.grid(row=2, column=0, sticky="w", pady=(px(4), 0))
         self.panel = p
         self._refresh_panel()
         p.update_idletasks()
         width, height = p.winfo_reqwidth(), p.winfo_reqheight()
         screen_w, screen_h = plat.primary_size()
-        p.geometry(f"+{(screen_w - width) // 2}+{(screen_h - height) // 3}")
+        p.geometry(f"+{max(0, (screen_w - width) // 2)}+{max(0, (screen_h - height) // 3)}")
+
+    def _tab_snip(self, f, wrap):
+        px = self.px
+        ttk.Button(f, text="1.  Pick area", width=22, command=lambda: self.run("pick")).grid(
+            row=0, column=0, sticky="w", pady=px(3))
+        ttk.Label(f, textvariable=self.area_text, wraplength=px(330)).grid(
+            row=0, column=1, sticky="w", padx=(px(12), 0))
+        ttk.Button(f, text="2.  Pick paste spot", width=22, command=lambda: self.run("spot")).grid(
+            row=1, column=0, sticky="w", pady=px(3))
+        ttk.Label(f, textvariable=self.spot_text, wraplength=px(330)).grid(
+            row=1, column=1, sticky="w", padx=(px(12), 0))
+        row = ttk.Frame(f)
+        row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(12), px(2)))
+        ttk.Checkbutton(row, text="Press Enter", variable=self.enter_var, command=self.save_options).pack(side="left")
+        spin = ttk.Spinbox(row, from_=0, to=60, increment=0.5, width=5, textvariable=self.delay_var,
+                           command=self.save_options)
+        spin.pack(side="left", padx=px(6))
+        for event in ("<FocusOut>", "<KeyRelease>"):
+            spin.bind(event, self.save_options)
+        ttk.Label(row, text="seconds after pasting").pack(side="left")
+        ttk.Button(f, text="Show what's picked", width=22, command=lambda: self.run("show")).grid(
+            row=6, column=0, sticky="we", pady=(px(12), px(4)), ipady=px(4))
+        ttk.Button(f, text="3.  Copy and paste now", command=lambda: self.run("paste")).grid(
+            row=6, column=1, sticky="we", padx=(px(12), 0), pady=(px(12), px(4)), ipady=px(4))
+        self.hint_text.set(core.shortcuts_hint(self.settings()["hotkeys"]))
+        ttk.Label(f, textvariable=self.hint_text, foreground="#666", wraplength=wrap).grid(
+            row=9, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
+
+    def _tab_shortcuts(self, f, wrap):
+        px = self.px
+        hotkeys = self.settings()["hotkeys"]
+        for row, action in enumerate(core.ACTIVE_HOTKEYS):
+            ttk.Label(f, text=core.ACTION_NAMES[action]).grid(row=row, column=0, sticky="w", pady=px(3))
+            shown = self.shortcut_texts.setdefault(action, tk.StringVar(master=self.root))
+            shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
+            ttk.Label(f, textvariable=shown, width=24).grid(row=row, column=1, sticky="w", padx=(px(16), 0))
+
+    def _tab_settings(self, f, wrap):
+        px = self.px
+        ttk.Label(f, text=f"{APP_NAME} {__version__}", foreground="#666").grid(
+            row=20, column=0, columnspan=3, sticky="w", pady=(px(14), 0))

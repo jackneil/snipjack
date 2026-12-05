@@ -21,6 +21,8 @@ HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch")
 ACTIVE_HOTKEYS = ("pick", "again", "paste", "panel")  # text and watch arrive with their features
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
                    "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
+ACTION_NAMES = {"pick": "Pick a new area", "again": "Copy the area again", "paste": "Copy and paste now",
+                "panel": "Open this window", "text": "Copy as text", "watch": "Watch the area"}
 NESTED = ("hotkeys", "history", "watch", "updates")
 IMPORT_KEYS = ("box", "spot", "target", "enter", "delay")  # tray_promoted stays behind: own tray entry
 
@@ -184,6 +186,20 @@ def display_hotkey(combo, mac=False):
     names = _MAC_MOD_NAMES if mac else _MOD_NAMES
     shown = NAMED_KEYS.get(key) or key.upper()
     return "+".join([names[m] for m in mods] + [shown])
+
+
+def display_hotkey_or_off(combo):
+    """A settings combo as the Shortcuts tab shows it, whatever the file holds.
+
+    >>> display_hotkey_or_off("ctrl+alt+a"), display_hotkey_or_off(""), display_hotkey_or_off("zz")
+    ('Ctrl+Alt+A', 'Off', 'Not usable: zz')
+    """
+    if combo in (None, ""):
+        return "Off"
+    try:
+        return display_hotkey(combo)
+    except ValueError:
+        return f"Not usable: {combo}"
 
 
 def hotkey_id(action):
