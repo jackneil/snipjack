@@ -20,7 +20,7 @@ from webbrowser import open as webbrowser_open
 from . import core, plat
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "updates",
-            "panel")
+            "autostart", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
@@ -190,6 +190,9 @@ class SelfTest:
         finally:
             self.clean_up(saved_text)
             watchdog.cancel()
+        if hasattr(plat, "autostart_enabled") and plat.autostart_enabled(app.names["autostart"]):
+            plat.autostart(False, app.names["autostart"])
+            self.check("the self-test left no sign-in entry behind", False, app.names["autostart"])
         print(f"{sum(self.results)} of {len(self.results)} checks passed", flush=True)
         return 0 if self.results and all(self.results) else 1
 
@@ -211,6 +214,8 @@ class SelfTest:
     def _out_of_time(self):
         print(f"FAIL the self-test ran past its {TIME_LIMIT_S} second limit and was stopped", flush=True)
         try:
+            if self.app.names["name"] != "main":
+                plat.autostart(False, self.app.names["autostart"])
             if self.app.tray is not None:
                 self.app.tray.remove()
         finally:
@@ -718,6 +723,31 @@ class SelfTest:
             server.shutdown()
             app.update = None
             app._show_update()
+
+    def section_autostart(self):
+        """Start when I sign in writes and removes this copy's own entry, never the real one; the
+        Settings tab shows the version."""
+        from . import __version__
+        app, check, pump = self.app, self.check, self.pump
+        mine, real = app.names["autostart"], core.instance_names("main")["autostart"]
+        real_before = plat.autostart_enabled(real)
+        try:
+            app.show_panel()
+            app.notebook.select(app.tab_names.index("Settings"))
+            pump(0.3)
+            app.autostart_var.set(True)
+            app.toggle_autostart()
+            on = plat.autostart_enabled(mine) and app.settings()["autostart"] is True
+            self.window_shot("-settings-autostart", app.panel)
+            app.autostart_var.set(False)
+            app.toggle_autostart()
+            off = not plat.autostart_enabled(mine) and app.settings()["autostart"] is False
+            check("Start when I sign in adds this copy's own sign-in entry and takes it away again",
+                  on and off and mine != real, (on, off, mine))
+            check("...and never touches the real one", plat.autostart_enabled(real) == real_before, real_before)
+        finally:
+            plat.autostart(False, mine)
+        check("the Settings tab shows the version", __version__ in app.about_text, app.about_text)
 
     def section_shortcuts(self):
         """Change a shortcut from the keys pressed; refused ones keep the old shortcut."""

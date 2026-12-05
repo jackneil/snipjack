@@ -87,6 +87,15 @@ Icon
     promote_tray_icon(tooltip)    Windows 11 hides a new tray icon behind the arrow; show the one
                                   whose tooltip is this one. True when it found it.
 
+Starting at sign-in
+    autostart(enabled, name, args=None) -> bool
+                                  Start the app at sign-in (args: the command as a list, see
+                                  core.autostart_args) under the entry called name, or remove that
+                                  entry. Windows: a value under HKCU\\...\\CurrentVersion\\Run. True
+                                  when it took.
+    autostart_enabled(name) -> bool
+                                  True when the entry called name is there.
+
 Self-test helpers (a platform may leave these out; the self-test then skips the checks that
 need them)
     watch_clicks()                A `with` block whose .presses lists the screen point of every
@@ -119,7 +128,7 @@ __all__ = [
     "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
-    "make_icon", "window_icon", "promote_tray_icon",
+    "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled",
     "watch_clicks",
 ]
 
@@ -1149,6 +1158,45 @@ def make_icon(folder, watching=False):
 def window_icon(root, path):
     """Use the icon at path for every Tk window."""
     root.iconbitmap(default=str(path))
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart(enabled, name, args=None):
+    """Start the app at sign-in or stop doing so: the value called name under the current user's
+    Run key, holding args as a command line with the program quoted. True when that took."""
+    import subprocess
+    import winreg
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                command = f'"{args[0]}" {subprocess.list2cmdline(args[1:])}'.rstrip()
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, command)
+            else:
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+    except OSError:
+        log.error(traceback.format_exc())
+        return False
+    return autostart_enabled(name) == bool(enabled)
+
+
+def autostart_enabled(name):
+    """True when the value called name is under the current user's Run key.
+
+    >>> autostart_enabled("Jacked Magic Snipper (no such copy)")
+    False
+    """
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, name)
+        return True
+    except OSError:
+        return False
 
 
 def promote_tray_icon(tooltip):

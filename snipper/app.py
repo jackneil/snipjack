@@ -2,6 +2,7 @@
 its guards. It reaches the OS only through plat, and keeps its pure logic in core."""
 import logging
 import queue
+import sys
 import threading
 import time
 import traceback
@@ -71,6 +72,9 @@ class App:
         self.update_text = tk.StringVar(master=root, value="")
         self.update_row = None
         self.updates_var = tk.BooleanVar(master=root)
+        self.autostart_var = tk.BooleanVar(master=root)
+        self.about_text = ""
+        self.watch_label = None
         self.watching = False
         self.detector = None
         self.watch_sent, self.watch_last, self.watch_last_at, self.watch_failures = 0, None, None, 0
@@ -197,6 +201,19 @@ class App:
         """Look again every hour; check_updates itself keeps it to once a day."""
         self.check_updates()
         self.root.after(3600 * 1000, self.check_updates_daily)
+
+    def toggle_autostart(self):
+        """Start this app when the user signs in, or stop doing so, as the Settings box says."""
+        wanted = bool(self.autostart_var.get())
+        folder = None if self.folder == core.data_dir() else self.folder
+        args = core.autostart_args(sys.executable, getattr(sys, "frozen", False), self.names["name"], folder)
+        if plat.autostart(wanted, self.names["autostart"], args):
+            self.save(autostart=wanted)
+            self.status.set("It will start when you sign in." if wanted else "It won't start when you sign in.")
+        else:
+            self.autostart_var.set(plat.autostart_enabled(self.names["autostart"]))
+            self.status.set("Couldn't change whether it starts when you sign in. The details are in the log.")
+        self._refresh_panel()
 
     def save_update_options(self, *_):
         updates = self.settings()["updates"]
@@ -983,6 +1000,10 @@ class App:
             self.update_row.grid()
         else:
             self.update_row.grid_remove()
+        if self.watch_text.get():
+            self.watch_label.grid()
+        else:
+            self.watch_label.grid_remove()
 
     def save_options(self, *_):
         delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
@@ -1092,8 +1113,8 @@ class App:
             row=7, column=0, sticky="we", pady=px(4), ipady=px(2))
         ttk.Button(f, textvariable=self.watch_button, command=lambda: self.run("watch")).grid(
             row=7, column=1, sticky="we", padx=(px(12), 0), pady=px(4), ipady=px(2))
-        ttk.Label(f, textvariable=self.watch_text, wraplength=wrap).grid(
-            row=8, column=0, columnspan=2, sticky="w")
+        self.watch_label = ttk.Label(f, textvariable=self.watch_text, wraplength=wrap)
+        self.watch_label.grid(row=8, column=0, columnspan=2, sticky="w")
         self.hint_text.set(core.shortcuts_hint(self.settings()["hotkeys"]))
         ttk.Label(f, textvariable=self.hint_text, foreground="#666", wraplength=wrap).grid(
             row=9, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
@@ -1151,6 +1172,10 @@ class App:
                   text="Once a day it asks GitHub whether a newer version is out. It never downloads or "
                        "installs anything; Get it opens the release page in your browser.").grid(
             row=10, column=0, columnspan=3, sticky="w")
+        self.autostart_var.set(plat.autostart_enabled(self.names["autostart"]))
+        ttk.Checkbutton(f, text="Start when I sign in", variable=self.autostart_var,
+                        command=self.toggle_autostart).grid(row=11, column=0, columnspan=3, sticky="w",
+                                                            pady=(px(6), 0))
         interval, cooldown, threshold = core.watch_numbers(self.settings()["watch"])
         self.watch_vars["interval"].set(f"{interval:g}")
         self.watch_vars["cooldown"].set(f"{cooldown:g}")
@@ -1168,5 +1193,6 @@ class App:
             for event in ("<FocusOut>", "<KeyRelease>"):
                 spin.bind(event, self.save_watch)
             ttk.Label(f, text=after).grid(row=row, column=2, sticky="w")
-        ttk.Label(f, text=f"{APP_NAME} {__version__}", foreground="#666").grid(
+        self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
+        ttk.Label(f, text=self.about_text, foreground="#666", wraplength=wrap).grid(
             row=20, column=0, columnspan=3, sticky="w", pady=(px(14), 0))

@@ -77,6 +77,8 @@ def instance_names(name="main"):
     >>> test = instance_names("selftest")
     >>> test["mutex"], test["tray_class"], test["tooltip"], test["app_id"]
     ('Local\\jacked-magic-snipper-selftest', 'JackedMagicSnipperTray-selftest', 'Jacked Magic Snipper (dev): click to open', 'com.jackmd.jackedmagicsnipper.selftest')
+    >>> names["autostart"], test["autostart"]
+    ('Jacked Magic Snipper', 'Jacked Magic Snipper (selftest)')
     >>> instance_names("two words")
     Traceback (most recent call last):
     ...
@@ -88,6 +90,7 @@ def instance_names(name="main"):
     return {
         "name": name,
         "title": f"{APP_NAME}{' (dev)' if dev else ''}",
+        "autostart": f"{APP_NAME} ({name})" if dev else APP_NAME,
         "mutex": f"Local\\jacked-magic-snipper-{name}",
         "show_event": f"Local\\jacked-magic-snipper-{name}-show",
         "tray_class": f"JackedMagicSnipperTray-{name}",
@@ -930,6 +933,30 @@ def history_options(settings):
     except (TypeError, ValueError):
         keep = 50
     return bool(history.get("on", True)), keep
+
+
+def autostart_args(executable, frozen, instance="main", data_dir=None):
+    """The command that starts this app at sign-in, in its tray: the app itself when it's a built
+    app, else the windowless Python running -m snipper.
+
+    >>> autostart_args("C:/Apps/Snipper/JackedMagicSnipper.exe", True)
+    ['C:/Apps/Snipper/JackedMagicSnipper.exe', '--hidden']
+    >>> autostart_args("C:/venv/Scripts/python.exe", False, "selftest", "C:/tmp/x")
+    ['C:/venv/Scripts/pythonw.exe', '-m', 'snipper', '--hidden', '--instance', 'selftest', '--data-dir', 'C:/tmp/x']
+    """
+    executable = str(executable)
+    if frozen:
+        args = [executable]
+    else:
+        if executable.lower().endswith("python.exe"):
+            executable = executable[:-len("python.exe")] + "pythonw.exe"
+        args = [executable, "-m", "snipper"]
+    args.append("--hidden")
+    if instance != "main":
+        args += ["--instance", instance]
+    if data_dir is not None:
+        args += ["--data-dir", str(data_dir)]
+    return args
 
 
 # ---- new versions ----
