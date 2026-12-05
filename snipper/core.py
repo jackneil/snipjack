@@ -617,6 +617,19 @@ def clamp_delay(value, fallback=1.0):
         return fallback
 
 
+def fill_message(template, now):
+    """The message to send with a paste, with {time} and {date} filled in from now. Any other
+    braces stay as typed.
+
+    >>> from datetime import datetime
+    >>> fill_message("Shot at {time} on {date}", datetime(2026, 12, 5, 14, 3))
+    'Shot at 14:03 on 2026-12-05'
+    >>> fill_message("{other} stays {time}", datetime(2026, 12, 5, 9, 7)), fill_message("", datetime(2026, 12, 5))
+    ('{other} stays 09:07', '')
+    """
+    return template.replace("{time}", now.strftime("%H:%M")).replace("{date}", now.strftime("%Y-%m-%d"))
+
+
 def paste_options(settings):
     """(press Enter after pasting, seconds to wait before that Enter).
 

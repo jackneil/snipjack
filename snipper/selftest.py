@@ -14,10 +14,11 @@ import threading
 import time
 import tkinter as tk
 import traceback
+from datetime import datetime
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
@@ -467,6 +468,41 @@ class SelfTest:
               app.status.get() == "No text found in the area." and plat.clipboard_text() == got,
               (app.status.get(), plat.clipboard_text()))
         source.show("Magic Snipper 123")
+
+    def section_message(self):
+        """A message typed in the window goes in after the picture, then Enter, then the picture
+        goes back on the clipboard."""
+        app, check, pump = self.app, self.check, self.pump
+        source = self.ensure_source()
+        target = self.ensure_target()
+        self.aim(box=source.box())
+        app.save(enter=True, delay=0.3)
+        app.show_panel()
+        app.message_var.set("Sent at {time}")
+        app.save_message()
+        check("the message typed in the window is kept", app.settings()["message"] == "Sent at {time}",
+              app.settings()["message"])
+        target.clear()
+        target.text.focus_set()
+        before = datetime.now()
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle(6)
+        allowed = {core.fill_message("Sent at {time}", moment) for moment in (before, datetime.now())}
+        pastes = target.pastes
+        check("the message goes in after the picture, with the time filled in",
+              len(pastes) == 2 and pastes[0][1] is None and pastes[1][1] in allowed
+              and target.text.get("1.0", "end-1c") in allowed, (pastes, target.text.get("1.0", "end-1c")))
+        check("...then Enter, after the wait",
+              len(target.enters) == 1 and len(pastes) == 2 and target.enters[0] - pastes[1][0] >= 0.29,
+              (target.enters, pastes))
+        left, top, right, bottom = source.box()
+        check("...and the picture is back on the clipboard afterwards",
+              plat.clipboard_image_size() == (right - left, bottom - top) and plat.clipboard_text() is None,
+              (plat.clipboard_image_size(), plat.clipboard_text()))
+        app.message_var.set("")
+        app.save_message()
+        app.save(enter=False)
 
     def section_shortcuts(self):
         """Change a shortcut from the keys pressed; refused ones keep the old shortcut."""

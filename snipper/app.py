@@ -5,6 +5,7 @@ import queue
 import time
 import traceback
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import ttk
 from types import SimpleNamespace
@@ -51,6 +52,7 @@ class App:
         self.enter_var = tk.BooleanVar(master=root)
         self.delay_var = tk.StringVar(master=root)
         self.hint_text = tk.StringVar(master=root)
+        self.message_var = tk.StringVar(master=root)
         self.shortcut_texts = {}
         self.taken = {}  # action -> combo another app held when we tried to claim it
         self.capture = None  # the Change shortcut window, while it's open
@@ -409,9 +411,10 @@ class App:
         self.busy = True
         self.trace = {}
         enter, delay = self.options()
+        message = core.fill_message(str(self.settings().get("message") or ""), datetime.now())
         job = SimpleNamespace(box=box, image=image, spot=spot, target=target, deadline=time.time() + 3,
-                              enter=enter, delay=delay, on_done=on_done, window=None, where="", point=None,
-                              back=None, mouse_back=False, pasted=False, text_put=False)
+                              enter=enter, delay=delay, message=message, on_done=on_done, window=None, where="",
+                              point=None, back=None, mouse_back=False, pasted=False, text_put=False)
         rects = [(spot[0], spot[1], spot[0] + 1, spot[1] + 1)] + ([box] if image is None else [])
         self._hide_panel_then(lambda: self._paste_when_keys_up(job), rects=rects)
 
@@ -479,11 +482,15 @@ class App:
             return True
         self._paste_end(job, {
             "image": "The paste spot's window wasn't in front, so nothing was pasted.",
+            "message": f"Pasted the picture into {job.where}, but its window lost the front, "
+                       "so the message and Enter were skipped.",
             "enter": f"Pasted into {job.where}, but skipped Enter: another window took over.",
         }[step], alert=step == "image")
         return False
 
     def _paste_step(self, job, step):
+        """One keystroke of the paste: the picture, then the message, then Enter, each only while
+        the paste's window is still in front."""
         if not self._in_front(job, step):
             return
         if step == "image":
@@ -491,14 +498,22 @@ class App:
             job.pasted = True
             self.trace["paste"] = time.time()
             self._mouse_back(job)
-            if job.enter:
-                self.root.after(int(job.delay * 1000), lambda: self._paste_step(job, "enter"))
-            else:
-                self._paste_end(job, f"Pasted into {job.where}.")
+        elif step == "message":
+            plat.text_to_clipboard(job.message)
+            job.text_put = True
+            plat.press_paste()
+            self.trace["message"] = time.time()
         elif step == "enter":
             plat.press_enter()
             self.trace["enter"] = time.time()
-            self._paste_end(job, f"Pasted into {job.where} and pressed Enter.")
+        if step == "image" and job.message:
+            self.root.after(MESSAGE_WAIT_MS, lambda: self._paste_step(job, "message"))
+        elif step != "enter" and job.enter:
+            self.root.after(int(job.delay * 1000), lambda: self._paste_step(job, "enter"))
+        else:
+            with_message = " with the message" if job.message else ""
+            with_enter = " and pressed Enter" if step == "enter" else ""
+            self._paste_end(job, f"Pasted into {job.where}{with_message}{with_enter}.")
 
     def _mouse_back(self, job):
         if job.back is not None and not job.mouse_back:
@@ -617,6 +632,10 @@ class App:
         delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
         self.save(enter=bool(self.enter_var.get()), delay=delay)
 
+    def save_message(self, *_):
+        if self.message_var.get() != self.settings().get("message"):
+            self.save(message=self.message_var.get())
+
     def ui_scale(self):
         """1.0 at 100 percent display scaling, 2.0 at 200 percent."""
         return float(self.root.tk.call("tk", "scaling")) * 72 / 96
@@ -681,6 +700,16 @@ class App:
         for event in ("<FocusOut>", "<KeyRelease>"):
             spin.bind(event, self.save_options)
         ttk.Label(row, text="seconds after pasting").pack(side="left")
+        ttk.Label(f, text="Message to send with it (optional)").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
+        self.message_var.set(str(self.settings().get("message") or ""))
+        entry = ttk.Entry(f, textvariable=self.message_var)
+        entry.grid(row=4, column=0, columnspan=2, sticky="we")
+        for event in ("<FocusOut>", "<KeyRelease>"):
+            entry.bind(event, self.save_message)
+        ttk.Label(f, foreground="#666", wraplength=wrap,
+                  text="It goes in after the picture. {time} and {date} fill in when it's sent.").grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
         ttk.Button(f, text="Show what's picked", width=22, command=lambda: self.run("show")).grid(
             row=6, column=0, sticky="we", pady=(px(12), px(4)), ipady=px(4))
         ttk.Button(f, text="3.  Copy and paste now", command=lambda: self.run("paste")).grid(
