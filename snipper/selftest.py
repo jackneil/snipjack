@@ -17,7 +17,7 @@ import traceback
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
@@ -85,12 +85,32 @@ class Decoy:
                 self.win.winfo_rooty() + self.win.winfo_height() // 2)
 
 
+class Source:
+    """A window with big text, for the copy area: what OCR reads and what watch sees change."""
+
+    def __init__(self, root, geometry):
+        self.win = tk.Toplevel(root)
+        self.win.title("Jacked Magic Snipper self-test source")
+        self.win.attributes("-topmost", True)
+        self.win.geometry(geometry)
+        self.label = tk.Label(self.win, text="Magic Snipper 123", font=("Segoe UI", 30), bg="white", fg="black")
+        self.label.pack(fill="both", expand=True)
+
+    def box(self):
+        x, y = self.label.winfo_rootx(), self.label.winfo_rooty()
+        return x, y, x + self.label.winfo_width(), y + self.label.winfo_height()
+
+    def show(self, text, bg="white"):
+        self.label.config(text=text, bg=bg)
+
+
 class SelfTest:
     def __init__(self, root, app, shot_path=None, only=None):
         self.root, self.app, self.shot_path = root, app, shot_path
         self.only = [s.strip() for s in only.split(",") if s.strip()] if only else None
         self.results = []
         self.target = None
+        self.source = None
         self.helpers = []  # hotkey threads and windows to take down at the end
 
     # -- the basics --
@@ -118,6 +138,13 @@ class SelfTest:
             self.target = Target(self.root, "Jacked Magic Snipper self-test target", "760x300+300+500")
             self.pump(0.5)
         return self.target
+
+    def ensure_source(self):
+        if self.source is None:
+            self.source = Source(self.root, "460x160+1500+150")
+            self.helpers.append(self.source.win)
+            self.pump(0.5)
+        return self.source
 
     def aim(self, box=None):
         """Point the paste spot at the target's text box (and the copy area at box) without the picker."""
@@ -315,6 +342,8 @@ class SelfTest:
         decoy = Decoy(self.root, "300x200+1500+500")
         self.helpers.append(decoy.win)
         pump(0.4)
+        target.clear()
+        target.text.focus_set()
         parked = decoy.center()
         jiggling = threading.Event()
         jiggling.set()
@@ -345,6 +374,7 @@ class SelfTest:
             mover.join(1)
         check("the paste click lands on the spot while the mouse is pulled elsewhere, 3 times out of 3",
               all(point is not None and got == [point] for point, got in rounds), rounds)
+        check("...and each of those pastes arrives", len(target.pastes) == 3, (target.pastes, app.status.get()))
 
         target.clear()
 
@@ -361,6 +391,48 @@ class SelfTest:
               app.status.get() == "The paste spot's window wasn't in front, so nothing was pasted."
               and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
               (app.status.get(), target.pastes, app.trace))
+        decoy.win.destroy()
+
+    def section_follow(self):
+        """The paste spot follows its window when it moves and grows, minimizes, or closes and opens again."""
+        app, check, pump = self.app, self.check, self.pump
+        source = self.ensure_source()
+        target = self.ensure_target()
+        target.win.geometry("760x300+300+500")
+        pump(0.4)
+        self.aim(box=source.box())
+        app.save(enter=False)
+        target.text.focus_set()
+        target.win.geometry("820x340+700+560")
+        pump(0.6)
+        target.clear()
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        check("after its window moves and grows, the paste still lands in its text box",
+              target.pastes and app.trace.get("click") == target.spot(),
+              (target.pastes, app.trace.get("click"), target.spot(), app.status.get()))
+
+        target.clear()
+        target.win.iconify()
+        pump(0.8)
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        pump(0.3)
+        check("...when it's minimized, it comes back and gets the paste",
+              target.win.state() == "normal" and target.pastes, (target.win.state(), target.pastes, app.status.get()))
+
+        target.win.destroy()
+        self.target = target = Target(self.root, "Jacked Magic Snipper self-test target", "700x280+420+620")
+        pump(0.6)
+        target.text.focus_set()
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        check("...and when it's closed and opened again, the new one is found by app, class and title",
+              target.pastes and app.trace.get("click") == target.spot(),
+              (target.pastes, app.trace.get("click"), target.spot(), app.status.get()))
 
 
     def section_shortcuts(self):

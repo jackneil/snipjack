@@ -718,6 +718,58 @@ def spot_from_offset(rect, offset):
     return rect[0] + offset[0], rect[1] + offset[1]
 
 
+def follow_spot(spot, old_rect, new_rect):
+    """Where the paste spot is now: the same offset from the window's top-left corner as when it
+    was picked. Without the old rect (settings from the old tool) or the new one, it stays put.
+
+    >>> follow_spot((350, 420), [300, 400, 1060, 700], [500, 100, 1300, 440])
+    (550, 120)
+    >>> follow_spot((350, 420), None, [500, 100, 1300, 440]), follow_spot((350, 420), [300, 400, 1060, 700], None)
+    ((350, 420), (350, 420))
+    """
+    if not old_rect or not new_rect:
+        return tuple(spot)
+    return spot_from_offset(new_rect, spot_offset(spot, old_rect))
+
+
+def choose_window(windows, target, exclude=()):
+    """The window a paste should go to, from windows listed front to back: the saved one when it
+    is still there and still the same app and class; otherwise the frontmost window of that app
+    and class, an exact title first. None when there is none.
+
+    >>> wins = [{"id": 1, "exe": "a.exe", "cls": "X", "title": "Other"},
+    ...         {"id": 2, "exe": "a.exe", "cls": "X", "title": "Chat"},
+    ...         {"id": 3, "exe": "b.exe", "cls": "X", "title": "Chat"}]
+    >>> choose_window(wins, {"id": 2, "exe": "a.exe", "cls": "X", "title": "Renamed"})["id"]
+    2
+    >>> choose_window(wins, {"id": 3, "exe": "a.exe", "cls": "X", "title": "Chat"})["id"]
+    2
+    >>> choose_window(wins, {"id": 9, "exe": "a.exe", "cls": "X", "title": "Gone"})["id"]
+    1
+    >>> choose_window(wins, {"exe": "a.exe", "cls": "X", "title": "Chat"}, exclude={2})["id"]
+    1
+    >>> choose_window(wins, {"id": 9, "exe": "c.exe", "cls": "X"}) is None
+    True
+    """
+    if not target:
+        return None
+    kind = [w for w in windows if same_window_kind(w, target) and w["id"] not in exclude]
+    for pick in ([w for w in kind if w["id"] == target.get("id")],
+                 [w for w in kind if w["title"] == target.get("title")], kind):
+        if pick:
+            return pick[0]
+    return None
+
+
+def target_record(window):
+    """What settings keep about the paste spot's window.
+
+    >>> target_record({"exe": "a.exe", "cls": "X", "title": "Chat", "rect": [1, 2, 3, 4], "id": 7, "extra": 1})
+    {'exe': 'a.exe', 'cls': 'X', 'title': 'Chat', 'rect': [1, 2, 3, 4], 'id': 7}
+    """
+    return {key: window.get(key) for key in ("exe", "cls", "title", "rect", "id")}
+
+
 def rects_overlap(a, b):
     """True when two (left, top, right, bottom) rects share any area.
 

@@ -278,9 +278,8 @@ class App:
 
     def remember_spot(self, point):
         """Save point as the paste spot, with the window under it; returns that window."""
-        target = plat.window_at(*point)
-        if target:
-            target.pop("id")
+        window = plat.window_at(*point)
+        target = core.target_record(window) if window else None
         self.save(spot={"x": point[0], "y": point[1]}, target=target)
         return target
 
@@ -399,14 +398,41 @@ class App:
         self.root.after(200, lambda: self._paste_step(job, "image"))
 
     def _paste_window(self, job):
-        """Find the window the paste goes to and the point to click in it, or refuse and say why."""
-        now = plat.window_at(*job.spot)
-        if not core.same_window_kind(now, job.target):
-            self._paste_end(job, f"Didn't paste: the paste spot is over {core.describe(now)} now, "
-                                 f"not {core.describe(job.target)}. Pick the spot again.", alert=True)
+        """Find the paste spot's window wherever it went, bring it to the front, and work out the
+        point to click in it; or refuse and say why."""
+        mine = self.own_windows()
+        window = plat.find_window(job.target, exclude=mine)
+        if window is None:
+            self._paste_end(job, f"Didn't paste: no {core.describe(job.target)} window is open. "
+                                 "Open it, or pick the spot again.", alert=True)
             return False
-        job.window, job.where, job.point = now, core.describe(now), job.spot
+        if not plat.activate(window):
+            self._paste_end(job, f"Didn't paste: {core.describe(window)} wouldn't come to the front.", alert=True)
+            return False
+        window = plat.find_window(dict(job.target, id=window["id"]), exclude=mine) or window  # restored size
+        point = core.follow_spot(job.spot, job.target.get("rect"), window.get("rect"))
+        under = plat.window_at(*point)
+        if under is None or under["id"] != window["id"]:
+            self._paste_end(job, f"Didn't paste: {core.describe(under)} covers the paste spot in "
+                                 f"{core.describe(window)}.", alert=True)
+            return False
+        job.window, job.where, job.point = window, core.describe(window), point
+        self.save(spot={"x": point[0], "y": point[1]}, target=core.target_record(window))  # follow it from here
         return True
+
+    def own_windows(self):
+        """Ids of this app's own windows, which a paste never goes to."""
+        mine = [self.panel, self.capture, self.shown, self.canvas.winfo_toplevel() if self.canvas else None]
+        return {int(w.wm_frame(), 16) for w in mine if w is not None and w.winfo_exists()}
+
+    def current_spot(self):
+        """The paste spot as it is now, following its window when that window can be found."""
+        spot, target = self.saved_spot()
+        if spot and target:
+            window = plat.find_window(target, exclude=self.own_windows())
+            if window is not None:
+                return core.follow_spot(spot, target.get("rect"), window.get("rect")), window
+        return spot, target
 
     def _in_front(self, job, step):
         """True when the paste's window still has the keyboard; otherwise end the paste and say so."""
@@ -461,7 +487,7 @@ class App:
     def show_picks(self, seconds=4):
         """Outline the copy area and ring the paste spot, so the user can see what's picked."""
         box = self.saved_box()
-        spot, target = self.saved_spot()
+        spot, target = self.current_spot()
         if box is None and spot is None:
             self.show_panel("Nothing picked yet.")
             return

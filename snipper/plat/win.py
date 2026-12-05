@@ -23,6 +23,13 @@ Clipboard
 Windows, keys and the mouse
     window_at(x, y) -> dict|None  The top-level window under a point: {"exe", "cls", "title",
                                   "rect", "id"}; exe is the program's file name, rect a rect or None.
+    find_window(target, exclude=()) -> dict|None
+                                  The window a paste should go to now, in window_at's shape: the
+                                  saved id when it's still alive and still the same exe and class;
+                                  else the visible top-level window of that exe and class, exact
+                                  title first, then the frontmost. Ids in exclude are never picked.
+    activate(window) -> bool      Restore the window if minimized and bring it to the front; True
+                                  once the OS says it's the foreground window (waits up to 1 s).
     foreground_window() -> id     The window that has the keyboard now.
     modifiers_down() -> bool      True while Ctrl, Alt, Shift, the Windows key or Enter is held.
     buttons_down() -> bool        True while a mouse button is held.
@@ -74,9 +81,9 @@ Icon
 Self-test helpers (a platform may leave these out; the self-test then skips the checks that
 need them)
     watch_clicks()                A `with` block whose .presses lists the screen point of every
-                                  left-button press as the OS processed it. Tk's own events are no
-                                  witness here: Tk can credit a press to whatever widget the pointer
-                                  is over when it reads the message.
+                                  synthetic left-button press (not the person's own) as the OS
+                                  processed it. Tk's own events are no witness here: Tk can credit a
+                                  press to whatever widget the pointer is over when it reads it.
 """
 import ctypes
 import io
@@ -97,7 +104,7 @@ from .. import core
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "grab",
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
-    "window_at", "foreground_window", "modifiers_down", "buttons_down", "press_paste", "press_enter", "click",
+    "window_at", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down", "press_paste", "press_enter", "click",
     "cursor",
     "set_cursor", "beep", "flash", "unflash", "alert",
     "start_hotkeys", "Hotkeys", "Tray",
@@ -231,6 +238,17 @@ user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
+_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [_WNDENUMPROC, wintypes.LPARAM]
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+dwmapi = ctypes.WinDLL("dwmapi")
+dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
+dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -319,11 +337,14 @@ def grab(bbox=None):
 
 # ---- windows, keys and the mouse ----
 
-def window_at(x, y):
-    """The top-level window under a screen point: its app, class, title, rect and id."""
-    hwnd = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2)  # GA_ROOT
-    if not hwnd:
-        return None
+def _class_name(hwnd):
+    cls = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, cls, 256)
+    return cls.value
+
+
+def _window_info(hwnd):
+    """A top-level window's app, class, title, rect and id."""
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     exe = ""
@@ -333,12 +354,84 @@ def window_at(x, y):
         if kernel32.QueryFullProcessImageNameW(process, 0, buf, ctypes.byref(size)):
             exe = Path(buf.value).name
         kernel32.CloseHandle(process)
-    cls, title = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
-    user32.GetClassNameW(hwnd, cls, 256)
+    title = ctypes.create_unicode_buffer(256)
     user32.GetWindowTextW(hwnd, title, 256)
     rect = wintypes.RECT()
     box = [rect.left, rect.top, rect.right, rect.bottom] if user32.GetWindowRect(hwnd, ctypes.byref(rect)) else None
-    return {"exe": exe, "cls": cls.value, "title": title.value, "rect": box, "id": hwnd}
+    return {"exe": exe, "cls": _class_name(hwnd), "title": title.value, "rect": box, "id": hwnd}
+
+
+def window_at(x, y):
+    """The top-level window under a screen point: its app, class, title, rect and id."""
+    hwnd = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2)  # GA_ROOT
+    return _window_info(hwnd) if hwnd else None
+
+
+def _cloaked(hwnd):
+    """True for a window Windows keeps out of sight (another virtual desktop, a suspended app)."""
+    flag = wintypes.DWORD()
+    return dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(flag), 4) == 0 and flag.value != 0  # DWMWA_CLOAKED
+
+
+def _windows_of_class(cls):
+    """Visible top-level windows of a class, front to back, as _window_info dicts."""
+    found = []
+
+    def each(hwnd, _lparam):
+        if _class_name(hwnd) == cls and user32.IsWindowVisible(hwnd) and not _cloaked(hwnd):
+            found.append(hwnd)
+        return True
+    user32.EnumWindows(_WNDENUMPROC(each), 0)
+    return [_window_info(hwnd) for hwnd in found]
+
+
+def find_window(target, exclude=()):
+    """The window a paste should go to now (see core.choose_window), or None.
+
+    >>> find_window({"exe": "no-such-app.exe", "cls": "NoSuchClass", "title": "", "id": None}) is None
+    True
+    """
+    if not target or not target.get("cls"):
+        return None
+    windows = _windows_of_class(target["cls"])
+    saved = target.get("id")
+    if saved and user32.IsWindow(saved) and all(w["id"] != saved for w in windows):
+        windows.insert(0, _window_info(saved))  # alive but hidden or minimized out of the list
+    return core.choose_window(windows, target, exclude=set(exclude))
+
+
+def activate(window, timeout=1.0):
+    """Restore the window if it's minimized and bring it to the front. Windows only lets the
+    foreground process hand the front to another window, so this joins the input of the window
+    in front for the moment it asks. True once GetForegroundWindow says it worked."""
+    hwnd = window["id"]
+    if not user32.IsWindow(hwnd):
+        return False
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    if user32.GetForegroundWindow() != hwnd:
+        me = kernel32.GetCurrentThreadId()
+        pid = wintypes.DWORD()
+        theirs = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        user32.AllowSetForegroundWindow(pid.value)
+        front = user32.GetForegroundWindow()
+        front_thread = user32.GetWindowThreadProcessId(front, None) if front else 0
+        joined = []
+        try:
+            for thread in {front_thread, theirs}:
+                if thread and thread != me and user32.AttachThreadInput(me, thread, True):
+                    joined.append(thread)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            for thread in joined:
+                user32.AttachThreadInput(me, thread, False)
+    deadline = time.time() + timeout
+    while user32.GetForegroundWindow() != hwnd:
+        if time.time() > deadline:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 def foreground_window():
@@ -438,7 +531,8 @@ class watch_clicks:
     def _hook(self, code, wparam, lparam):
         if code == 0 and wparam == 0x201:  # WM_LBUTTONDOWN
             info = ctypes.cast(lparam, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
-            self.presses.append((info.pt.x, info.pt.y))
+            if info.flags & 0x1:  # LLMHF_INJECTED: a program's click, not the person at the mouse
+                self.presses.append((info.pt.x, info.pt.y))
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _loop(self):
