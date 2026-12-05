@@ -152,6 +152,10 @@ class SelfTest:
     def aim(self, box=None):
         """Point the paste spot at the target's text box (and the copy area at box) without the picker."""
         target = self.ensure_target()
+        # the target lives in this same Tk process, so with the window open Tk hands the pasted
+        # keys to the window instead of the target in front; a real paste spot is another app
+        if self.app.panel is not None and self.app.panel.state() == "normal":
+            self.app.panel.withdraw()
         target.win.lift()
         self.pump(0.2)
         self.app.remember_spot(target.spot())
