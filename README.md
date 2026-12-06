@@ -98,12 +98,15 @@ A plain build signs the files with Azure Artifact Signing when that's set up (se
 
 ### The Mac app and disk image
 
-`packaging/mac/build_mac.sh` builds into `dist/mac/`, with the same Python and requirements as above plus PyInstaller (`.venv/bin/python -m pip install -r packaging/mac/build-requirements.txt`).
+`packaging/mac/build_mac.sh` builds into `dist/mac/`. It makes its own venv (`build/mac/venv`) from Python 3.13 (python.org's, with Tk; `SNIPPER_PYTHON` picks another) and installs exactly what `packaging/mac/requirements-lock.txt` pins, every file checked against its hash. After you change `requirements.txt` or `packaging/mac/build-requirements.txt`, remake that lock with the uv command at the top of `build-requirements.txt`; the tests fail while they disagree.
 
-- With no options it makes a test build, `Jacked Magic Snipper Dev.app` and its disk image. It has its own bundle id (`com.jackmd.jackedmagicsnipper.dev`), so it never mixes up the permissions macOS keeps for the real app.
-- `build_mac.sh --sign` makes the release: `Jacked Magic Snipper.app`, signed with your Developer ID Application certificate, and `JackedMagicSnipper-mac.dmg` with the app and an Applications link. Both are notarized and stapled when a notarytool profile called `snipper-notary` exists (`xcrun notarytool store-credentials snipper-notary`), then checked with `spctl` and `stapler validate`. `--no-notarize` skips notarizing and `--no-dmg` stops after the app.
+- With no options it makes a test build, `Jacked Magic Snipper Dev.app` and `JackedMagicSnipper-mac-dev.dmg`. It has its own bundle id (`com.jackmd.jackedmagicsnipper.dev`), so it never mixes up the permissions macOS keeps for the real app.
+- `build_mac.sh --sign` makes the release: `Jacked Magic Snipper.app`, signed with your Developer ID Application certificate (every piece of code in it is checked for your team id), and `JackedMagicSnipper-mac.dmg` with the app and an Applications link. Both are notarized and stapled, then checked with `spctl` and `stapler validate`. Notarizing needs a notarytool profile called `snipper-notary`; without it the build stops and prints the command that makes it (`xcrun notarytool store-credentials snipper-notary ...`). Any failed step stops the build.
+- `--sign --no-notarize` signs without notarizing, for a test on your own Mac; its disk image is called `JackedMagicSnipper-mac-unnotarized.dmg`, so it's never mistaken for a release. `--no-dmg` stops after the app.
 
 Signing needs your login keychain, which an ssh session can't reach. Run it in a Terminal window on the Mac, or start it there with `open -a Terminal packaging/mac/release.command`. Its output goes to `build/mac/release.log` too. `SNIPPER_SIGN_IDENTITY` picks the certificate when you have more than one.
+
+For development, the Mac app also has a hidden measurement mode, `--probe NAME [seconds]` (see `packaging/mac/probes.py`). It runs inside the signed app, so it has the app's own permissions, and it writes its findings to `probe-NAME.txt` in the data folder.
 
 ## License
 
