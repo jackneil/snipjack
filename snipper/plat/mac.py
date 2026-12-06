@@ -828,7 +828,18 @@ def _ax_focus():
     AX.AXUIElementSetMessagingTimeout(system, _AX_TIMEOUT)
     error, app = AX.AXUIElementCopyAttributeValue(system, AX.kAXFocusedApplicationAttribute, None)
     if error or app is None:
-        return None
+        # Electron apps (VS Code, Slack, Teams, Claude) leave the system-wide question with no value
+        # (-25212) until assistive software switches on their own Accessibility tree, yet their app
+        # and window elements answer at once (measured on macOS 26): ask the app with the top
+        # ordinary window whether it's the frontmost one instead
+        front = _front_window()
+        if front is None:
+            return None
+        app = AX.AXUIElementCreateApplication(front["pid"])
+        AX.AXUIElementSetMessagingTimeout(app, _AX_TIMEOUT)
+        error, frontmost = AX.AXUIElementCopyAttributeValue(app, AX.kAXFrontmostAttribute, None)
+        if error or not frontmost:
+            return None
     error, pid = AX.AXUIElementGetPid(app, None)
     if error:
         return None

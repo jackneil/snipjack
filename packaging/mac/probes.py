@@ -16,6 +16,8 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     at [s]       the window under the mouse and its layer, twice a second
     layout       which letters and digits the current layout moves, and where Command+V goes
     keys         whether a posted key carrying Command leaves Command "held" (F19, which no app uses)
+    paste        a paste into TextEdit's window of a scratch file named snipper-probe (open it first)
+    apps         who has the keyboard with Safari, Chrome, VS Code and Claude each opened in front
     locked [s]   screen_locked() once a second (lock the screen meanwhile)
 """
 import os
@@ -27,7 +29,7 @@ from pathlib import Path
 
 from snipper import core
 
-PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "locked")
+PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "locked")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -40,7 +42,7 @@ def parse(argv):
     >>> parse(["spy"])
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|keys|locked [seconds]
+    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|keys|paste|apps|locked [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -205,6 +207,98 @@ def probe_keys(say, seconds):
         say(f"after posting a Command release: " + state())
 
 
+def _focused_text(pid):
+    """The value of the focused text element of the app with that pid, through Accessibility."""
+    import ApplicationServices as AX
+    app = AX.AXUIElementCreateApplication(pid)
+    error, element = AX.AXUIElementCopyAttributeValue(app, AX.kAXFocusedUIElementAttribute, None)
+    if error or element is None:
+        return None
+    error, value = AX.AXUIElementCopyAttributeValue(element, AX.kAXValueAttribute, None)
+    return None if error or value is None else str(value)
+
+
+def probe_paste(say, seconds):
+    """Paste into another app the way a paste does: TextEdit's window of a scratch file named
+    snipper-probe (the caller opens it first; no other TextEdit window is touched) is brought to the
+    front, clicked, then Command+V; the text is read back through Accessibility, and Command+W
+    closes it (TextEdit keeps the change in the scratch file)."""
+    from snipper.plat import mac
+    if not mac.permissions()["access"] or not mac.permissions()["screen"]:
+        say("Accessibility or Screen Recording is off for this app, so it can't find or paste into the window")
+        return
+    window = next((w for w in mac._windows(on_screen=False)
+                   if w["cls"] == "com.apple.TextEdit" and "snipper-probe" in w["title"]), None)
+    if window is None:
+        say("no TextEdit window of a file named snipper-probe: open one first")
+        return
+    words = f"pasted by the probe at {time.strftime('%H:%M:%S')}"
+    mac.text_to_clipboard(words)
+    say(f"activate TextEdit's window: {mac.activate(window)}")
+    window = mac.window_info(window["id"]) or window
+    left, top, right, bottom = window["rect"]
+    x, y = (left + right) // 2, (top + bottom) // 2
+    say(f"click at ({x}, {y}): {mac.click(x, y, expect=window['id'])}")
+    time.sleep(0.3)
+    say(f"Command+V: {mac.press_paste(window)}")
+    time.sleep(0.8)
+    got = _focused_text(window["pid"]) or ""
+    say(f"the text box reads back {'the pasted words' if words in got else repr(got[-80:])}")
+    say(f"a modifier still held afterwards: {mac.modifiers_down()}")
+    if mac.foreground_window() == window["id"]:  # only ever the scratch file's window
+        mac._post(mac._keys(mac._layout_tables().get("command_keys", {}).get("w", mac._KEY_CODES["w"]),
+                            mac._EVENT_FLAGS["cmd"]))
+        time.sleep(0.8)
+        say(f"after Command+W the scratch window is {'closed' if mac.window_info(window['id']) is None else 'still open'}")
+
+
+APPS = (("Safari", "com.apple.Safari"), ("Google Chrome", "com.google.Chrome"),
+        ("Visual Studio Code", "com.microsoft.VSCode"), ("Claude", "com.anthropic.claudefordesktop"))
+
+
+def probe_apps(say, seconds):
+    """Who has the keyboard with a browser or an Electron app in front: each is opened with
+    `open -a`, then foreground_window must name that app's top window, never None."""
+    from snipper.plat import mac
+    for name, bundle in APPS:
+        subprocess.run(["open", "-a", name], capture_output=True, timeout=30, check=False)
+        end, front = time.monotonic() + 4, None
+        while time.monotonic() < end:
+            time.sleep(0.5)
+            top = mac._front_window()
+            front = mac.foreground_window()
+            if top and top["cls"] == bundle and front == top["id"]:
+                break
+        top = mac._front_window()
+        say(f"{name}: top ordinary window {top and (top['cls'], top['id'])}, foreground_window {front}, "
+            f"Accessibility focus {mac._ax_focus()}: {'OK' if top and top['cls'] == bundle and front == top['id'] else 'WRONG'}")
+        say("  " + _ax_steps(top["pid"] if top else None))
+
+
+def _ax_steps(pid):
+    """Each Accessibility question foreground_window asks, with its error code and how long it took."""
+    import ApplicationServices as AX
+    from AppKit import NSWorkspace
+    from snipper.plat import mac
+    steps = [f"frontmost app pid (NSWorkspace) {int(NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier())}"]
+    for timeout in (0.5, 3.0):
+        system = AX.AXUIElementCreateSystemWide()
+        AX.AXUIElementSetMessagingTimeout(system, timeout)
+        start = time.monotonic()
+        error, app = AX.AXUIElementCopyAttributeValue(system, AX.kAXFocusedApplicationAttribute, None)
+        steps.append(f"system-wide focused app, timeout {timeout}: error {error} in {(time.monotonic() - start) * 1000:.0f} ms")
+    if pid:
+        for timeout in (0.5, 3.0):
+            app = AX.AXUIElementCreateApplication(pid)
+            AX.AXUIElementSetMessagingTimeout(app, timeout)
+            start = time.monotonic()
+            error, window = AX.AXUIElementCopyAttributeValue(app, AX.kAXFocusedWindowAttribute, None)
+            number = mac._ax_number(window) if not error and window is not None else None
+            steps.append(f"its focused window, timeout {timeout}: error {error}, number {number} "
+                         f"in {(time.monotonic() - start) * 1000:.0f} ms")
+    return "; ".join(steps)
+
+
 def probe_locked(say, seconds):
     from snipper.plat import mac
     for _ in range(int(seconds)):
@@ -233,7 +327,8 @@ def main(argv, folder=None):
         code = 0
         try:
             {"idle": probe_idle, "hotkey": probe_hotkey, "focus": probe_focus, "at": probe_at,
-             "layout": probe_layout, "keys": probe_keys, "locked": probe_locked}[name](say, seconds)
+             "layout": probe_layout, "keys": probe_keys, "paste": probe_paste, "apps": probe_apps,
+             "locked": probe_locked}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1
