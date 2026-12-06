@@ -359,14 +359,35 @@ class App:
             picture.load()
             return picture.copy()
 
+    def _clip_or_gone(self, stem):
+        """The clip's picture, or None (and the status says so, and the window catches up) when
+        it was deleted or is no longer kept."""
+        try:
+            return self._history_image(stem)
+        except OSError:
+            self.status.set(f"The clip from {core.history_label(stem)} is gone: it was deleted or is no longer kept.")
+            if self.history_win is not None and self.history_win.winfo_exists():
+                self._fill_history()
+            return None
+
     def history_copy(self, stem):
-        plat.image_to_clipboard(self._history_image(stem))
+        image = self._clip_or_gone(stem)
+        if image is None:
+            return
+        try:
+            plat.image_to_clipboard(image)
+        except OSError:
+            log.error(traceback.format_exc())
+            self.status.set("Couldn't copy: the clipboard was busy. Try again.")
+            return
         self.status.set(f"Copied the clip from {core.history_label(stem)}.")
 
     def history_paste(self, stem):
         if self.busy or self.picking:
             return
-        self.paste(image=self._history_image(stem), remember=False)
+        image = self._clip_or_gone(stem)
+        if image is not None:
+            self.paste(image=image, remember=False)
 
     def history_delete(self, stem):
         core.delete_history(self.history_dir, stem)
@@ -381,17 +402,33 @@ class App:
             self._fill_history()
 
     def save_history_options(self, *_):
-        history = dict(self.settings()["history"])
+        """Save the history settings from their fields. A change that would delete clips (keeping
+        fewer than there are) asks first; on no, the fields go back to what they were."""
+        before = self.settings()["history"]
+        history = dict(before)
         history["on"] = bool(self.history_on_var.get())
         try:
             history["keep"] = int(float(self.history_keep_var.get()))
         except ValueError:
             pass
         history["on"], history["keep"] = core.history_options({"history": history})
-        if history != self.settings()["history"]:
-            self.save(history=history)
+        if history == before:
+            self.history_keep_var.set(str(history["keep"]))
+            return
+        extra = len(core.list_history(self.history_dir)) - history["keep"]
+        if extra > 0 and not self.confirm(f"Delete {extra} older clip{'' if extra == 1 else 's'}? This can't be undone."):
+            self.history_keep_var.set(str(before.get("keep")))
+            self.history_on_var.set(bool(before.get("on")))
+            self.status.set("Kept every clip.")
+            return
+        self.history_keep_var.set(str(history["keep"]))
+        if not self.save(history=history):
+            return
+        if extra > 0:
             core.prune_history(self.history_dir, history["keep"])
-            self._refresh_history_count()
+            if self.history_win is not None and self.history_win.winfo_exists():
+                self._fill_history()
+        self._refresh_history_count()
 
     # -- watching the area --
     #
@@ -745,7 +782,14 @@ class App:
         problem = core.clash_message(combo, other) if other else (
             self.hotkeys.rebind(action, combo) if self.hotkeys is not None else None)
         if problem:
-            self.status.set(f"{problem} {kept}")
+            self._resync_hotkeys()
+            now = self.settings()["hotkeys"].get(action)
+            if core.canonical_hotkey(now) == combo:  # it timed out, but the thread had made the change
+                self.taken.pop(action, None)
+                self.status.set(f'"{name}" is now {core.display_hotkey(combo)}.')
+                self._refresh_panel()
+                return True
+            self.status.set(f"{problem} Kept {core.display_hotkey_or_off(now)}.")
             self._refresh_panel()
             return False
         self.save(hotkeys=dict(hotkeys, **{action: combo}))
@@ -755,6 +799,20 @@ class App:
         self.status.set(f'"{name}" is now {core.display_hotkey(combo)}.')
         self._refresh_panel()
         return True
+
+    def _resync_hotkeys(self):
+        """Make the settings and every place a shortcut is shown match what the hotkey thread
+        really holds (after a change that timed out, it may have gone through anyway)."""
+        held_now = getattr(self.hotkeys, "held", None)
+        if held_now is None:
+            return
+        held = held_now()
+        hotkeys = self.settings()["hotkeys"]
+        moved = {action: combo for action, combo in held.items() if core.canonical_hotkey(hotkeys.get(action)) != combo}
+        if moved:
+            log.warning(f"shortcuts out of step with what is registered, taken from it: {moved}")
+            self.save(hotkeys=dict(hotkeys, **moved))
+            self._hotkeys_changed()
 
     def _hotkeys_changed(self):
         """Show the current shortcuts everywhere they're listed: the tab, the hint, the tray menu."""
@@ -1609,8 +1667,7 @@ class App:
         spin = ttk.Spinbox(row, from_=0, to=60, increment=0.5, width=5, textvariable=self.delay_var,
                            command=self.save_options)
         spin.pack(side="left", padx=px(6))
-        for event in ("<FocusOut>", "<KeyRelease>"):
-            spin.bind(event, self.save_options)
+        self._save_on_leave(spin, self.save_options)
         ttk.Label(row, text="seconds after pasting").pack(side="left")
         ttk.Label(f, text="Message to send with it (optional)").grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
@@ -1678,8 +1735,7 @@ class App:
         keep_spin = ttk.Spinbox(f, from_=1, to=1000, increment=10, width=7, textvariable=self.history_keep_var,
                                 command=self.save_history_options)
         keep_spin.grid(row=7, column=1, sticky="w", padx=px(6))
-        for event in ("<FocusOut>", "<KeyRelease>"):
-            keep_spin.bind(event, self.save_history_options)
+        self._save_on_leave(keep_spin, self.save_history_options)
         ttk.Label(f, text="clips").grid(row=7, column=2, sticky="w")
         self.updates_var.set(bool(self.settings()["updates"].get("check")))
         ttk.Label(f, text="This app", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(

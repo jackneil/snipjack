@@ -13,14 +13,18 @@ from . import APP_NAME, __version__, core
 log = logging.getLogger("snipper")
 
 
-def parse_args(argv=None):
-    """Read the command line. --selftest implies --instance selftest.
+def parse_args(argv=None, default_instance="main"):
+    """Read the command line. --selftest implies --instance selftest; otherwise the instance is
+    default_instance unless --instance names one (the caller passes plat.default_instance(), "dev"
+    for a Mac copy that isn't the release bundle).
 
     >>> args = parse_args(["--selftest"])
     >>> args.selftest, args.instance, args.data_dir
     (True, 'selftest', None)
     >>> parse_args([]).instance, parse_args(["--selftest", "--instance", "other"]).instance
     ('main', 'other')
+    >>> parse_args([], default_instance="dev").instance, parse_args(["--instance", "main"], default_instance="dev").instance
+    ('dev', 'main')
     >>> parse_args(["--selftest", "out.txt", "--checks", "base"]).selftest, parse_args(["--selftest", "--shot", "x.png"]).selftest
     ('out.txt', True)
     """
@@ -38,11 +42,12 @@ def parse_args(argv=None):
     parser.add_argument("--import-settings", metavar="PATH",
                         help="copy the picks from an old settings.json into this copy's settings, and exit")
     parser.add_argument("--instance", metavar="NAME",
-                        help='which copy this is (default "main"); each name gets its own lock and tray icon')
+                        help='which copy this is (default "main"); each name gets its own lock, tray icon and '
+                             "data folder")
     parser.add_argument("--data-dir", metavar="PATH", help="keep settings and the log here instead")
     args = parser.parse_args(argv)
     if args.instance is None:
-        args.instance = "selftest" if args.selftest else "main"
+        args.instance = "selftest" if args.selftest else default_instance
     try:
         core.instance_names(args.instance)
     except ValueError as error:
@@ -147,22 +152,38 @@ def run(args, folder):
     return 0
 
 
+def _default_instance():
+    from . import plat
+    return plat.default_instance()
+
+
+def import_locked(args, folder):
+    """--import-settings: only while that copy isn't running, so it can't save over the import.
+    Takes the copy's own lock for the moment, or refuses."""
+    from . import plat
+    names = core.instance_names(args.instance)
+    if not plat.claim_instance(names["mutex"]):
+        print(f"{names['title']} is running. Quit it first (tray icon, Quit), then import again.", file=sys.stderr)
+        return 3
+    return import_v1(Path(args.import_settings), folder)
+
+
 def main(argv=None):
-    args = parse_args(argv)
+    args = parse_args(argv, default_instance=_default_instance())
     made_temp = False
     if args.data_dir:
         folder = Path(args.data_dir)
     elif args.selftest:
         folder, made_temp = Path(tempfile.mkdtemp(prefix="snipper-selftest-")), True
     else:
-        folder = core.data_dir()
+        folder = core.instance_dir(core.data_dir(), args.instance)
     out, saved = None, (sys.stdout, sys.stderr)
     if isinstance(args.selftest, str):  # results to a file, for a Mac app's self-test
         out = open(args.selftest, "w", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = out
     try:
         if args.import_settings:
-            return import_v1(Path(args.import_settings), folder)
+            return import_locked(args, folder)
         return run(args, folder)
     finally:
         _close_log()

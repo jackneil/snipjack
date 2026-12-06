@@ -24,8 +24,8 @@ from webbrowser import open as webbrowser_open
 
 from . import core, plat
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "updates",
-            "autostart", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "settings",
+            "updates", "autostart", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 SMALL_MAC = (1280, 800)  # the smallest screen macOS 12 runs on, in points
@@ -975,8 +975,94 @@ class SelfTest:
         check("Clear all asks first, and only clears on yes",
               kept == 2 and len(asked) == 2 and not core.list_history(app.history_dir), (kept, asked))
         app.confirm = app._ask
+        stem = core.save_history(app.history_dir, Image.new("RGB", (8, 8)))
+        app._fill_history()
+        shown = app.history_cells
+        core.delete_history(app.history_dir, stem)  # gone behind the window's back
+        app.history_copy(stem)
+        check("Copy on a clip that's gone says so, and the window catches up",
+              shown == 1 and app.status.get().endswith(" is gone: it was deleted or is no longer kept.")
+              and app.history_cells == 0, (shown, app.status.get(), app.history_cells))
         app.history_win.destroy()
         app.history_win = None
+
+    def section_settings(self):
+        """Settings are written whole or not at all; a file that can't be read is kept aside, never
+        saved over; keeping fewer clips asks first; settings aren't imported into a running copy."""
+        import contextlib
+        import io
+
+        from PIL import Image
+
+        from . import __main__ as entry
+        app, check = self.app, self.check
+        path = app.settings_file
+        before = app.settings()
+        leftovers = lambda: list(path.parent.glob(path.name + ".*.tmp"))  # noqa: E731
+
+        def power_cut(_source, _dest, tries=10):
+            raise OSError("the power went out before the rename")
+        real_replace, core._replace = core._replace, power_cut
+        try:
+            app.save(delay=7.5)
+        finally:
+            core._replace = real_replace
+        whole = app.settings()["delay"] == before["delay"] and not leftovers()
+        (path.parent / f"{path.name}.x7k2.tmp").write_text('{"version": 2, "delay": 9', encoding="utf-8")
+        ignored = app.settings()["delay"] == before["delay"]
+        app.save(delay=before["delay"])
+        cleared = not leftovers() and app.settings()["delay"] == before["delay"]
+        check("settings survive a write cut short: the old file stays whole, and a half-written one is ignored and cleared",
+              whole and ignored and cleared, (whole, ignored, cleared, app.status.get()))
+
+        saved = path.read_text(encoding="utf-8")
+        half = saved[: len(saved) // 2]  # what an older copy's interrupted write left
+        path.write_text(half, encoding="utf-8")
+        fresh = app.settings()
+        broken = path.with_name(path.name + core.BROKEN_SUFFIX)
+        kept = broken.exists() and broken.read_text(encoding="utf-8") == half
+        said = app.status.get()
+        logged = "was not readable settings" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8")
+        path.write_text(saved, encoding="utf-8")  # the self-test's own settings back
+        broken.unlink(missing_ok=True)
+        check("a settings file that can't be read is kept as settings.json.broken, said and logged, and the app "
+              "starts from the defaults", kept and fresh == core.default_settings() and logged
+              and said.startswith("The settings file couldn't be read"), (kept, logged, said))
+
+        history = app.history_dir
+        core.clear_history(history)
+        for second in range(3):
+            core.save_history(history, Image.new("RGB", (8, 8)), now=datetime(2026, 12, 5, 12, 0, second))
+        app.save(history={"on": True, "keep": 50})
+        app.history_on_var.set(True)
+        asked = []
+        try:
+            app.confirm = lambda question: asked.append(question) or False
+            app.history_keep_var.set("2")
+            app.save_history_options()
+            refused = (len(core.list_history(history)) == 3 and app.settings()["history"]["keep"] == 50
+                       and app.history_keep_var.get() == "50")
+            app.confirm = lambda question: asked.append(question) or True
+            app.history_keep_var.set("2")
+            app.save_history_options()
+            took = len(core.list_history(history)) == 2 and app.settings()["history"]["keep"] == 2
+        finally:
+            app.confirm = app._ask
+            app.save(history={"on": True, "keep": 50})
+            core.clear_history(history)
+        check("making Keep the newest smaller asks before it deletes clips, and on no keeps them all",
+              refused and took and asked == ["Delete 1 older clip? This can't be undone."] * 2, (refused, took, asked))
+
+        old = app.folder / "old-settings.json"
+        old.write_text('{"delay": 9}', encoding="utf-8")
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            code = entry.import_locked(entry.parse_args(["--import-settings", str(old), "--instance", app.names["name"]]),
+                                       app.folder)
+        old.unlink(missing_ok=True)
+        check("settings aren't imported into a copy that is running, which could save over them",
+              code == 3 and "Quit it first" in said.getvalue() and app.settings()["delay"] == before["delay"],
+              (code, said.getvalue()))
 
     def section_updates(self):
         """The update check, against a stub on this computer: a newer release shows a line and a

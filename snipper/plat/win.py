@@ -121,7 +121,11 @@ Hotkeys and the tray
     Hotkeys.rebind(action, combo) -> str|None
                                   Move one action to a new combo ("" turns it off), on the thread
                                   that owns the registration, and wait for it (2 s at most). None
-                                  when done; a plain reason when not, and the old combo stays.
+                                  when done; a plain reason when not, and the old combo stays. A
+                                  rebind that times out is dropped if it hasn't started (waited for
+                                  if it has), so held() then tells the truth.
+    Hotkeys.held() -> dict        {action: combo} the thread has registered now; after a timed out
+                                  rebind the app takes its settings and window from this.
     Hotkeys.fake(action)          Deliver that action's hotkey as if pressed (for the self-test).
     Hotkeys.stop()                Let the hotkeys go and take the tray icon down.
     Tray.added                    True when the icon made it into the notification area.
@@ -1205,6 +1209,7 @@ class Hotkeys:
         self._next_id = 100  # ids for re-registered combos, apart from the fixed first ones
         self._requests = queue.Queue()
         self._ready = queue.Queue()
+        self._lock = threading.Lock()  # held while a rebind runs, so held() never sees one half done
         self._thread = threading.Thread(target=self._loop, name="snipper-hotkeys", daemon=True)
 
     def _register(self, action, combo, hid):
@@ -1250,17 +1255,21 @@ class Hotkeys:
             self.tray.remove()
 
     def _serve(self):
-        """Carry out the rebind requests waiting for this thread."""
+        """Carry out the rebind requests waiting for this thread; one whose caller stopped waiting
+        is dropped."""
         while True:
             try:
-                action, combo, reply = self._requests.get_nowait()
+                action, combo, reply, given_up = self._requests.get_nowait()
             except queue.Empty:
                 return
-            try:
-                reply.put(self._rebind_here(action, combo))
-            except Exception:
-                log.error(traceback.format_exc())
-                reply.put("The shortcut couldn't be changed: something went wrong.")
+            with self._lock:
+                if given_up.is_set():
+                    continue
+                try:
+                    reply.put(self._rebind_here(action, combo))
+                except Exception:
+                    log.error(traceback.format_exc())
+                    reply.put("The shortcut couldn't be changed: something went wrong.")
 
     def _rebind_here(self, action, combo):
         old = self._current.get(action)
@@ -1286,9 +1295,11 @@ class Hotkeys:
 
     def rebind(self, action, combo, timeout=2.0):
         """Move action to combo ("" turns it off). Runs on the hotkey thread, which must own the
-        registration, and waits for it. None when done; a plain reason when not (the old one stays)."""
-        reply = queue.Queue()
-        self._requests.put((action, combo, reply))
+        registration, and waits for it. None when done; a plain reason when not (the old one stays).
+        When it times out, the request is dropped if the thread hasn't started it, or waited for
+        if it has, so held() afterwards is what the thread really holds."""
+        reply, given_up = queue.Queue(), threading.Event()
+        self._requests.put((action, combo, reply, given_up))
         if self.tray is not None:
             user32.PostMessageW(self.tray.hwnd, WM_CONTROL, 0, 0)
         else:
@@ -1296,7 +1307,15 @@ class Hotkeys:
         try:
             return reply.get(timeout=timeout)
         except queue.Empty:
+            given_up.set()
+            if self._lock.acquire(timeout=1.0):  # a rebind under way finishes first
+                self._lock.release()
             return "The shortcut couldn't be changed just now. Try again."
+
+    def held(self):
+        """{action: combo} for what the hotkey thread has registered right now."""
+        with self._lock:
+            return dict(self._combos)
 
     def fake(self, action):
         """Deliver that action's hotkey as if it were pressed."""
