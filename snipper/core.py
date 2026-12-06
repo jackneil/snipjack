@@ -1565,7 +1565,8 @@ def person_touched(idle, now, since, injected=None, margin=IDLE_MARGIN_S):
     seconds since the last input of any kind, which counts this app's own synthetic input too
     (measured on Windows: SendInput resets it; moving or pinning the cursor doesn't), so only input
     after both since and the app's last synthetic event (injected) can be the person's. now, since
-    and injected are on one clock (time.monotonic); injected is None before the first.
+    and injected are on one clock (time.monotonic); plat.last_injected() is 0.0 before the first,
+    which is before any since, and None means the same.
 
     >>> person_touched(idle=10.0, now=100.0, since=95.0)
     False
@@ -1577,6 +1578,8 @@ def person_touched(idle, now, since, injected=None, margin=IDLE_MARGIN_S):
     True
     >>> person_touched(idle=4.95, now=100.0, since=95.0)  # within the margin
     False
+    >>> person_touched(idle=2.0, now=100.0, since=95.0, injected=0.0)  # nothing injected yet
+    True
     """
     after = since if injected is None else max(since, injected)
     return idle < now - after - margin

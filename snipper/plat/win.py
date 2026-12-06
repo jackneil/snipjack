@@ -26,8 +26,8 @@ A person at the keyboard
     idle_seconds() -> float       Seconds since the last key or mouse input anywhere, as the OS
                                   counts it (Windows GetLastInputInfo; Mac
                                   CGEventSourceSecondsSinceLastEventType(HIDSystemState, any input)).
-    last_injected() -> float|None time.monotonic() when this app's last synthetic event went in
-                                  (click, press_paste, press_enter), None before the first.
+    last_injected() -> float      time.monotonic() when this app's last synthetic event went in
+                                  (click, press_paste, press_enter), 0.0 before the first.
                                   The app decides "a person touched the keyboard or mouse after T"
                                   as idle_seconds() < now - max(T, last_injected()) - margin
                                   (core.person_touched, margin core.IDLE_MARGIN_S = 0.1 s).
@@ -554,12 +554,17 @@ def idle_seconds():
     return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
-_injected = [None]  # time.monotonic() of the last SendInput that went in
+_injected = [0.0]  # time.monotonic() of the last SendInput that went in
 
 
 def last_injected():
-    """time.monotonic() when this app's last synthetic key or mouse event went in, or None
-    before the first. The app tells a person's input from its own with it (core.person_touched)."""
+    """time.monotonic() when this app's last synthetic key or mouse event went in, 0.0 before the
+    first (the agreed shape; mac.py does the same). The app tells a person's input from its own
+    with it (core.person_touched).
+
+    >>> isinstance(last_injected(), float)
+    True
+    """
     return _injected[0]
 
 
