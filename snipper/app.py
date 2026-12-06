@@ -264,23 +264,32 @@ class App:
     def tell(self, text, from_menu, seconds=8.0):
         """News of a version check or an update, said where it was asked for: chosen in the menu,
         in a note by the menu for a few seconds (seconds=None: until the next news, or
-        NOTE_LONGEST_S); chosen in the window, on its status line. The status line gets it either
-        way, for whenever the window is opened next."""
+        NOTE_LONGEST_S); chosen in the window, on its status line, and a note still up from an
+        earlier choice in the menu goes. The status line gets it either way, for whenever the window
+        is opened next."""
         self.status.set(text)
         if from_menu:
             self._show_note(text, seconds)
+        else:
+            self._clear_note()
 
     def _show_note(self, text, seconds):
+        """Put a note by the menu up, in place of any that's up; while a copy, paste or pick is
+        under way it waits, so it's never in a picture it takes or over a spot it clicks."""
+        if self.picking or self.busy or self.capture is not None:
+            self.root.after(300, lambda: self._show_note(text, seconds))
+            return
         self._clear_note()
-        self.notes_said.append(text)
         try:
             note = plat.toast(text)
         except Exception:  # the news is on the status line all the same
             log.error(traceback.format_exc())
             return
+        if not note:
+            return
         self.note = note
-        if note:
-            self.root.after(int((seconds or NOTE_LONGEST_S) * 1000), lambda: self._clear_note(note))
+        self.notes_said.append(text)
+        self.root.after(int((seconds or NOTE_LONGEST_S) * 1000), lambda: self._clear_note(note))
 
     def _clear_note(self, note=None):
         """Take the note by the menu down (only if it's still note, when that's given)."""
@@ -294,7 +303,7 @@ class App:
         round_, from_menu = self.check_round, self.check_from_menu
 
         def say():
-            if self.check_round != round_:
+            if self.check_round != round_ or self.update_note == "installing":  # Update was chosen meanwhile
                 return
             self.check_text.set(core.check_words(found, __version__, newer, where="window"))
             self.tell(core.check_words(found, __version__, newer, where="menu" if from_menu else "window"),
@@ -331,6 +340,8 @@ class App:
             if asked:  # its "Checking..." is over: the install says what it's doing
                 self.check_text.set("")
             return
+        if not asked:  # the daily look: Settings' line spoke of an earlier Check for updates, so it goes
+            self.check_text.set("")
         if found == "failed" or found is None:
             if found is None:
                 log.info("update check: GitHub's answer named no release")
@@ -356,19 +367,31 @@ class App:
             self.save(updates=dict(updates, installing=None))
             if core.version_key(installing) == core.version_key(__version__):
                 log.info(f"updated to {__version__}")
-                shutil.rmtree(self.folder / "updates", ignore_errors=True)  # the download is spent; a failed one stays
+                self._clear_downloads()  # the download is spent; a failed one stays, for what went wrong
                 said = f"Updated to {APP_NAME} {__version__}."
             else:
                 log.info(f"the update to {installing} didn't finish; still {__version__}")
                 said = (f"The update to {installing} didn't finish, so this is still {__version__}. "
                         f"What happened is in the updates folder, beside {core.LOG_FILE}.")
             self.status.set(said)
-            # in a note by the menu, once the app is up: the window may never open after an update
+            # in a note by the menu, once the app is up: an update starts the new copy hidden
             self.root.after(1000, lambda: self._show_note(said, 10.0))
         latest = updates.get("latest")
         if latest and core.is_newer(latest, __version__) and core.version_key(latest):
             self.update = (str(latest), f"{core.RELEASES_PAGE}/latest")
             self._show_update()
+
+    def _clear_downloads(self, tries=3):
+        """Delete the updates folder an update downloaded into. Windows Setup can still be closing
+        when the new copy starts and hold its own file a moment, so it tries again a little later."""
+        folder = self.folder / "updates"
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return
+        if tries > 1:
+            self.root.after(5000, lambda: self._clear_downloads(tries - 1))
+        else:
+            log.info(f"couldn't clear away {folder}; the next update's download replaces what it can")
 
     def _show_update(self):
         text = ""
@@ -745,7 +768,7 @@ class App:
             sent=0, last=None, last_at=None, sent_at=None, adopt_until=None, failures=0, errors=0,
             paused=None, rebase=False, timers=set(), cancelled=False, job=None, send_note=None)
         self.session, self.watching, self.watch_sent = session, True, 0
-        wait = FLASH_SETTLE_MS if self._clear_flash() else 0
+        wait = FLASH_SETTLE_MS if self._clear_cards([box]) else 0
         if self.panel is not None and self.panel.state() == "normal" and self._covers(box):
             plat.withdraw_now(self.panel)  # it would cover the area
             wait = WITHDRAW_SETTLE_MS
@@ -853,7 +876,7 @@ class App:
         if cover:
             self._watch_pause(session, cover)
             return True
-        if self._clear_flash():  # a flash over the area would be copied; look again once it's gone
+        if self._clear_cards([session.box]):  # a flash or note over the area would be copied; look again once it's gone
             return True
         try:
             image = plat.grab(session.box)
@@ -947,7 +970,8 @@ class App:
         try:
             session.rebase = True
             window = plat.find_window(session.target, exclude=self.own_windows(), strict=True)
-            if window is None or plat.screen_locked() or self._watch_cover(session, window) or self._clear_flash():
+            if (window is None or plat.screen_locked() or self._watch_cover(session, window)
+                    or self._clear_cards([session.box])):
                 return
             try:
                 thumb = core.thumbnail(plat.grab(session.box))
@@ -1159,7 +1183,7 @@ class App:
         of the way of what we copy or click; they come back when the action is done (_done)."""
         self.reshow = False
         self.rehide = []
-        wait = FLASH_SETTLE_MS if self._clear_flash() else 0  # a message card left on the area would be copied too
+        wait = FLASH_SETTLE_MS if self._clear_cards(rects) else 0  # a message card left on the area would be copied too
         if self.panel is not None and self.panel.state() == "normal" and (
                 rects is None or any(self._covers(rect) for rect in rects)):
             plat.withdraw_now(self.panel)
@@ -1183,6 +1207,20 @@ class App:
             return False
         plat.unflash(self.flashing)
         self.flashing = None
+        return True
+
+    def _clear_cards(self, rects=None):
+        """Before a picture of rects (any of them; None: the whole screen), take down this app's
+        cards that would be in it: the flash, and a note by the menu if its corner overlaps.
+        True if one was up (wait FLASH_SETTLE_MS before the picture)."""
+        flash = self._clear_flash()
+        if self.note is None:
+            return flash
+        scale = plat.system_dpi() / plat.ui["base_dpi"] if plat.ui["display_scaling"] else 1.0
+        corner = core.note_area(plat.ui["note_corner"], plat.primary_size(), scale)
+        if rects is not None and not any(core.rects_overlap(rect, corner) for rect in rects):
+            return flash
+        self._clear_note()
         return True
 
     def _covers(self, rect, win=None):

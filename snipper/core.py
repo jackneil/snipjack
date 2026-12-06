@@ -571,16 +571,33 @@ def check_words(found, version, newer=None, where="menu"):
     >>> check_words("newer", "1.1.1", "1.2.0")
     'SnipJack 1.2.0 is out. To install it, choose "Update to 1.2.0" in the SnipJack menu.'
     >>> check_words("newer", "1.1.1", "1.2.0", where="window")
-    'SnipJack 1.2.0 is out. To install it, click Update below.'
+    'SnipJack 1.2.0 is out. To install it, click its Update button.'
     >>> check_words("failed", "1.1.1")
     "Couldn't reach GitHub to look for a newer version. Try again in a minute."
     """
     if found == "newer":
-        how = f'choose "Update to {newer}" in the {APP_NAME} menu' if where == "menu" else "click Update below"
+        how = f'choose "Update to {newer}" in the {APP_NAME} menu' if where == "menu" else "click its Update button"
         return f"{APP_NAME} {newer} is out. To install it, {how}."
     return {"checking": f"Checking for a newer version of {APP_NAME}...",
             "newest": f"You're up to date: {APP_NAME} {version} is the newest version.",
             "failed": "Couldn't reach GitHub to look for a newer version. Try again in a minute."}[found]
+
+
+def note_area(corner, screen, scale=1.0):
+    """Where a note by the menu can be on the main display of size screen (width, height), with
+    room to spare, as (left, top, right, bottom): corner "top right" (a Mac: under the menu bar) or
+    "bottom right" (Windows: above the taskbar); scale is the display scaling where sizes are in
+    pixels. A copy of an area that overlaps it takes the note down first.
+
+    >>> note_area("top right", (1512, 982))
+    (1072, 0, 1512, 260)
+    >>> note_area("bottom right", (1920, 1080)), note_area("bottom right", (3840, 2160), scale=2.0)
+    ((1480, 820, 1920, 1080), (2960, 1640, 3840, 2160))
+    """
+    width, height = screen
+    across, down = int(440 * scale), int(260 * scale)
+    top = 0 if corner == "top right" else height - down
+    return (width - across, top, width, top + down)
 
 
 # ---- settings v2 ----

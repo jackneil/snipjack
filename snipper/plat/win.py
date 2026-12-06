@@ -263,6 +263,7 @@ ui = {
     "paste_key": "<Control-v>", "cancel_buttons": ("<ButtonPress-3>",), "hint_y": 40,
     "click_refused": "Didn't paste: Windows refused the click.", "os_name": "Windows",
     "mac_words": False, "permission_lines": False, "hand_back": False, "display_scaling": True,
+    "note_corner": "bottom right",  # where toast() puts a note: above the taskbar's notification area
 }
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -973,9 +974,9 @@ def toast(text):
     for words, font, top, tall in ((APP_NAME, title_font, pad, title_h), (text, body_font, pad + title_h + gap, body_h)):
         label = user32.CreateWindowExW(0, "STATIC", words, 0x40000000 | 0x10000000 | 0x80,  # child, visible, no &
                                        pad, top, width - 2 * pad, tall, hwnd, None, None, None)
-        if label:
+        if label and font:
             user32.SendMessageW(label, 0x0030, font, 0)  # WM_SETFONT
-    _toast_fonts[hwnd] = (title_font, body_font)
+    _toast_fonts[hwnd] = tuple(font for font in (title_font, body_font) if font)
     user32.SetLayeredWindowAttributes(hwnd, 0, 245, 0x2)  # LWA_ALPHA
     user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
     return hwnd

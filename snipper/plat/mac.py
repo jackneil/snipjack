@@ -95,6 +95,7 @@ ui = {
     "hint_y": 60,  # below the notch
     "click_refused": "Didn't paste: macOS refused the click.", "os_name": "macOS",
     "mac_words": True, "permission_lines": True, "hand_back": True, "display_scaling": False,
+    "note_corner": "top right",  # where toast() puts a note: under the menu bar, near the menu bar icon
 }
 
 OVERLAY_LEVEL = 1000  # above the menu bar (24) and the Dock (20); a borderless window below 24 is pushed under the menu bar
@@ -1327,6 +1328,7 @@ def toast(text):
     frosted.addSubview_(body)
     panel.setContentView_(frosted)
     panel.orderFrontRegardless()
+    panel.invalidateShadow()  # the shadow follows the rounded card, not the square it sits in
     return panel
 
 
@@ -1972,7 +1974,7 @@ if /bin/mv "$target" "$old"; then
   if /bin/mv "$new" "$target"; then /bin/rm -rf "$old"; /usr/bin/touch "$target"; echo "swapped in $target"
   else /bin/mv "$old" "$target"; echo "couldn't move the new app in; the old one is back"; fi
 else /bin/rm -rf "$new"; echo "couldn't move $target aside; nothing changed"; fi
-if [ "$relaunch" = 1 ]; then /usr/bin/open "$target"; fi
+if [ "$relaunch" = 1 ]; then /usr/bin/open "$target" --args --hidden; fi
 '''
 
 

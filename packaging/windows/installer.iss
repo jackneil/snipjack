@@ -94,8 +94,9 @@ end;
 
 // An update the app started ends by starting the app again, whether the install went through
 // or Setup gave up partway (it doesn't put back files it already replaced), so the app never
-// just disappears without a try. The copy that starts says which happened: it compares its
-// version with the one it was installing.
+// just disappears without a try. It starts hidden, the way sign-in starts it: the copy that
+// starts says which happened in a note by its tray icon (it compares its version with the one it
+// was installing), and the window stays shut until it's opened.
 procedure DeinitializeSetup();
 var
   Exe: String;
@@ -111,7 +112,7 @@ begin
   end;
   if not FileExists(Exe) then
     Log('an update: ' + Exe + ' is not there to start')
-  else if Exec(Exe, '', ExtractFilePath(Exe), SW_SHOWNORMAL, ewNoWait, Code) then
+  else if Exec(Exe, '--hidden', ExtractFilePath(Exe), SW_SHOWNORMAL, ewNoWait, Code) then
     Log('an update: started ' + Exe)
   else
     Log('an update: could not start ' + Exe + ' (' + SysErrorMessage(Code) + ')');
