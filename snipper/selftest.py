@@ -36,13 +36,21 @@ OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
 TIME_LIMIT_S = 300
 
 
+def keep_on_top(win):
+    """Keep a test window over other apps' windows on Windows. Not on a Mac: there -topmost makes a
+    floating window, and a paste never goes to one (window_at counts only ordinary windows), so the
+    test brings its windows forward when it needs them instead (SelfTest.to_front)."""
+    if not plat.ui["hand_back"]:
+        win.attributes("-topmost", True)
+
+
 class Target:
     """A test window with a text box that records the clicks, pastes and Enters that reach it."""
 
     def __init__(self, root, title, geometry):
         self.win = tk.Toplevel(root)
         self.win.title(title)
-        self.win.attributes("-topmost", True)
+        keep_on_top(self.win)
         self.win.geometry(geometry)
         self.text = tk.Text(self.win)
         self.text.pack(fill="both", expand=True)
@@ -82,7 +90,7 @@ class Decoy:
     def __init__(self, root, geometry):
         self.win = tk.Toplevel(root)
         self.win.title("Jacked Magic Snipper self-test decoy")
-        self.win.attributes("-topmost", True)
+        keep_on_top(self.win)
         self.win.geometry(geometry)
         self.clicks = []
         pad = tk.Frame(self.win, bg="#ffe9a8")
@@ -100,7 +108,7 @@ class Source:
     def __init__(self, root, geometry):
         self.win = tk.Toplevel(root)
         self.win.title("Jacked Magic Snipper self-test source")
-        self.win.attributes("-topmost", True)
+        keep_on_top(self.win)
         self.win.geometry(geometry)
         self.label = tk.Label(self.win, text="Magic Snipper 123", font=(plat.ui["font"], 30), bg="white", fg="black")
         self.label.pack(fill="both", expand=True)
@@ -183,10 +191,28 @@ class SelfTest:
         if self.app.panel is not None and self.app.panel.state() == "normal":
             self.app.panel.withdraw()
         target.win.lift()
+        self.to_front(target.win)
         self.pump(0.2)
         self.app.remember_spot(target.spot())
         if box is not None:
             self.app.save(box=list(box))
+
+    def to_front(self, win):
+        """On a Mac, bring the app's windows (win on top) in front of other apps' windows. On
+        Windows -topmost keeps them there; a Mac ignores -topmost set before a window first shows,
+        and an app there gives the front back when its overlay closes."""
+        if plat.ui["hand_back"]:
+            self.pump(0.1)
+            plat.activate({"id": plat.tk_window_id(win), "pid": os.getpid()})
+            self.pump(0.2)
+
+    def key(self, win, keysym):
+        """Press a key in win, as Tk would deliver it. Tk hands a key to whichever of its windows has
+        the focus, and on a Mac the window server can move that focus while the test pumps, so the
+        window takes it back first there."""
+        if plat.ui["hand_back"]:
+            win.focus_force()
+        win.event_generate(f"<KeyPress-{keysym}>")
 
     def wait_idle(self, seconds=5):
         self.pump(seconds, until=lambda: not self.app.busy)
@@ -310,6 +336,7 @@ class SelfTest:
         pump(0.4)
 
         target = self.ensure_target()
+        self.to_front(target.win)
         cx, cy = target.spot()
         app.run("spot")
         pump(2, until=lambda: app.canvas is not None)
@@ -516,6 +543,7 @@ class SelfTest:
         app, check, pump = self.app, self.check, self.pump
         source = self.ensure_source()
         source.show("Magic Snipper 123")
+        self.to_front(source.win)
         pump(0.4)
         app.save(box=list(source.box()))
         plat.clear_clipboard()
@@ -587,6 +615,7 @@ class SelfTest:
         source = self.ensure_source()
         target = self.ensure_target()
         source.show("Watch me", bg="white")
+        self.to_front(source.win)
         pump(0.3)
         self.aim(box=source.box())
         app.save(enter=False, message="", watch={"interval": 0.3, "cooldown": 30, "threshold": 0.02})
@@ -653,6 +682,7 @@ class SelfTest:
         source = self.ensure_source()
         target = self.ensure_target()
         source.show("Magic Snipper 123")
+        self.to_front(source.win)
         pump(0.3)
         self.aim()
         app.save(history={"on": True, "keep": 50})
@@ -842,11 +872,11 @@ class SelfTest:
         app.change_shortcut("pick")
         pump(1, until=lambda: app.capture is not None)
         cap = app.capture
-        cap.event_generate("<KeyPress-a>")
+        self.key(cap, "a")
         pump(0.2)
         nagged = app.capture_note.get()
         for keysym in ("Control_L", "Alt_L", "Shift_L", "F3"):
-            cap.event_generate(f"<KeyPress-{keysym}>")
+            self.key(cap, keysym)
         pump(1, until=lambda: app.capture is None)
         saved = app.settings()["hotkeys"]["pick"]
         new = core.display_hotkey(NEW_COMBO)  # Ctrl+Alt+Shift+F3, or Control+Option+Shift+F3 on a Mac
@@ -892,7 +922,7 @@ class SelfTest:
               (changed, app.status.get()))
         app.change_shortcut("again")
         pump(1, until=lambda: app.capture is not None)
-        app.capture.event_generate("<KeyPress-Escape>")
+        self.key(app.capture, "Escape")
         pump(1, until=lambda: app.capture is None)
         check("Esc in the Change window keeps the old shortcut",
               app.capture is None and app.settings()["hotkeys"]["again"] == again, app.status.get())
