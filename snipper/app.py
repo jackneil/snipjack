@@ -266,6 +266,13 @@ class App:
     def toggle_autostart(self):
         """Start this app when the user signs in, or stop doing so, as the Settings box says."""
         wanted = bool(self.autostart_var.get())
+        # a Mac app run from its disk image would record a path that's gone after a restart
+        blocked = getattr(plat, "autostart_blocked", lambda: None)() if wanted else None
+        if blocked:
+            self.autostart_var.set(False)
+            self.status.set(blocked)
+            self._refresh_panel()
+            return
         folder = None if self.folder == core.data_dir() else self.folder
         args = core.autostart_args(sys.executable, getattr(sys, "frozen", False), self.names["name"], folder)
         if plat.autostart(wanted, self.names["autostart"], args):

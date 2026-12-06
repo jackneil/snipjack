@@ -160,6 +160,10 @@ Starting at sign-in
                                   when it took.
     autostart_enabled(name) -> bool
                                   True when the entry called name is there.
+    autostart_blocked() -> str | None
+                                  Why sign-in start can't be turned on from where this copy runs
+                                  (Mac: "Move Jacked Magic Snipper to Applications first." from a
+                                  disk image or AppTranslocation path), or None. Windows: None.
 
 What the app's windows need to know (Windows keeps its old behavior: one overlay over all
 monitors, no permissions to ask for, nothing to hand back)
@@ -225,7 +229,7 @@ __all__ = [
     "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
-    "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled",
+    "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
     "remember_front", "return_front",
@@ -1449,6 +1453,16 @@ def autostart_enabled(name):
         return True
     except OSError:
         return False
+
+
+def autostart_blocked():
+    """Why "Start when I sign in" can't be turned on from where this copy runs, or None. Windows
+    has no such place (the Mac says to move the app to Applications first).
+
+    >>> autostart_blocked() is None
+    True
+    """
+    return None
 
 
 def promote_tray_icon(tooltip):
