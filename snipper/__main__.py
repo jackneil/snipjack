@@ -23,7 +23,7 @@ def parse_args(argv=None):
     ('main', 'other')
     """
     parser = argparse.ArgumentParser(
-        prog="python -m snipper",
+        prog=Path(sys.executable).name if getattr(sys, "frozen", False) else "python -m snipper",
         description=f"{APP_NAME} {__version__}: copy an area of the screen, and paste it into another window.")
     parser.add_argument("--hidden", action="store_true", help="start in the tray without opening the window")
     parser.add_argument("--selftest", action="store_true",
