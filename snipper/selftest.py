@@ -157,7 +157,7 @@ class SelfTest:
             print(f"NEEDS {name} ({core.join_words(off)} off)", flush=True)
         else:
             self.results.append("fail")
-            print(f"FAIL {name} ({detail})", flush=True)
+            print(f"FAIL {name} ({detail}) [status line: {self.app.status.get()!r}]", flush=True)
 
     def pump(self, seconds, until=lambda: False):
         end = time.time() + seconds
@@ -299,8 +299,8 @@ class SelfTest:
             lines = (self.app.folder / core.LOG_FILE).read_text(encoding="utf-8").splitlines()
         except OSError:
             return
-        start = next((i for i, line in enumerate(lines) if "Traceback" in line), None)
-        if start is not None:
+        start = next((i for i, line in enumerate(lines) if "Traceback" in line), 0)
+        if lines[start:]:
             print("LOG " + "\nLOG ".join(lines[start:][-most:]), flush=True)
 
     def clean_up(self, saved_text):

@@ -15,6 +15,7 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     focus [s]    who has the keyboard, twice a second (open Spotlight, an alert, a sheet meanwhile)
     at [s]       the window under the mouse and its layer, twice a second
     layout       which letters and digits the current layout moves, and where Command+V goes
+    keys         whether a posted key carrying Command leaves Command "held" (F19, which no app uses)
     locked [s]   screen_locked() once a second (lock the screen meanwhile)
 """
 import os
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from snipper import core
 
-PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "locked")
+PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "locked")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -39,7 +40,7 @@ def parse(argv):
     >>> parse(["spy"])
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|locked [seconds]
+    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|keys|locked [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -82,12 +83,20 @@ def probe_idle(say, seconds):
     }
     for name, events in tests.items():
         before = mac.idle_seconds()
+        posted = time.monotonic()
         mac._post(events)
-        time.sleep(0.05)
-        after = mac.idle_seconds()
-        verdict = "RESETS the counter" if after < before - 0.01 else "does not reset the counter"
-        say(f"{name}: idle {before:.3f} s before, {after:.3f} s after: it {verdict}")
-        time.sleep(1.5)
+        lag = None
+        while time.monotonic() - posted < 1.0:  # when does the counter show it: sample every 5 ms
+            if mac.idle_seconds() < before - 0.01:
+                lag = mac.idle_seconds(), time.monotonic() - posted
+                break
+            time.sleep(0.005)
+        if lag is None:
+            say(f"{name}: idle {before:.3f} s before; no reset within 1 s: it does not reset the counter")
+        else:
+            say(f"{name}: idle {before:.3f} s before; the counter reset {lag[1] * 1000:.0f} ms after the post "
+                f"(reading {lag[0]:.3f} s then, so it counts from {(lag[1] - lag[0]) * 1000:.0f} ms after the post)")
+        time.sleep(3)
 
 
 def _register(options):
@@ -152,6 +161,50 @@ def probe_layout(say, seconds):
     say("hotkeys: " + ", ".join(f"{combo} -> {mac.combo_codes(combo, keys)}" for combo in combos))
 
 
+def probe_keys(say, seconds):
+    """Does a posted key that carries a modifier flag leave that modifier "held" afterwards? F19
+    with Command, which no app acts on, posted three ways; after each, what modifiers_down and the
+    flag states read. It ends by posting a Command release, so nothing stays held."""
+    import Quartz
+    from AppKit import NSEvent
+    from snipper.plat import mac
+    if not mac.permissions()["access"]:
+        say("Accessibility is off for this app, so it can't post events")
+        return
+    cmd, mask, f19, cmd_key = mac._EVENT_FLAGS["cmd"], sum(mac._EVENT_FLAGS.values()), 0x50, 0x37
+
+    def state():
+        return (f"modifiers_down {mac.modifiers_down()}  NSEvent {int(NSEvent.modifierFlags()) & mask:#x}  "
+                f"combined {int(Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateCombinedSessionState)) & mask:#x}  "
+                f"HID {int(Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState)) & mask:#x}")
+
+    def key(code, down, flags):
+        source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+        event = Quartz.CGEventCreateKeyboardEvent(source, code, down)
+        Quartz.CGEventSetFlags(event, flags)
+        return event
+
+    def release():
+        mac._post([key(cmd_key, False, 0)])
+        time.sleep(0.3)
+
+    say("before: " + state())
+    ways = {
+        "A, as the app does now: F19 down and up, both with Command": [key(f19, True, cmd), key(f19, False, cmd)],
+        "B: F19 down with Command, up with no flags": [key(f19, True, cmd), key(f19, False, 0)],
+        "C: Command down, F19 down and up with Command, Command up with no flags":
+            [key(cmd_key, True, cmd), key(f19, True, cmd), key(f19, False, cmd), key(cmd_key, False, 0)],
+    }
+    for name, events in ways.items():
+        mac._post(events)
+        posted = time.monotonic()
+        for wait in (0.05, 0.3, 1.0):
+            time.sleep(max(0.0, posted + wait - time.monotonic()))
+            say(f"{name}, {wait * 1000:.0f} ms after: " + state())
+        release()
+        say(f"after posting a Command release: " + state())
+
+
 def probe_locked(say, seconds):
     from snipper.plat import mac
     for _ in range(int(seconds)):
@@ -180,7 +233,7 @@ def main(argv, folder=None):
         code = 0
         try:
             {"idle": probe_idle, "hotkey": probe_hotkey, "focus": probe_focus, "at": probe_at,
-             "layout": probe_layout, "locked": probe_locked}[name](say, seconds)
+             "layout": probe_layout, "keys": probe_keys, "locked": probe_locked}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

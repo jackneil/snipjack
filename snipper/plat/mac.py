@@ -26,12 +26,15 @@ Keyboard layouts: letters and digits are found by the character the current layo
 the hotkeys are registered again when the input source changes. F keys, arrows and the like keep
 their codes, which every layout shares.
 
-idle_seconds() and last_injected(): NOT MEASURED YET (the MacBook was off limits for this round).
-To measure on the Mac, launch the signed app with `--probe idle` (packaging/mac/probes.py): it says
-whether an event this app posts resets CGEventSourceSecondsSinceLastEventType(HIDSystemState), and
-the counter's resolution.
-Until then the app's rule (a person touched input after time T when idle_seconds() < now -
-max(T, last_injected()) - margin) holds either way, because last_injected() covers our own events.
+idle_seconds() and last_injected(), measured with `--probe idle` (packaging/mac/probes.py) on macOS
+26: an event this app posts does reset CGEventSourceSecondsSinceLastEventType(HIDSystemState), but
+the counter shows it 130 to 500 ms late, and then counts from no later than the post (it read as if
+the event came 5 to 370 ms before it). So the app's rule (a person touched input after time T when
+idle_seconds() < now - max(T, last_injected()) - margin) never mistakes our own event for a person's.
+
+Posted keys: the window server takes the flags of the last key event posted as the modifiers held,
+so key_sequence presses each modifier key first and releases it last, ending on no flags (measured
+with `--probe keys`: Command+F19 posted with Command on both events left Command held).
 
 The Change window's keys: Option turns letters into symbols (Option+A types a), so a key Tk
 names that way is read back from its virtual key code instead; see event_keysym.
@@ -856,9 +859,14 @@ def _ax_window(pid, number):
 
 
 def activate(window, timeout=1.0):
-    """Bring the window to the front (out of the Dock when minimized); True once it's the top
-    window, within timeout seconds. Another app's window is raised through Accessibility."""
-    from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps, NSRunningApplication
+    """Bring the window to the front (out of the Dock when minimized); True once it has the
+    keyboard, within timeout seconds. Another app's window is raised through Accessibility, and
+    counts once it's also the top ordinary window. This app's own window counts once it's the key
+    window of the app with the keyboard: AppKit hands its new order to the window server only when
+    this app's event loop next runs, which waiting here can't give it (measured: the window was key
+    while the server still listed the old one on top), and the caller's next step does."""
+    from AppKit import (NSApplication, NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps,
+                        NSRunningApplication)
     number = window["id"]
     pid = window.get("pid") or next((w["pid"] for w in _windows(on_screen=False) if w["id"] == number), None)
     if pid is None:
@@ -873,6 +881,11 @@ def activate(window, timeout=1.0):
             NSApplicationActivateIgnoringOtherApps | NSApplicationActivateAllWindows)
         nswindow.makeKeyAndOrderFront_(None)
         nswindow.orderFrontRegardless()
+
+        def ready():
+            if not nswindow.isKeyWindow():
+                return False
+            return _ax_focus() == (pid, number) if _ax_trusted() else NSApplication.sharedApplication().isActive()
     else:
         running = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
         if running is None:
@@ -890,9 +903,16 @@ def activate(window, timeout=1.0):
             except Exception:
                 log.error(traceback.format_exc())
         running.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+
+        def ready():
+            return foreground_window() == number
     deadline = time.time() + timeout
-    while foreground_window() != number:
+    while not ready():
         if time.time() > deadline:
+            front = _front_window()
+            log.warning(f"window {number} of pid {pid} didn't take the front: the top ordinary window is "
+                        f"{front and (front['pid'], front['id'], front.get('layer'))}, Accessibility focus "
+                        f"{_ax_focus() if _ax_trusted() else 'unknown'}")
             return False
         time.sleep(0.02)
     return True
@@ -1064,14 +1084,42 @@ def _post(events, pid=None):
         _injected[0] = time.monotonic()
 
 
+def key_sequence(code, flags):
+    """[(key code, down, flags)] for one press of code with flags: each modifier key pressed
+    first and released last, as a person does it. The last event carries no flags, because the
+    window server keeps the flags of the last event posted as the ones held (measured: Command+F19
+    posted with Command on both events left Command held until a Command release). fn has no key
+    of its own here: it rides on the key's events only.
+
+    >>> key_sequence(0x9, 1 << 20)  # Command+V
+    [(55, True, 1048576), (9, True, 1048576), (9, False, 1048576), (55, False, 0)]
+    >>> key_sequence(0x50, (1 << 18) | (1 << 19) | (1 << 23))  # Control+Option+F19 with fn
+    [(59, True, 262144), (58, True, 786432), (80, True, 9175040), (80, False, 9175040), (58, False, 262144), (59, False, 0)]
+    >>> key_sequence(0x24, 0), key_sequence(0x50, 1 << 23)  # Return; F19 with fn only
+    ([(36, True, 0), (36, False, 0)], [(80, True, 8388608), (80, False, 0)])
+    """
+    mods = [(flag, key) for name, key in (("ctrl", 0x3B), ("alt", 0x3A), ("shift", 0x38), ("cmd", 0x37))
+            if flags & (flag := _EVENT_FLAGS[name])]
+    events, held = [], 0
+    for flag, key in mods:
+        held |= flag
+        events.append((key, True, held))
+    events += [(code, True, flags), (code, False, flags if mods else 0)]
+    for flag, key in reversed(mods):
+        held &= ~flag
+        events.append((key, False, held))
+    return events
+
+
 def _keys(code, flags):
-    """A key's down and up events from a private source, so keys the person holds don't mix in."""
+    """The events of key_sequence(code, flags), from a private source so keys the person holds
+    don't mix in."""
     import Quartz
     source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
     events = []
-    for down in (True, False):
-        event = Quartz.CGEventCreateKeyboardEvent(source, code, down)
-        Quartz.CGEventSetFlags(event, flags)
+    for key, down, held in key_sequence(code, flags):
+        event = Quartz.CGEventCreateKeyboardEvent(source, key, down)
+        Quartz.CGEventSetFlags(event, held)
         events.append(event)
     return events
 
