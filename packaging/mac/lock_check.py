@@ -23,8 +23,9 @@ def normalize(name):
 def pins(text, platform="darwin"):
     """{name: version} of the name==version lines of a requirements file that apply on platform.
 
-    >>> pins('pillow==13.0.0\\nwinrt-runtime==4.2.1; sys_platform == "win32"\\npyobjc-core==13.1; sys_platform == "darwin"')
-    {'pillow': '13.0.0', 'pyobjc-core': '13.1'}
+    >>> text = 'pillow==13.0.0\\nwinrt-runtime==4.2.1; sys_platform == "win32"\\nobjc==13.1; sys_platform == "darwin"'
+    >>> pins(text)
+    {'pillow': '13.0.0', 'objc': '13.1'}
     >>> pins("# made by uv\\npyinstaller==6.22.3 \\\\\\n    --hash=sha256:00ff\\n    # via -r build-requirements.txt")
     {'pyinstaller': '6.22.3'}
     """

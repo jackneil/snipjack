@@ -98,7 +98,8 @@ def probe_layout():
     moved = {k: hex(c) for k, c in keys.items() if mac._KEY_CODES.get(k) != c}
     print(f"letters and digits found: {len(keys)} of 36; not where ANSI has them: {moved or 'none'}")
     print(f"Command+V goes to key {hex(command.get('v', mac._KEY_CODES['v']))} (ANSI 0x9)")
-    print("hotkeys: " + ", ".join(f"{c} -> {mac.combo_codes(c, keys)}" for c in ("ctrl+alt+a", "ctrl+alt+z", "ctrl+alt+1")))
+    combos = ("ctrl+alt+a", "ctrl+alt+z", "ctrl+alt+1")
+    print("hotkeys: " + ", ".join(f"{combo} -> {mac.combo_codes(combo, keys)}" for combo in combos))
 
 
 def probe_locked(seconds):
