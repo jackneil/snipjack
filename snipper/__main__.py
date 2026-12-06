@@ -1,5 +1,5 @@
 """Start Jacked Magic Snipper: python -m snipper [--hidden] [--selftest [OUT] [--shot PATH]]
-[--import-settings PATH] [--instance NAME] [--data-dir PATH]."""
+[--import-settings PATH] [--instance NAME] [--data-dir PATH] [--smoke [OUT]]."""
 import argparse
 import logging
 import shutil
@@ -15,9 +15,15 @@ log = logging.getLogger("snipper")
 
 def parse_args(argv=None, default_instance="main"):
     """Read the command line. --selftest implies --instance selftest; otherwise the instance is
-    default_instance unless --instance names one (the caller passes plat.default_instance(), "dev"
-    for a Mac copy that isn't the release bundle).
+    default_instance unless --instance names one (the caller passes plat.default_instance, which
+    says "dev" for a Mac copy that isn't the release bundle). A callable is only called when the
+    answer is needed, and never for --smoke, so a platform layer that can't load is reported by
+    the smoke check instead of failing here.
 
+    >>> def boom():
+    ...     raise ImportError("no platform layer")
+    >>> parse_args(["--smoke"], default_instance=boom).instance, parse_args([], default_instance=lambda: "dev").instance
+    (None, 'dev')
     >>> args = parse_args(["--selftest"])
     >>> args.selftest, args.instance, args.data_dir
     (True, 'selftest', None)
@@ -27,6 +33,8 @@ def parse_args(argv=None, default_instance="main"):
     ('dev', 'main')
     >>> parse_args(["--selftest", "out.txt", "--checks", "base"]).selftest, parse_args(["--selftest", "--shot", "x.png"]).selftest
     ('out.txt', True)
+    >>> parse_args([]).smoke, parse_args(["--smoke"]).smoke, parse_args(["--smoke", "smoke.txt"]).smoke
+    (False, True, 'smoke.txt')
     """
     parser = argparse.ArgumentParser(
         prog=Path(sys.executable).name if getattr(sys, "frozen", False) else "python -m snipper",
@@ -45,9 +53,18 @@ def parse_args(argv=None, default_instance="main"):
                         help='which copy this is (default "main"); each name gets its own lock, tray icon and '
                              "data folder")
     parser.add_argument("--data-dir", metavar="PATH", help="keep settings and the log here instead")
+    parser.add_argument("--smoke", nargs="?", const=True, default=False, metavar="OUT",
+                        help="check the app can start (Tk, the platform layer, the app, its TLS settings), print ok "
+                             "or FAIL and why, and exit. With OUT, that goes to the file instead (the built app "
+                             "has no console to print to)")
     args = parser.parse_args(argv)
+    if args.smoke:
+        return args
     if args.instance is None:
-        args.instance = "selftest" if args.selftest else default_instance
+        if args.selftest:
+            args.instance = "selftest"
+        else:
+            args.instance = default_instance() if callable(default_instance) else default_instance
     try:
         core.instance_names(args.instance)
     except ValueError as error:
@@ -157,6 +174,45 @@ def _default_instance():
     return plat.default_instance()
 
 
+def _smoke_checks():
+    import tkinter as tk
+
+    from . import app, plat  # noqa: F401 (loading them is the check)
+    root = tk.Tk()
+    root.withdraw()
+    root.update_idletasks()
+    root.destroy()
+    app.tls_context()
+
+
+def smoke(out=None, checks=_smoke_checks):
+    """--smoke, for a build: Tk, the platform layer and the app load, a hidden Tk window opens and
+    closes, and the TLS settings build from the certificates that ship inside the app. Reports ok
+    and returns 0, or FAIL with the traceback and returns 1. It never lets the error escape: a
+    windowed app would put up a dialog and a CI run would hang on it. With out, the report goes
+    to that file (the built app has no console).
+
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> smoke(folder / "ok.txt", checks=lambda: None), (folder / "ok.txt").read_text()
+    (0, 'ok\\n')
+    >>> def broken():
+    ...     raise FileNotFoundError("no cacert.pem")
+    >>> code = smoke(folder / "bad.txt", checks=broken)
+    >>> code, (folder / "bad.txt").read_text().splitlines()[0], "no cacert.pem" in (folder / "bad.txt").read_text()
+    (1, 'FAIL', True)
+    """
+    try:
+        checks()
+        report, code = "ok\n", 0
+    except Exception:
+        report, code = "FAIL\n" + traceback.format_exc(), 1
+    if out is not None:
+        Path(out).write_text(report, encoding="utf-8")
+    elif sys.stdout is not None:
+        sys.stdout.write(report)
+    return code
+
+
 def import_locked(args, folder):
     """--import-settings: only while that copy isn't running, so it can't save over the import.
     Takes the copy's own lock for the moment, or refuses."""
@@ -169,7 +225,9 @@ def import_locked(args, folder):
 
 
 def main(argv=None):
-    args = parse_args(argv, default_instance=_default_instance())
+    args = parse_args(argv, default_instance=_default_instance)
+    if args.smoke:
+        return smoke(None if args.smoke is True else args.smoke)
     made_temp = False
     if args.data_dir:
         folder = Path(args.data_dir)
