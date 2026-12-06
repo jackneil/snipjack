@@ -1095,6 +1095,7 @@ class App:
                 rects is None or any(self._covers(rect) for rect in rects)):
             self.panel.withdraw()
             self.reshow = True
+            self.trace["panel_aside"] = True
             wait = WITHDRAW_SETTLE_MS
         history = self.history_win
         if history is not None and history.winfo_exists() and history.state() == "normal" and (
@@ -1456,6 +1457,8 @@ class App:
             return False
         under = plat.window_at(*point)
         if under is None or under["id"] != window["id"]:
+            self.trace.update(covered_by=under and under["id"], own=sorted(self.own_windows()),
+                              panel_state=self.panel and self.panel.state())
             self._paste_end(job, f"Didn't paste: {core.describe(under)} covers the paste spot in "
                                  f"{core.describe(window)}.", alert=True)
             return False

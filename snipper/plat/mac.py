@@ -2089,18 +2089,35 @@ def _ignore_apple_event(what):
     return handler
 
 
+def _no_fade(event):
+    """A window of this app just came up: from now on it goes the moment it's hidden. macOS fades
+    a hidden window out instead, and the window server still lists (and draws) it for about 280 ms
+    (measured: 270 and 287 ms; 19 ms with the fade off), longer than the app waits after hiding
+    its window before it copies or clicks what that window covered (WITHDRAW_SETTLE_MS)."""
+    widget = event.widget
+    if not hasattr(widget, "wm_frame"):
+        return
+    try:
+        window = _nswindow(widget)
+        if window is not None and window.animationBehavior() != 2:  # NSWindowAnimationBehaviorNone
+            window.setAnimationBehavior_(2)
+    except Exception:
+        log.error(traceback.format_exc())
+
+
 def tk_started(root, on_quit=None, on_reopen=None):
     """Tk is up: in its first idle moment make this a menu bar app (no Dock icon, no menu bar of its
     own; Tk sets the ordinary policy as it starts), route macOS's quit (also Quit and Reopen after a
-    permission changes) and reopen requests, and start preparing the text reader. Apple Events that
-    ask Tk to run a script (it would run any Tcl another app sends) or open, print or launch
-    something are only logged."""
+    permission changes) and reopen requests, have every window of the app hide without a fade
+    (_no_fade), and start preparing the text reader. Apple Events that ask Tk to run a script (it
+    would run any Tcl another app sends) or open, print or launch something are only logged."""
     def accessory():
         from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
         NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     for command, what in _APPLE_EVENTS.items():
         root.createcommand(command, _ignore_apple_event(what))
     root.after(0, accessory)
+    root.bind_class("Toplevel", "<Map>", _no_fade, add="+")
     if on_quit is not None:
         root.createcommand("::tk::mac::Quit", on_quit)
     if on_reopen is not None:

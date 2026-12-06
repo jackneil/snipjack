@@ -574,7 +574,7 @@ class SelfTest:
         self.wait_idle()
         check("a paste made with the window open over its spot lands, and the window stays out of the way after",
               len(target.pastes) == 1 and app.panel.state() == "withdrawn",
-              (target.pastes, app.panel.state(), app.status.get()))
+              (target.pastes, app.panel.state(), app.status.get(), app.trace))
         app.panel.geometry(f"+{where}")
         decoy.win.destroy()
 
