@@ -1,9 +1,13 @@
-"""Run the doctests: snipper.core and snipper.__main__ on every OS, snipper.plat.win on Windows."""
+"""Run the doctests: snipper.core and snipper.__main__ on every OS, snipper.plat.win on Windows,
+snipper.plat.mac on a Mac once that layer is in."""
 import doctest
 import importlib
 import sys
+from pathlib import Path
 
 import pytest
+
+MAC_LAYER = Path(__file__).resolve().parents[2] / "snipper" / "plat" / "mac.py"
 
 
 def _run(name):
@@ -24,3 +28,11 @@ def test_main_doctests():
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows layer only runs on Windows")
 def test_plat_win_doctests():
     _run("snipper.plat.win")
+
+
+# keyed on the file, not an import: importing snipper.plat on a Mac raises until mac.py exists
+@pytest.mark.skipif(sys.platform != "darwin" or not MAC_LAYER.exists(),
+                    reason="the Mac layer only runs on a Mac" if sys.platform != "darwin"
+                    else "the Mac layer (snipper/plat/mac.py) isn't merged yet")
+def test_plat_mac_doctests():
+    _run("snipper.plat.mac")
