@@ -1372,22 +1372,26 @@ class SelfTest:
             download.parent.mkdir(parents=True, exist_ok=True)
             download.write_bytes(b"the installer it ran")
             app.notes_said.clear()
+            plat.withdraw_now(app.panel)
             app.save(updates=dict(app.settings()["updates"], installing=__version__))
             app.restore_update()
             first, cleared = app.status.get(), not (app.folder / "updates").exists()
             pump(2.0)
-            noted = list(app.notes_said)
+            noted, shut = list(app.notes_said), app.panel.state() == "withdrawn"
             download.parent.mkdir(parents=True, exist_ok=True)
             download.write_bytes(b"the installer it ran")
             app.save(updates=dict(app.settings()["updates"], installing="9.9.9"))
             app.restore_update()
-            check("the copy that starts after an update says whether it went in, in a note by the menu too",
-                  first == f"Updated to SnipJack {__version__}." and noted == [first] and app.status.get().startswith(
-                      "The update to 9.9.9 didn't finish") and app.settings()["updates"]["installing"] is None,
-                  (first, noted, app.status.get()))
+            pump(2.0)
+            check("the copy that starts after an update says it went in, in a note by the menu with the window "
+                  "shut, and says it didn't by opening the window",
+                  first == f"Updated to SnipJack {__version__}." and noted == [first] and shut
+                  and app.notes_said == [first] and app.panel.state() == "normal"
+                  and app.status.get().startswith("The update to 9.9.9 didn't finish")
+                  and app.settings()["updates"]["installing"] is None,
+                  (first, noted, shut, app.notes_said, app.panel.state(), app.status.get()))
             check("...and clears the download away once it went in, keeping it when it didn't",
                   cleared and download.exists(), (cleared, download.exists()))
-            pump(2.0)
             app._clear_note()
         finally:
             (app_module.LATEST_URL, updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK, plat.update_target,

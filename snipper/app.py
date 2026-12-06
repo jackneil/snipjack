@@ -113,6 +113,7 @@ class App:
         self.check_round = 0  # one more each time it's chosen; a held answer of an older round isn't said
         self.update_from_menu = False  # the Update under way was chosen in the menu
         self.note = None  # the note by the menu on screen now (plat.toast), if any
+        self.note_number = 0  # one more for each note asked for; one that waited and isn't the newest is dropped
         self.notes_said = []  # every note's words, for the self-test
         self.restart_for_update = root.quit  # the self-test swaps this out: it never quits mid-test
         self.check_text = tk.StringVar(master=root, value="")  # Settings' line under Check for updates
@@ -271,13 +272,20 @@ class App:
         if from_menu:
             self._show_note(text, seconds)
         else:
+            self.note_number += 1  # a note still waiting to go up is out of date too
             self._clear_note()
 
-    def _show_note(self, text, seconds):
+    def _show_note(self, text, seconds, number=None):
         """Put a note by the menu up, in place of any that's up; while a copy, paste or pick is
-        under way it waits, so it's never in a picture it takes or over a spot it clicks."""
+        under way it waits, so it's never in a picture it takes or over a spot it clicks. A note
+        that waited is dropped if a newer one was asked for meanwhile, so news never goes back."""
+        if number is None:
+            self.note_number += 1
+            number = self.note_number
+        if number != self.note_number:
+            return
         if self.picking or self.busy or self.capture is not None:
-            self.root.after(300, lambda: self._show_note(text, seconds))
+            self.root.after(300, lambda: self._show_note(text, seconds, number))
             return
         self._clear_note()
         try:
@@ -303,7 +311,10 @@ class App:
         round_, from_menu = self.check_round, self.check_from_menu
 
         def say():
-            if self.check_round != round_ or self.update_note == "installing":  # Update was chosen meanwhile
+            if self.check_round != round_:  # chosen again meanwhile: that round says its own answer
+                return
+            if self.update_note == "installing":  # Update was chosen meanwhile: the install says what it's doing
+                self.check_text.set("")
                 return
             self.check_text.set(core.check_words(found, __version__, newer, where="window"))
             self.tell(core.check_words(found, __version__, newer, where="menu" if from_menu else "window"),
@@ -365,17 +376,20 @@ class App:
         installing = updates.get("installing")
         if installing:
             self.save(updates=dict(updates, installing=None))
+            # An update starts the new copy hidden: a good one says so in a note by the menu, once
+            # the app is up; one that didn't finish opens the window, where its reason stays put.
             if core.version_key(installing) == core.version_key(__version__):
                 log.info(f"updated to {__version__}")
                 self._clear_downloads()  # the download is spent; a failed one stays, for what went wrong
                 said = f"Updated to {APP_NAME} {__version__}."
+                self.status.set(said)
+                self.root.after(1000, lambda: self._show_note(said, 10.0))
             else:
                 log.info(f"the update to {installing} didn't finish; still {__version__}")
                 said = (f"The update to {installing} didn't finish, so this is still {__version__}. "
                         f"What happened is in the updates folder, beside {core.LOG_FILE}.")
-            self.status.set(said)
-            # in a note by the menu, once the app is up: an update starts the new copy hidden
-            self.root.after(1000, lambda: self._show_note(said, 10.0))
+                self.status.set(said)
+                self.root.after(1000, lambda: self.show_panel(said))
         latest = updates.get("latest")
         if latest and core.is_newer(latest, __version__) and core.version_key(latest):
             self.update = (str(latest), f"{core.RELEASES_PAGE}/latest")
