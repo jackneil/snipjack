@@ -58,6 +58,10 @@ Windows, keys and the mouse
                                   0 < layer < 20 from another app is returned as itself (so the
                                   under-the-spot check refuses), and the Dock's layer-20 full-screen
                                   window, the menu bar layers and this app's own overlays are skipped.
+                                  Mac adds "pid" and "layer"; Windows has no layers and leaves
+                                  "layer" out, which the app reads as 0. Picking a paste spot on a
+                                  window whose layer isn't 0 is refused (find_window on a Mac only
+                                  searches layer 0, so such a target could never be found again).
     window_info(id) -> dict|None  window_at's shape for a window id, or None once it's gone.
     find_window(target, exclude=(), strict=False) -> dict|None
                                   The window a paste should go to now, in window_at's shape (see
@@ -140,7 +144,13 @@ One copy at a time
                                   except a Mac returns "dev" when the running bundle id isn't
                                   snipper.BUNDLE_ID (a dev app or python -m snipper), so a dev copy
                                   never shares the release's lock, socket, LaunchAgent or data folder.
-    claim_instance(name) -> bool  Take the named lock; False when another copy holds it.
+    claim_instance(name) -> bool  Take the named lock; False when another copy holds it, including
+                                  this same process holding it already (--import-settings in the
+                                  self-test relies on that). Windows: a session mutex. Mac: a flock
+                                  on a file in the real data folder, never --data-dir, so every copy
+                                  of an instance meets at one lock. The Mac versions of these three
+                                  take an optional folder for their doctests; the app passes only
+                                  the name, on both OSes.
     signal_show(name) -> bool     Ask the copy that serves the named event to open its window.
     serve_show(name, on_show)     Call on_show() (on a helper thread) each time someone signals.
 

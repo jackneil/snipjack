@@ -581,6 +581,22 @@ class SelfTest:
               (other.pastes, app.status.get()), needs=both)
         other.win.destroy()
 
+        # A Mac reports a panel or launcher floating over the ordinary windows with its layer, and
+        # find_window only searches layer 0, so a spot on one is refused. Windows has no layers,
+        # so the check stands one in for window_at.
+        from .app import FLOATING_SPOT
+        before = (app.settings()["spot"], app.settings()["target"])
+        real_window_at = plat.window_at
+        plat.window_at = lambda x, y: {"exe": "Floater", "cls": "com.example.floater", "title": "Floating",
+                                       "rect": (x - 5, y - 5, x + 5, y + 5), "id": 4242, "layer": 3}
+        try:
+            app._save_spot((400, 300))
+        finally:
+            plat.window_at = real_window_at
+        after = (app.settings()["spot"], app.settings()["target"])
+        check("a spot on a window floating over the others is refused, and the old spot stays",
+              app.status.get() == FLOATING_SPOT and after == before, (app.status.get(), before, after))
+
 
     def section_text(self):
         """Copy as text reads the words in the area onto the clipboard."""

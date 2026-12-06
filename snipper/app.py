@@ -25,6 +25,7 @@ log = logging.getLogger("snipper")
 HINT_AREA = "Drag a box over what you want to copy.  Esc or right-click cancels."
 HINT_SPOT = "Click the box you want it pasted into.  Esc or right-click cancels."
 WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
+FLOATING_SPOT = "That's a window floating over the others; pick a spot in an ordinary window."
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"  # the self-test points this at a stub
 MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
 WATCH_SETTLE_MS = 600  # after a watch send, the wait before the area is looked at again
@@ -988,16 +989,21 @@ class App:
 
     def _save_spot(self, point, note=""):
         try:
-            target = self.remember_spot(point)
+            window = plat.window_at(*point)
+            if window and window.get("layer", 0) != 0:  # a Mac panel or launcher; find_window never looks there
+                self._done(f"{FLOATING_SPOT}{note}")
+                return
+            target = self.remember_spot(point, window)
         except Exception:
             log.error(traceback.format_exc())
             self._done(WENT_WRONG)
             return
         self._done(f"Paste spot saved: {core.describe(target)}.{note}")
 
-    def remember_spot(self, point):
-        """Save point as the paste spot, with the window under it; returns that window."""
-        window = plat.window_at(*point)
+    def remember_spot(self, point, window=None):
+        """Save point as the paste spot, with the window under it (window, when the caller already
+        looked); returns that window's record."""
+        window = window if window is not None else plat.window_at(*point)
         target = core.target_record(window) if window else None
         self.save(spot={"x": point[0], "y": point[1]}, target=target)
         return target
