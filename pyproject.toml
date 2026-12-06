@@ -13,6 +13,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Jack Neil" }]
 dependencies = [
     "pillow>=13.0.0",
+    "certifi>=2026.11.20",
     "winrt-runtime>=4.2.1; sys_platform == 'win32'",
     "winrt-Windows.Foundation>=4!10.0.28000.2957; sys_platform == 'win32'",
     "winrt-Windows.Foundation.Collections>=4!10.0.28000.2957; sys_platform == 'win32'",
@@ -45,3 +46,7 @@ version = { attr = "snipper.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# importlib mode leaves sys.path alone, and pythonpath puts this checkout first on it, so a worktree
+# tests its own snipper rather than the one an editable install in a shared venv points at
+addopts = "--import-mode=importlib"
+pythonpath = ["."]

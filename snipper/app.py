@@ -2,6 +2,7 @@
 its guards. It reaches the OS only through plat, and keeps its pure logic in core."""
 import logging
 import queue
+import ssl
 import sys
 import threading
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from types import SimpleNamespace
 
+import certifi
 from PIL import Image, ImageTk
 
 from . import APP_NAME, REPO, __version__, core, plat
@@ -36,6 +38,16 @@ IDLE_BEFORE_SEND_S = 3.0  # a watch send waits until no one has touched the keyb
 # (plus one look) is taken as the send's own doing, but only if no one touched the keyboard or mouse
 # since; any other rename stops the watch.
 ADOPT_TITLE_S = 10.0
+
+
+def tls_context():
+    """The TLS settings for talking to GitHub: certificates checked against certifi's list, which
+    ships inside the app, the same on every OS and every Python build.
+
+    >>> tls_context().verify_mode == ssl.CERT_REQUIRED and tls_context().check_hostname
+    True
+    """
+    return ssl.create_default_context(cafile=certifi.where())
 
 
 class App:
@@ -209,7 +221,7 @@ class App:
         request = urllib.request.Request(url, headers={"User-Agent": f"jacked-magic-snipper/{__version__}",
                                                        "Accept": "application/vnd.github+json"})
         try:
-            with urllib.request.urlopen(request, timeout=5) as answer:
+            with urllib.request.urlopen(request, timeout=5, context=tls_context()) as answer:
                 found = core.parse_latest(answer.read(500_000).decode("utf-8", "replace"))
         except Exception as error:  # no network, a proxy, GitHub down: say nothing but in the log
             log.info(f"update check failed: {error!r}")
@@ -242,9 +254,14 @@ class App:
             self.open_url(self.update[1])
 
     def check_updates_daily(self):
-        """Look again every hour; check_updates itself keeps it to once a day."""
-        self.check_updates()
-        self.root.after(3600 * 1000, self.check_updates_daily)
+        """Look again every hour; check_updates itself keeps it to once a day. The next look is
+        armed whatever this one does (a settings file that can't be saved just now included)."""
+        try:
+            self.check_updates()
+        except Exception:
+            log.error(traceback.format_exc())
+        finally:
+            self.root.after(3600 * 1000, self.check_updates_daily)
 
     def toggle_autostart(self):
         """Start this app when the user signs in, or stop doing so, as the Settings box says."""

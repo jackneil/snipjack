@@ -7,11 +7,15 @@ from pathlib import Path
 
 import pytest
 
-MAC_LAYER = Path(__file__).resolve().parents[2] / "snipper" / "plat" / "mac.py"
+REPO = Path(__file__).resolve().parents[2]
+MAC_LAYER = REPO / "snipper" / "plat" / "mac.py"
 
 
 def _run(name):
     module = importlib.import_module(name)
+    # an editable install in a shared venv can point at another checkout; these tests must test this one
+    assert Path(module.__file__).resolve().is_relative_to(REPO), (
+        f"{name} came from {module.__file__}, not this checkout ({REPO})")
     result = doctest.testmod(module)
     assert result.attempted > 0, f"{name} has no doctests"
     assert result.failed == 0, f"{result.failed} of {result.attempted} doctests failed in {name}"
@@ -23,6 +27,11 @@ def test_core_doctests():
 
 def test_main_doctests():
     _run("snipper.__main__")
+
+
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
+def test_app_doctests():
+    _run("snipper.app")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows layer only runs on Windows")
