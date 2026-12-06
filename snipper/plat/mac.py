@@ -62,7 +62,8 @@ __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
     "clipboard_seq",
-    "window_at", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down", "press_paste",
+    "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
+    "press_paste",
     "press_enter", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
     "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
@@ -727,8 +728,8 @@ def window_at(x, y):
     return None if entry is None else _info(entry)
 
 
-def find_window(target, exclude=()):
-    """The window a paste should go to now (see core.choose_window), or None.
+def find_window(target, exclude=(), strict=False):
+    """The window a paste should go to now (core.choose_window chooses, strict for watch), or None.
 
     >>> find_window({"exe": "No Such App", "cls": "com.example.nosuchapp", "title": "", "id": None}) is None
     True
@@ -741,7 +742,23 @@ def find_window(target, exclude=()):
         hidden = next((w for w in _windows(on_screen=False) if w["id"] == saved), None)
         if hidden is not None and core.same_window_kind(hidden, target):
             kind.insert(0, hidden)
-    return core.choose_window(kind, target, exclude=set(exclude))
+    return core.choose_window(kind, target, exclude=set(exclude), strict=strict)
+
+
+def window_info(window_id):
+    """window_at's shape for the live window with that id, minimized or on another Space too, or
+    None once it's gone (watch tells a closed window from a renamed one by this). Its title is
+    empty without Screen Recording.
+
+    >>> window_info(None), window_info(0)
+    (None, None)
+    """
+    if not window_id:
+        return None
+    import Quartz
+    entries = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, int(window_id)) or []
+    entry = next((e for e in entries if int(e.get("kCGWindowNumber", 0)) == int(window_id)), None)
+    return None if entry is None else _info(entry)
 
 
 def _front_window():
