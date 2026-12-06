@@ -172,12 +172,14 @@ Starting at sign-in
                                   True when the entry called name is there.
     autostart_blocked() -> str | None
                                   Why sign-in start can't be turned on from where this copy runs
-                                  (Mac: "Move Jacked Magic Snipper to Applications first." from a
+                                  (Mac: "Move SnipJack to Applications first." from a
                                   disk image or AppTranslocation path), or None. Windows: None.
 
 What the app's windows need to know (Windows keeps its old behavior: one overlay over all
 monitors, no permissions to ask for, nothing to hand back)
-    ui                            A dict: font, heading_size, hint_size, tag_size, base_dpi (where
+    ui                            A dict: font, hint_size, tag_size, the window's look (display_font,
+                                  text_size, small_size, label_size, value_size, button_size,
+                                  tab_size, step_size), base_dpi (where
                                   Tk's scaling is 100 percent), wheel_step, paste_key (the Tk event
                                   a paste keystroke arrives as), cancel_buttons, hint_y, click_refused,
                                   os_name, and the flags mac_words, permission_lines (the window shows
@@ -217,6 +219,7 @@ import logging
 import os
 import queue
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -226,7 +229,8 @@ from pathlib import Path
 
 from PIL import Image, ImageGrab
 
-from .. import core
+from .. import APP_NAME, core
+from ..update import UpdateError
 
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
@@ -240,6 +244,7 @@ __all__ = [
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
+    "update_target", "prepare_update", "start_update", "withdraw_now",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
     "remember_front", "return_front",
@@ -249,7 +254,10 @@ __all__ = [
 log = logging.getLogger("snipper")
 
 ui = {
-    "font": "Segoe UI", "heading_size": 9, "hint_size": 13, "tag_size": 12,
+    "font": "Segoe UI", "hint_size": 13, "tag_size": 12,
+    # the window's own look (snipper.ui): the lettering for labels, numerals, tabs and buttons, and each text size
+    "display_font": "Bahnschrift", "text_size": 9, "small_size": 8, "label_size": 8, "value_size": 10,
+    "button_size": 10, "tab_size": 10, "step_size": 22,
     "base_dpi": 96,  # the dpi at which Tk's scaling means 100 percent
     "wheel_step": 120,  # a mouse wheel notch, in <MouseWheel> delta
     "paste_key": "<Control-v>", "cancel_buttons": ("<ButtonPress-3>",), "hint_y": 40,
@@ -1155,7 +1163,8 @@ class Tray:
         shell32.Shell_NotifyIconW(1, ctypes.byref(self.nid))  # NIM_MODIFY
 
     def set_menu(self, menu):
-        """Replace the right-click menu: (label, action) rows, None for a separator."""
+        """Replace the right-click menu: (label, action) rows, None for a separator; a row whose
+        action is None is greyed out."""
         items, cid = [], 0
         for row in menu:
             if row is None:
@@ -1196,11 +1205,11 @@ class Tray:
 
     def _menu(self):
         menu = user32.CreatePopupMenu()
-        for cid, text, _ in self.items:
+        for cid, text, action in self.items:
             if cid is None:
                 user32.AppendMenuW(menu, 0x800, 0, None)  # MF_SEPARATOR
             else:
-                user32.AppendMenuW(menu, 0, cid, text)
+                user32.AppendMenuW(menu, 0 if action else 0x1, cid, text)  # MF_GRAYED: a line to read, not choose
         user32.SetMenuDefaultItem(menu, 1, False)
         x, y = cursor()
         user32.SetForegroundWindow(self.hwnd)
@@ -1361,7 +1370,7 @@ def claim_instance(name):
     r"""Take the named lock for this process; False when another copy already holds it.
 
     >>> import os
-    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}"
+    >>> name = f"Local\\snipjack-doctest-{os.getpid()}"
     >>> claim_instance(name), claim_instance(name)
     (True, False)
     """
@@ -1374,7 +1383,7 @@ def signal_show(name):
     r"""Ask the copy serving the named event to open its window; False when none serves it.
 
     >>> import os, threading
-    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}-show"
+    >>> name = f"Local\\snipjack-doctest-{os.getpid()}-show"
     >>> signal_show(name)
     False
     >>> shown = threading.Event()
@@ -1407,22 +1416,29 @@ def serve_show(name, on_show):
 
 # ---- the icon ----
 
+_ICONS_MADE = set()  # the icon files this run has written
+
+
 def make_icon(folder, watching=False):
-    """A blue tile with white crop corners, for the tray, the window and the shortcuts; the
-    watching one has a red dot. Written into folder once; returns its path.
+    """The app icon (core.icon_image) for the tray, the window and the shortcuts; the watching one
+    has a red dot. Written into folder once a run, so an icon left there by an earlier version is
+    replaced; returns its path.
 
     >>> import tempfile
     >>> folder = tempfile.mkdtemp()
+    >>> (Path(folder) / core.ICON_FILE).write_bytes(b"an older version's icon")
+    23
     >>> plain, dotted = make_icon(folder), make_icon(folder, watching=True)
     >>> plain.name, dotted.name, plain.stat().st_size > 1000, plain.read_bytes() != dotted.read_bytes()
     ('snipper.ico', 'snipper-watch.ico', True, True)
     """
     path = Path(folder) / (core.WATCH_ICON_FILE if watching else core.ICON_FILE)
-    if path.exists():
+    if path in _ICONS_MADE and path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     core.icon_image(256, watching).save(path, format="ICO", sizes=[(16, 16), (20, 20), (24, 24), (32, 32),
                                                                    (40, 40), (48, 48), (64, 64), (256, 256)])
+    _ICONS_MADE.add(path)
     return path
 
 
@@ -1458,7 +1474,7 @@ def autostart(enabled, name, args=None):
 def autostart_enabled(name):
     """True when the value called name is under the current user's Run key.
 
-    >>> autostart_enabled("Jacked Magic Snipper (no such copy)")
+    >>> autostart_enabled("SnipJack (no such copy)")
     False
     """
     import winreg
@@ -1511,6 +1527,138 @@ def promote_tray_icon(tooltip):
             except OSError:
                 continue
     return found
+
+
+# ---- installing a newer version ----
+
+_version_dll = ctypes.WinDLL("version", use_last_error=True)
+_version_dll.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+_version_dll.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+_version_dll.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+_version_dll.GetFileVersionInfoW.restype = wintypes.BOOL
+_version_dll.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p),
+                                        ctypes.POINTER(wintypes.UINT)]
+_version_dll.VerQueryValueW.restype = wintypes.BOOL
+# Setup's switches for an update: no questions, only its progress bar (so the app isn't just gone
+# while it installs) with no Cancel on it (a cancel halfway leaves half an app), close whatever
+# still holds the files (the app has quit by then), and /UPDATE=1, which installer.iss reads to
+# start the app after.
+SETUP_SWITCHES = ("/SILENT", "/NOCANCEL", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
+# Setup's entry in Installed apps, under installer.iss's AppId (scripts/release_sums.py checks
+# the two agree)
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{427ACE25-0200-484C-8570-202660086BDC}_is1"
+
+
+def withdraw_now(toplevel):
+    """Hide a window of this app before copying or clicking what it covered. Windows takes it off
+    the screen at once (a Mac turns off its fade first)."""
+    toplevel.withdraw()
+
+
+def file_version(path):
+    """The four-part file version in a program's version resource ("1.1.0.0"), or None.
+
+    >>> found = file_version(sys.executable)
+    >>> found is not None and len(found.split(".")) == 4
+    True
+    >>> file_version(__file__) is None
+    True
+    """
+    path = str(path)
+    size = _version_dll.GetFileVersionInfoSizeW(path, None)
+    if not size:
+        return None
+    data = ctypes.create_string_buffer(size)
+    if not _version_dll.GetFileVersionInfoW(path, 0, size, data):
+        return None
+    pointer, length = ctypes.c_void_p(), wintypes.UINT()
+    if not _version_dll.VerQueryValueW(data, "\\", ctypes.byref(pointer), ctypes.byref(length)) or length.value < 16:
+        return None
+    signature, _structure, high, low = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32 * 4)).contents
+    if signature != 0xFEEF04BD:  # VS_FIXEDFILEINFO's mark
+        return None
+    return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}.{low & 0xFFFF}"
+
+
+def installed_folder():
+    """The folder SnipJack-Setup.exe says it installed SnipJack in for this user (its entry in
+    Installed apps), or None. Setup updates that copy, whichever copy runs it."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            location = winreg.QueryValueEx(key, "InstallLocation")[0]
+    except OSError:
+        return None
+    return Path(location) if isinstance(location, str) and location.strip() else None
+
+
+def same_folder(a, b):
+    """True when two folder paths name the same folder, as Windows compares them.
+
+    >>> same_folder("C:\\\\Users\\\\x\\\\Programs\\\\SnipJack\\\\", "c:/users/X/programs/snipjack"), same_folder("C:\\\\a", "C:\\\\b")
+    (True, False)
+    """
+    return os.path.normcase(os.path.abspath(a)).rstrip("\\") == os.path.normcase(os.path.abspath(b)).rstrip("\\")
+
+
+def update_target(instance):
+    """(the folder an update replaces, None), or (None, why it can't update itself): only the
+    main copy of SnipJack.exe, run from the folder Setup installed it in (installed_folder),
+    since Setup updates that copy and no other. The zip's copy is updated by hand.
+
+    >>> update_target("main")
+    (None, 'it runs from source, not as an installed app')
+    """
+    if not getattr(sys, "frozen", False):
+        return None, "it runs from source, not as an installed app"
+    if instance != "main":
+        return None, f"it's the {instance} copy, not the main one"
+    exe = Path(sys.executable).resolve()
+    if exe.name.lower() != f"{APP_NAME}.exe".lower():
+        return None, f"it runs as {exe.name}, not {APP_NAME}.exe"
+    installed = installed_folder()
+    if installed is None or not same_folder(installed, exe.parent):
+        return None, (f"it isn't the copy {APP_NAME}-Setup.exe installed ({installed or 'none'}); "
+                      "the zip's copy updates by hand")
+    return exe.parent, None
+
+
+def prepare_update(download, version, work, target):
+    """Check the downloaded Setup says it's the version expected (its version resource); returns
+    it. Raises UpdateError. Setup isn't code-signed yet, so its checksum, taken from the same
+    release over https, is all that vouches for it; a signature check comes with the signing.
+
+    >>> prepare_update(sys.executable, "0.0.1", None, None)  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    snipper.update.UpdateError: the download says it's version ..., not 0.0.1
+    """
+    found = file_version(download)
+    if found is None or core.version_key(found) != core.version_key(version):
+        raise UpdateError(f"the download says it's version {found or 'nothing'}, not {version}")
+    return Path(download)
+
+
+def start_update(prepared, target, log, relaunch=True):
+    """Run Setup quietly over the installed copy, on its own, so it carries on once this app
+    quits; with relaunch it starts the app again when it's done, whether or not the install went
+    through (installer.iss). Setup's own log goes to log. True once it started."""
+    args = [str(prepared), *SETUP_SWITCHES, f"/LOG={log}"] + (["/UPDATE=1"] if relaunch else [])
+    subprocess.Popen(args, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, env=fresh_environment(os.environ))
+    return True
+
+
+def fresh_environment(environ):
+    """environ without what this frozen app's loader set for itself, so the copy Setup starts
+    afterwards (it inherits Setup's environment, which is this app's) starts as its own app.
+
+    >>> fresh_environment({"PATH": "x", "_PYI_APPLICATION_HOME_DIR": "y", "_MEIPASS2": "z"})
+    {'PATH': 'x', 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
+    """
+    clean = {key: value for key, value in environ.items() if not key.upper().startswith(("_PYI_", "_MEIPASS"))}
+    return dict(clean, PYINSTALLER_RESET_ENVIRONMENT="1")
 
 
 # ---- what the app's windows need to know ----

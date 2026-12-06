@@ -3,10 +3,10 @@ app itself starts. It runs inside the signed app, so it has the app's own Screen
 Accessibility, and nobody has to grant a terminal anything. Launched with `open`, a Developer ID
 build of the release id inherits both:
 
-    open -n -g "/Applications/Jacked Magic Snipper.app" --args --probe focus 30
+    open -n -g "/Applications/SnipJack.app" --args --probe focus 30
 
-Each probe writes probe-NAME.txt in the app's data folder (~/Library/Application Support/Jacked
-Magic Snipper), line by line, ending with PROBE_DONE. Nothing it writes holds a window title or
+Each probe writes probe-NAME.txt in the app's data folder (~/Library/Application
+Support/SnipJack), line by line, ending with PROBE_DONE. Nothing it writes holds a window title or
 anything from the screen: only app names, window ids, layers, key codes and counts.
 
     idle         does an event this app posts reset the idle counter, and how fine is the counter
@@ -15,6 +15,10 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     focus [s]    who has the keyboard, twice a second (open Spotlight, an alert, a sheet meanwhile)
     at [s]       the window under the mouse and its layer, twice a second
     layout       which letters and digits the current layout moves, and where Command+V goes
+    keys         whether a posted key carrying Command leaves Command "held" (F19, which no app uses)
+    paste        a paste into TextEdit's window of a scratch file named snipper-probe (open it first)
+    apps         who has the keyboard with Safari, Chrome, VS Code and Claude each opened in front
+    launcher     nobody may have the keyboard while a launcher (Command+Space) is open over VS Code
     locked [s]   screen_locked() once a second (lock the screen meanwhile)
 """
 import os
@@ -26,7 +30,7 @@ from pathlib import Path
 
 from snipper import core
 
-PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "locked")
+PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -39,7 +43,7 @@ def parse(argv):
     >>> parse(["spy"])
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|locked [seconds]
+    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|keys|paste|apps|launcher|locked [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -82,12 +86,20 @@ def probe_idle(say, seconds):
     }
     for name, events in tests.items():
         before = mac.idle_seconds()
+        posted = time.monotonic()
         mac._post(events)
-        time.sleep(0.05)
-        after = mac.idle_seconds()
-        verdict = "RESETS the counter" if after < before - 0.01 else "does not reset the counter"
-        say(f"{name}: idle {before:.3f} s before, {after:.3f} s after: it {verdict}")
-        time.sleep(1.5)
+        lag = None
+        while time.monotonic() - posted < 1.0:  # when does the counter show it: sample every 5 ms
+            if mac.idle_seconds() < before - 0.01:
+                lag = mac.idle_seconds(), time.monotonic() - posted
+                break
+            time.sleep(0.005)
+        if lag is None:
+            say(f"{name}: idle {before:.3f} s before; no reset within 1 s: it does not reset the counter")
+        else:
+            say(f"{name}: idle {before:.3f} s before; the counter reset {lag[1] * 1000:.0f} ms after the post "
+                f"(reading {lag[0]:.3f} s then, so it counts from {(lag[1] - lag[0]) * 1000:.0f} ms after the post)")
+        time.sleep(3)
 
 
 def _register(options):
@@ -152,6 +164,165 @@ def probe_layout(say, seconds):
     say("hotkeys: " + ", ".join(f"{combo} -> {mac.combo_codes(combo, keys)}" for combo in combos))
 
 
+def probe_keys(say, seconds):
+    """Does a posted key that carries a modifier flag leave that modifier "held" afterwards? F19
+    with Command, which no app acts on, posted three ways; after each, what modifiers_down and the
+    flag states read. It ends by posting a Command release, so nothing stays held."""
+    import Quartz
+    from AppKit import NSEvent
+    from snipper.plat import mac
+    if not mac.permissions()["access"]:
+        say("Accessibility is off for this app, so it can't post events")
+        return
+    cmd, mask, f19, cmd_key = mac._EVENT_FLAGS["cmd"], sum(mac._EVENT_FLAGS.values()), 0x50, 0x37
+
+    def state():
+        return (f"modifiers_down {mac.modifiers_down()}  NSEvent {int(NSEvent.modifierFlags()) & mask:#x}  "
+                f"combined {int(Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateCombinedSessionState)) & mask:#x}  "
+                f"HID {int(Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState)) & mask:#x}")
+
+    def key(code, down, flags):
+        source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+        event = Quartz.CGEventCreateKeyboardEvent(source, code, down)
+        Quartz.CGEventSetFlags(event, flags)
+        return event
+
+    def release():
+        mac._post([key(cmd_key, False, 0)])
+        time.sleep(0.3)
+
+    say("before: " + state())
+    ways = {
+        "A, as the app did before key_sequence: F19 down and up, both with Command":
+            [key(f19, True, cmd), key(f19, False, cmd)],
+        "B: F19 down with Command, up with no flags": [key(f19, True, cmd), key(f19, False, 0)],
+        "C: Command down, F19 down and up with Command, Command up with no flags":
+            [key(cmd_key, True, cmd), key(f19, True, cmd), key(f19, False, cmd), key(cmd_key, False, 0)],
+    }
+    for name, events in ways.items():
+        mac._post(events)
+        posted = time.monotonic()
+        for wait in (0.05, 0.3, 1.0):
+            time.sleep(max(0.0, posted + wait - time.monotonic()))
+            say(f"{name}, {wait * 1000:.0f} ms after: " + state())
+        release()
+        say(f"after posting a Command release: " + state())
+
+
+def _focused_text(pid):
+    """The value of the focused text element of the app with that pid, through Accessibility."""
+    import ApplicationServices as AX
+    app = AX.AXUIElementCreateApplication(pid)
+    error, element = AX.AXUIElementCopyAttributeValue(app, AX.kAXFocusedUIElementAttribute, None)
+    if error or element is None:
+        return None
+    error, value = AX.AXUIElementCopyAttributeValue(element, AX.kAXValueAttribute, None)
+    return None if error or value is None else str(value)
+
+
+def probe_paste(say, seconds):
+    """Paste into another app the way a paste does: TextEdit's window of a scratch file named
+    snipper-probe (the caller opens it first; no other TextEdit window is touched) is brought to the
+    front, clicked, then Command+V; the text is read back through Accessibility, and Command+W
+    closes it (TextEdit keeps the change in the scratch file)."""
+    from snipper.plat import mac
+    if not mac.permissions()["access"] or not mac.permissions()["screen"]:
+        say("Accessibility or Screen Recording is off for this app, so it can't find or paste into the window")
+        return
+    window = next((w for w in mac._windows(on_screen=False)
+                   if w["cls"] == "com.apple.TextEdit" and "snipper-probe" in w["title"]), None)
+    if window is None:
+        say("no TextEdit window of a file named snipper-probe: open one first")
+        return
+    words = f"pasted by the probe at {time.strftime('%H:%M:%S')}"
+    mac.text_to_clipboard(words)
+    say(f"activate TextEdit's window: {mac.activate(window)}")
+    window = mac.window_info(window["id"]) or window
+    left, top, right, bottom = window["rect"]
+    x, y = (left + right) // 2, (top + bottom) // 2
+    say(f"click at ({x}, {y}): {mac.click(x, y, expect=window['id'])}")
+    time.sleep(0.3)
+    say(f"Command+V: {mac.press_paste(window)}")
+    time.sleep(0.8)
+    got = _focused_text(window["pid"]) or ""
+    say(f"the text box reads back {'the pasted words' if words in got else f'something else ({len(got)} characters)'}")
+    say(f"a modifier still held afterwards: {mac.modifiers_down()}")
+    if mac.foreground_window() == window["id"]:  # only ever the scratch file's window
+        mac._post(mac._keys(mac._layout_tables().get("command_keys", {}).get("w", mac._KEY_CODES["w"]),
+                            mac._EVENT_FLAGS["cmd"]))
+        time.sleep(0.8)
+        say(f"after Command+W the scratch window is {'closed' if mac.window_info(window['id']) is None else 'still open'}")
+
+
+APPS = (("Safari", "com.apple.Safari"), ("Google Chrome", "com.google.Chrome"),
+        ("Visual Studio Code", "com.microsoft.VSCode"), ("Claude", "com.anthropic.claudefordesktop"))
+
+
+def probe_apps(say, seconds):
+    """Who has the keyboard with a browser or an Electron app in front: each is opened with
+    `open -a`, then foreground_window must name that app's top window, never None."""
+    from snipper.plat import mac
+    for name, bundle in APPS:
+        subprocess.run(["open", "-a", name], capture_output=True, timeout=30, check=False)
+        end, front = time.monotonic() + 4, None
+        while time.monotonic() < end:
+            time.sleep(0.5)
+            top = mac._front_window()
+            front = mac.foreground_window()
+            if top and top["cls"] == bundle and front == top["id"]:
+                break
+        top = mac._front_window()
+        say(f"{name}: top ordinary window {top and (top['cls'], top['id'])}, foreground_window {front}, "
+            f"Accessibility focus {mac._ax_focus()}: {'OK' if top and top['cls'] == bundle and front == top['id'] else 'WRONG'}")
+        say("  " + _ax_steps(top["pid"] if top else None))
+
+
+def _ax_steps(pid):
+    """Each Accessibility question foreground_window asks, with its error code and how long it took."""
+    import ApplicationServices as AX
+    from AppKit import NSWorkspace
+    from snipper.plat import mac
+    steps = [f"frontmost app pid (NSWorkspace) {int(NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier())}"]
+    for timeout in (0.5, 3.0):
+        system = AX.AXUIElementCreateSystemWide()
+        AX.AXUIElementSetMessagingTimeout(system, timeout)
+        start = time.monotonic()
+        error, app = AX.AXUIElementCopyAttributeValue(system, AX.kAXFocusedApplicationAttribute, None)
+        steps.append(f"system-wide focused app, timeout {timeout}: error {error} in {(time.monotonic() - start) * 1000:.0f} ms")
+    if pid:
+        for timeout in (0.5, 3.0):
+            app = AX.AXUIElementCreateApplication(pid)
+            AX.AXUIElementSetMessagingTimeout(app, timeout)
+            start = time.monotonic()
+            error, window = AX.AXUIElementCopyAttributeValue(app, AX.kAXFocusedWindowAttribute, None)
+            number = mac._ax_number(window) if not error and window is not None else None
+            steps.append(f"its focused window, timeout {timeout}: error {error}, number {number} "
+                         f"in {(time.monotonic() - start) * 1000:.0f} ms")
+    return "; ".join(steps)
+
+
+def probe_launcher(say, seconds):
+    """A launcher over an Electron app must read as nobody having the keyboard: VS Code is opened
+    in front, Command+Space opens the launcher (Spotlight, or whatever owns that key), and
+    foreground_window is read before, with it open, and after Escape closes it."""
+    from snipper.plat import mac
+    if not mac.permissions()["access"]:
+        say("Accessibility is off for this app, so it can't press keys")
+        return
+    subprocess.run(["open", "-a", "Visual Studio Code"], capture_output=True, timeout=30, check=False)
+    time.sleep(3)
+    top = mac._front_window()
+    say(f"VS Code in front: top ordinary window {top and (top['cls'], top['id'])}, foreground_window "
+        f"{mac.foreground_window()}")
+    mac._post(mac._keys(0x31, mac._EVENT_FLAGS["cmd"]))  # Command+Space
+    time.sleep(1.5)
+    say(f"with the launcher open: foreground_window {mac.foreground_window()} (must be None), "
+        f"Accessibility focus {mac._ax_focus()}")
+    mac._post(mac._keys(0x35, 0))  # Escape
+    time.sleep(1.0)
+    say(f"after Escape: foreground_window {mac.foreground_window()}")
+
+
 def probe_locked(say, seconds):
     from snipper.plat import mac
     for _ in range(int(seconds)):
@@ -180,7 +351,8 @@ def main(argv, folder=None):
         code = 0
         try:
             {"idle": probe_idle, "hotkey": probe_hotkey, "focus": probe_focus, "at": probe_at,
-             "layout": probe_layout, "locked": probe_locked}[name](say, seconds)
+             "layout": probe_layout, "keys": probe_keys, "paste": probe_paste, "apps": probe_apps, "launcher": probe_launcher,
+             "locked": probe_locked}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

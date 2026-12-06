@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "jacked-magic-snipper"
+name = "snipjack"
 dynamic = ["version"]
 description = "Copy an area of the screen with a hotkey, and paste it into another window."
 readme = { text = "Copy an area of the screen with a hotkey, and paste it into another window.", content-type = "text/plain" }
@@ -33,13 +33,16 @@ dependencies = [
 dev = ["pytest"]
 
 [project.gui-scripts]
-jacked-magic-snipper = "snipper.__main__:main"
+snipjack = "snipper.__main__:main"
 
 [project.urls]
-Source = "https://github.com/jackneil/jacked-magic-snipper"
+Source = "https://github.com/jackneil/snipjack"
 
 [tool.setuptools]
 packages = ["snipper", "snipper.plat"]
+
+[tool.setuptools.package-data]
+snipper = ["icon.png"]
 
 [tool.setuptools.dynamic]
 version = { attr = "snipper.__version__" }

@@ -26,12 +26,15 @@ Keyboard layouts: letters and digits are found by the character the current layo
 the hotkeys are registered again when the input source changes. F keys, arrows and the like keep
 their codes, which every layout shares.
 
-idle_seconds() and last_injected(): NOT MEASURED YET (the MacBook was off limits for this round).
-To measure on the Mac, launch the signed app with `--probe idle` (packaging/mac/probes.py): it says
-whether an event this app posts resets CGEventSourceSecondsSinceLastEventType(HIDSystemState), and
-the counter's resolution.
-Until then the app's rule (a person touched input after time T when idle_seconds() < now -
-max(T, last_injected()) - margin) holds either way, because last_injected() covers our own events.
+idle_seconds() and last_injected(), measured with `--probe idle` (packaging/mac/probes.py) on macOS
+26: an event this app posts does reset CGEventSourceSecondsSinceLastEventType(HIDSystemState), but
+the counter shows it 130 to 500 ms late, and then counts from no later than the post (it read as if
+the event came 5 to 370 ms before it). So the app's rule (a person touched input after time T when
+idle_seconds() < now - max(T, last_injected()) - margin) never mistakes our own event for a person's.
+
+Posted keys: the window server takes the flags of the last key event posted as the modifiers held,
+so key_sequence presses each modifier key first and releases it last, ending on no flags (measured
+with `--probe keys`: Command+F19 posted with Command on both events left Command held).
 
 The Change window's keys: Option turns letters into symbols (Option+A types a), so a key Tk
 names that way is read back from its virtual key code instead; see event_keysym.
@@ -45,6 +48,7 @@ import logging
 import os
 import plistlib
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -57,7 +61,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .. import APP_NAME, BUNDLE_ID, core
+from .. import APP_NAME, BUNDLE_ID, TEAM_ID, core
+from ..update import UpdateError
 
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
@@ -70,6 +75,7 @@ __all__ = [
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
+    "update_target", "prepare_update", "start_update", "withdraw_now",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
     "remember_front", "return_front",
@@ -79,7 +85,10 @@ __all__ = [
 log = logging.getLogger("snipper")
 
 ui = {
-    "font": "Helvetica Neue", "heading_size": 13, "hint_size": 15, "tag_size": 13,
+    "font": "Helvetica Neue", "hint_size": 15, "tag_size": 13,
+    # the window's own look (snipper.ui): the lettering for labels, numerals, tabs and buttons, and each text size
+    "display_font": "DIN Alternate", "text_size": 13, "small_size": 11, "label_size": 11, "value_size": 14,
+    "button_size": 14, "tab_size": 14, "step_size": 30,
     "base_dpi": 72,  # Tk's scaling on a Mac is 1.0: a point is a point
     "wheel_step": 1,  # Tk on a Mac gives <MouseWheel> deltas in lines
     "paste_key": "<Command-v>", "cancel_buttons": ("<ButtonPress-2>", "<ButtonPress-3>"),  # Tk 8.6 calls the right button 2 here
@@ -332,8 +341,8 @@ def launch_agent_label(name):
     """The LaunchAgent label for the autostart entry called name: the bundle id, and the copy's
     name after it for a copy that isn't the main one.
 
-    >>> launch_agent_label("Jacked Magic Snipper"), launch_agent_label("Jacked Magic Snipper (selftest)")
-    ('com.jackmd.jackedmagicsnipper', 'com.jackmd.jackedmagicsnipper.selftest')
+    >>> launch_agent_label("SnipJack"), launch_agent_label("SnipJack (selftest)")
+    ('com.jackmd.snipjack', 'com.jackmd.snipjack.selftest')
     """
     found = re.search(r"\(([^)]*)\)\s*$", name)
     suffix = _slug(found.group(1)).lower() if found else ""
@@ -343,8 +352,8 @@ def launch_agent_label(name):
 def _slug(name):
     """A lock or event name made safe for a file name.
 
-    >>> _slug("Local\\\\jacked-magic-snipper-main-show"), _slug("a b/c")
-    ('jacked-magic-snipper-main-show', 'a-b-c')
+    >>> _slug("Local\\\\snipjack-main-show"), _slug("a b/c")
+    ('snipjack-main-show', 'a-b-c')
     """
     return re.sub(r"[^A-Za-z0-9_.-]", "-", name.split("\\")[-1])[:80]
 
@@ -353,15 +362,15 @@ def runtime_name(name, kind):
     r"""The file name of an instance's lock (kind "lock") or show socket ("sock") for its OS name
     (core.instance_names' mutex or show_event). Short, since a socket's path can't pass 104 bytes.
 
-    >>> runtime_name("Local\\jacked-magic-snipper-main", "lock")
+    >>> runtime_name("Local\\snipjack-main", "lock")
     'main.lock'
-    >>> runtime_name("Local\\jacked-magic-snipper-main-show", "sock")
+    >>> runtime_name("Local\\snipjack-main-show", "sock")
     'main-show.sock'
     >>> runtime_name("Local\\something-else", "lock")
     'something-else.lock'
     """
     slug = _slug(name)
-    prefix = "jacked-magic-snipper-"
+    prefix = "snipjack-"
     return f"{slug[len(prefix):] if slug.startswith(prefix) else slug}.{kind}"
 
 
@@ -443,12 +452,12 @@ def blocked_location(path):
     its disk image (/Volumes/...) is gone once that's ejected, and one macOS moved to a hidden
     folder because it was opened where it was downloaded (App Translocation) moves again.
 
-    >>> blocked_location("/Applications/Jacked Magic Snipper.app/Contents/MacOS/Jacked Magic Snipper") is None
+    >>> blocked_location("/Applications/SnipJack.app/Contents/MacOS/SnipJack") is None
     True
-    >>> blocked_location("/Volumes/Jacked Magic Snipper/Jacked Magic Snipper.app/Contents/MacOS/Jacked Magic Snipper")
-    'Move Jacked Magic Snipper to Applications first.'
+    >>> blocked_location("/Volumes/SnipJack/SnipJack.app/Contents/MacOS/SnipJack")
+    'Move SnipJack to Applications first.'
     >>> blocked_location("/private/var/folders/ab/cd/T/AppTranslocation/0A1B/d/Snipper.app/Contents/MacOS/x")
-    'Move Jacked Magic Snipper to Applications first.'
+    'Move SnipJack to Applications first.'
     """
     path = str(path)
     if path.startswith("/Volumes/") or "/AppTranslocation/" in path:
@@ -476,26 +485,37 @@ def pick_languages(preferred, supported):
 
 
 def menu_glyph(watching=False, size=36):
-    """The menu bar icon: black crop corners on clear (macOS tints it to fit the bar); the watching
-    one has a dot. 36 pixels makes 18 points on a Retina screen.
+    """The menu bar icon, the app icon in one color: black crop corners round a J, on clear (macOS
+    tints it to fit the bar). Watching, a dot takes the bottom right corner's place. 36 pixels
+    makes 18 points on a Retina screen; drawn at 4x and averaged down, for smooth curves.
 
-    >>> glyph = menu_glyph()
-    >>> glyph.size, glyph.getpixel((0, 0)), glyph.getpixel((6, 6))[3], menu_glyph(True).getpixel((27, 27))[3]
+    >>> glyph, watch = menu_glyph(), menu_glyph(True)
+    >>> glyph.size, glyph.getpixel((0, 0)), glyph.getpixel((6, 6))[3], watch.getpixel((29, 29))[3]
     ((36, 36), (0, 0, 0, 0), 255, 255)
+    >>> glyph.getpixel((22, 14))[3], glyph.getpixel((18, 24))[3], glyph.getpixel((18, 18))[3]  # the J's stem, hook, open middle
+    (255, 255, 0)
     """
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    big = size * 4
+    k = big / 36
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    k = size / 36
-    margin, arm, width = 4 * k, 11 * k, 3 * k
-    for x, y, dx, dy in ((margin, margin, 1, 1), (size - margin, margin, -1, 1),
-                         (margin, size - margin, 1, -1), (size - margin, size - margin, -1, -1)):
+    margin, arm, width = 4 * k, 9 * k, 3 * k
+    corners = [(margin, margin, 1, 1), (big - margin, margin, -1, 1), (margin, big - margin, 1, -1)]
+    if not watching:
+        corners.append((big - margin, big - margin, -1, -1))
+    for x, y, dx, dy in corners:
         draw.rectangle([min(x, x + dx * arm), min(y, y + dy * width), max(x, x + dx * arm), max(y, y + dy * width)],
                        fill="black")
         draw.rectangle([min(x, x + dx * width), min(y, y + dy * arm), max(x, x + dx * width), max(y, y + dy * arm)],
                        fill="black")
+    # the J: a stem down the right of the middle, then a half ring for the hook
+    cx, hook_y, outer, inner, top = 17 * k, 20.5 * k, 7 * k, 3 * k, 9 * k
+    draw.pieslice((cx - outer, hook_y - outer, cx + outer, hook_y + outer), 0, 180, fill="black")
+    draw.pieslice((cx - inner, hook_y - inner, cx + inner, hook_y + inner), 0, 180, fill=(0, 0, 0, 0))
+    draw.rectangle((cx + inner, top, cx + outer, hook_y), fill="black")
     if watching:
-        draw.ellipse((20 * k, 20 * k, 34 * k, 34 * k), fill="black")
-    return img
+        draw.ellipse((24 * k, 24 * k, 34 * k, 34 * k), fill="black")
+    return img.resize((size, size), Image.BOX)  # each pixel the share of it covered: smooth, no ringing
 
 
 # ---- the screen ----
@@ -800,6 +820,7 @@ def _ax_trusted():
 
 
 _AX_TIMEOUT = 0.5  # seconds an Accessibility question to another app may take before it counts as no answer
+_AX_NO_VALUE = -25212  # kAXErrorNoValue: the question was fine, the element has no value for it
 
 
 def _ax_number(element):
@@ -824,7 +845,27 @@ def _ax_focus():
     system = AX.AXUIElementCreateSystemWide()
     AX.AXUIElementSetMessagingTimeout(system, _AX_TIMEOUT)
     error, app = AX.AXUIElementCopyAttributeValue(system, AX.kAXFocusedApplicationAttribute, None)
-    if error or app is None:
+    if error == _AX_NO_VALUE:
+        # Electron apps (VS Code, Slack, Teams, Claude) leave the system-wide question with no value
+        # until assistive software switches on their own Accessibility tree, yet their app and
+        # window elements answer at once (measured on macOS 26): ask the app with the top ordinary
+        # window whether it's the frontmost one instead. Only for that answer: a question that
+        # timed out or failed some other way still means nobody can be sure who has the keyboard.
+        front = _front_window()
+        if front is None:
+            return None
+        if front["pid"] == os.getpid():  # never an Accessibility question to this app itself
+            from AppKit import NSApplication
+            if not NSApplication.sharedApplication().isActive():
+                return None
+            key = NSApplication.sharedApplication().keyWindow()
+            return front["pid"], (int(key.windowNumber()) if key is not None else None)
+        app = AX.AXUIElementCreateApplication(front["pid"])
+        AX.AXUIElementSetMessagingTimeout(app, _AX_TIMEOUT)
+        error, frontmost = AX.AXUIElementCopyAttributeValue(app, AX.kAXFrontmostAttribute, None)
+        if error or not frontmost:
+            return None
+    elif error or app is None:
         return None
     error, pid = AX.AXUIElementGetPid(app, None)
     if error:
@@ -856,9 +897,14 @@ def _ax_window(pid, number):
 
 
 def activate(window, timeout=1.0):
-    """Bring the window to the front (out of the Dock when minimized); True once it's the top
-    window, within timeout seconds. Another app's window is raised through Accessibility."""
-    from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps, NSRunningApplication
+    """Bring the window to the front (out of the Dock when minimized); True once it has the
+    keyboard, within timeout seconds. Another app's window is raised through Accessibility, and
+    counts once it's also the top ordinary window. This app's own window counts once it's the key
+    window of the app with the keyboard: AppKit hands its new order to the window server only when
+    this app's event loop next runs, which waiting here can't give it (measured: the window was key
+    while the server still listed the old one on top), and the caller's next step does."""
+    from AppKit import (NSApplication, NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps,
+                        NSRunningApplication)
     number = window["id"]
     pid = window.get("pid") or next((w["pid"] for w in _windows(on_screen=False) if w["id"] == number), None)
     if pid is None:
@@ -873,6 +919,11 @@ def activate(window, timeout=1.0):
             NSApplicationActivateIgnoringOtherApps | NSApplicationActivateAllWindows)
         nswindow.makeKeyAndOrderFront_(None)
         nswindow.orderFrontRegardless()
+
+        def ready():
+            if not nswindow.isKeyWindow():
+                return False
+            return _ax_focus() == (pid, number) if _ax_trusted() else NSApplication.sharedApplication().isActive()
     else:
         running = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
         if running is None:
@@ -890,9 +941,16 @@ def activate(window, timeout=1.0):
             except Exception:
                 log.error(traceback.format_exc())
         running.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+
+        def ready():
+            return foreground_window() == number
     deadline = time.time() + timeout
-    while foreground_window() != number:
+    while not ready():
         if time.time() > deadline:
+            front = _front_window()
+            log.warning(f"window {number} of pid {pid} didn't take the front: the top ordinary window is "
+                        f"{front and (front['pid'], front['id'], front.get('layer'))}, Accessibility focus "
+                        f"{_ax_focus() if _ax_trusted() else 'unknown'}")
             return False
         time.sleep(0.02)
     return True
@@ -1064,14 +1122,42 @@ def _post(events, pid=None):
         _injected[0] = time.monotonic()
 
 
+def key_sequence(code, flags):
+    """[(key code, down, flags)] for one press of code with flags: each modifier key pressed
+    first and released last, as a person does it. The last event carries no flags, because the
+    window server keeps the flags of the last event posted as the ones held (measured: Command+F19
+    posted with Command on both events left Command held until a Command release). fn has no key
+    of its own here: it rides on the key's events only.
+
+    >>> key_sequence(0x9, 1 << 20)  # Command+V
+    [(55, True, 1048576), (9, True, 1048576), (9, False, 1048576), (55, False, 0)]
+    >>> key_sequence(0x50, (1 << 18) | (1 << 19) | (1 << 23))  # Control+Option+F19 with fn
+    [(59, True, 262144), (58, True, 786432), (80, True, 9175040), (80, False, 9175040), (58, False, 262144), (59, False, 0)]
+    >>> key_sequence(0x24, 0), key_sequence(0x50, 1 << 23)  # Return; F19 with fn only
+    ([(36, True, 0), (36, False, 0)], [(80, True, 8388608), (80, False, 0)])
+    """
+    mods = [(flag, key) for name, key in (("ctrl", 0x3B), ("alt", 0x3A), ("shift", 0x38), ("cmd", 0x37))
+            if flags & (flag := _EVENT_FLAGS[name])]
+    events, held = [], 0
+    for flag, key in mods:
+        held |= flag
+        events.append((key, True, held))
+    events += [(code, True, flags), (code, False, flags if mods else 0)]
+    for flag, key in reversed(mods):
+        held &= ~flag
+        events.append((key, False, held))
+    return events
+
+
 def _keys(code, flags):
-    """A key's down and up events from a private source, so keys the person holds don't mix in."""
+    """The events of key_sequence(code, flags), from a private source so keys the person holds
+    don't mix in."""
     import Quartz
     source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
     events = []
-    for down in (True, False):
-        event = Quartz.CGEventCreateKeyboardEvent(source, code, down)
-        Quartz.CGEventSetFlags(event, flags)
+    for key, down, held in key_sequence(code, flags):
+        event = Quartz.CGEventCreateKeyboardEvent(source, key, down)
+        Quartz.CGEventSetFlags(event, held)
         events.append(event)
     return events
 
@@ -1354,11 +1440,11 @@ class Tray:
             self.tooltip = tooltip
 
     def set_menu(self, menu):
-        """Replace the menu: (label, action) rows, None for a separator. A shortcut after a tab in a
-        label is drawn the Mac way, on the right."""
+        """Replace the menu: (label, action) rows, None for a separator; a row whose action is None
+        is greyed out. A shortcut after a tab in a label is drawn the Mac way, on the right."""
         from AppKit import NSMenu, NSMenuItem
         items, cid = [], 0
-        built = NSMenu.alloc().initWithTitle_("Jacked Magic Snipper")
+        built = NSMenu.alloc().initWithTitle_("SnipJack")
         built.setAutoenablesItems_(False)
         for row in menu:
             if row is None:
@@ -1375,6 +1461,7 @@ class Tray:
                 entry.setKeyEquivalentModifierMask_(keys[1])
             entry.setTarget_(self._target)
             entry.setRepresentedObject_(action)
+            entry.setEnabled_(action is not None)
             entry.setTag_(cid)
             built.addItem_(entry)
             items.append((cid, text, action))
@@ -1581,11 +1668,11 @@ def claim_instance(name, folder=None):
     without following one) is logged and this copy runs without it.
 
     >>> import os, tempfile
-    >>> folder, name = tempfile.mkdtemp(), f"Local\\jacked-magic-snipper-doctest-{os.getpid()}"
+    >>> folder, name = tempfile.mkdtemp(), f"Local\\snipjack-doctest-{os.getpid()}"
     >>> claim_instance(name, folder), claim_instance(name, folder)
     (True, False)
     >>> os.symlink(os.path.join(folder, "elsewhere"), os.path.join(folder, "linked.lock"))
-    >>> claim_instance("Local\\jacked-magic-snipper-linked", folder), os.path.exists(os.path.join(folder, "elsewhere"))
+    >>> claim_instance("Local\\snipjack-linked", folder), os.path.exists(os.path.join(folder, "elsewhere"))
     (True, False)
     """
     try:
@@ -1625,7 +1712,7 @@ def signal_show(name, folder=None):
     r"""Ask the copy serving the named socket to open its window; False when none serves it.
 
     >>> import os, tempfile, threading
-    >>> folder, name = tempfile.mkdtemp(), f"Local\\jacked-magic-snipper-doctest-{os.getpid()}-show"
+    >>> folder, name = tempfile.mkdtemp(), f"Local\\snipjack-doctest-{os.getpid()}-show"
     >>> signal_show(name, folder)
     False
     >>> shown = threading.Event()
@@ -1712,20 +1799,27 @@ def serve_show(name, on_show, folder=None):
 
 # ---- the icon ----
 
+_ICONS_MADE = set()  # the icon files this run has written
+
+
 def make_icon(folder, watching=False):
-    """The menu bar icon (with watching, the one with a dot) as a PNG in folder, written once; returns
-    its path. The app's own icon is in its bundle.
+    """The menu bar icon (with watching, the one with a dot) as a PNG in folder, written once a run,
+    so one left there by an earlier version is replaced; returns its path. The app's own icon is in
+    its bundle.
 
     >>> import tempfile
     >>> folder = tempfile.mkdtemp()
+    >>> (Path(folder) / GLYPH_FILE).write_bytes(b"an older version's glyph")
+    24
     >>> plain, dotted = make_icon(folder), make_icon(folder, watching=True)
-    >>> plain.name, dotted.name, plain.read_bytes() != dotted.read_bytes()
-    ('snipper-menubar.png', 'snipper-menubar-watch.png', True)
+    >>> plain.name, dotted.name, plain.read_bytes()[:4], plain.read_bytes() != dotted.read_bytes()
+    ('snipper-menubar.png', 'snipper-menubar-watch.png', b'\\x89PNG', True)
     """
     path = Path(folder) / (WATCH_GLYPH_FILE if watching else GLYPH_FILE)
-    if not path.exists():
+    if path not in _ICONS_MADE or not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         menu_glyph(watching).save(path, "PNG", dpi=(144, 144))
+        _ICONS_MADE.add(path)
     return path
 
 
@@ -1798,10 +1892,185 @@ def autostart_enabled(name):
     """True when the LaunchAgent for name is there and still starts a program that exists (one
     left behind by a copy that was moved or deleted counts as off).
 
-    >>> autostart_enabled("Jacked Magic Snipper (no such copy)")
+    >>> autostart_enabled("SnipJack (no such copy)")
     False
     """
     return agent_runs(_agent_path(name))
+
+
+# ---- installing a newer version ----
+
+# Signed with a Developer ID certificate (Apple's chain, the Developer ID CA, a Developer ID
+# Application leaf) by this developer's team: what the disk image has to satisfy.
+DEVELOPER_ID = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] '
+                f'and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "{TEAM_ID}"')
+# ...and, for the app in it, this bundle id too: the release app's own designated requirement,
+# which macOS keeps the Screen Recording and Accessibility permissions under, so an app that
+# passes it keeps them.
+UPDATE_REQUIREMENT = f'identifier "{BUNDLE_ID}" and {DEVELOPER_ID}'
+# Run by /bin/sh once the app has quit: $1 its pid, $2 the checked new app, $3 the app it
+# replaces, $4 1 to open it again. The old app is put back if the new one can't be moved in.
+_SWAP = r'''pid=$1 new=$2 target=$3 relaunch=$4
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+if kill -0 "$pid" 2>/dev/null; then echo "it never quit; nothing changed"; /bin/rm -rf "$new"; exit 1; fi
+old="$target.old"
+/bin/rm -rf "$old"
+if /bin/mv "$target" "$old"; then
+  if /bin/mv "$new" "$target"; then /bin/rm -rf "$old"; /usr/bin/touch "$target"; echo "swapped in $target"
+  else /bin/mv "$old" "$target"; echo "couldn't move the new app in; the old one is back"; fi
+else /bin/rm -rf "$new"; echo "couldn't move $target aside; nothing changed"; fi
+if [ "$relaunch" = 1 ]; then /usr/bin/open "$target"; fi
+'''
+
+
+def update_target(instance):
+    """(the app an update replaces, None), or (None, why it can't update itself): only the
+    release app, run as the main copy, from a folder this user can write to and no other user
+    can (owned by this user or by root, not writable by everyone), since the checked copy waits
+    there until the app has quit.
+
+    >>> update_target("main")
+    (None, 'it runs from source, not as an installed app')
+    """
+    if not getattr(sys, "frozen", False):
+        return None, "it runs from source, not as an installed app"
+    if instance != "main":
+        return None, f"it's the {instance} copy, not the main one"
+    exe = Path(sys.executable).resolve()
+    bundle = exe.parents[2] if len(exe.parents) > 2 else exe
+    if exe.parent.name != "MacOS" or bundle.suffix != ".app":
+        return None, f"{exe} isn't inside an app"
+    blocked = blocked_location(exe)
+    if blocked:
+        return None, blocked
+    try:
+        with open(bundle / "Contents" / "Info.plist", "rb") as f:
+            bundle_id = plistlib.load(f).get("CFBundleIdentifier")
+    except (OSError, ValueError, plistlib.InvalidFileException) as error:
+        return None, f"couldn't read its Info.plist ({error})"
+    if bundle_id != BUNDLE_ID:
+        return None, f"it's a test build ({bundle_id})"
+    if not os.access(bundle.parent, os.W_OK):
+        return None, f"this user can't change {bundle.parent}"
+    folder = os.stat(bundle.parent)
+    if folder.st_uid not in (0, os.getuid()) or folder.st_mode & stat.S_IWOTH:
+        return None, f"other users can change {bundle.parent}"
+    return bundle, None
+
+
+def _succeeds(args, log, timeout=300):
+    """Run a command with its output in the log file (never a pipe: hdiutil's helper outlives it
+    and would hold one open). True only when it finished in time with exit code 0: a check that
+    hangs or can't start is a check that failed.
+
+    >>> import tempfile
+    >>> log = Path(tempfile.mkdtemp()) / "update.log"
+    >>> _succeeds(["/usr/bin/true"], log), _succeeds(["/usr/bin/false"], log), _succeeds(["/bin/sleep", "5"], log, timeout=0.2)
+    (True, False, False)
+    >>> _succeeds(["/no/such/program"], log)
+    False
+    """
+    with open(log, "ab") as out:
+        out.write(f"$ {' '.join(map(str, args))}\n".encode())
+        out.flush()
+        try:
+            return subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                  timeout=timeout).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            out.write(f"{error!r}\n".encode())
+            return False
+
+
+def check_update_app(app, version, log):
+    """Refuse (UpdateError) an app that isn't signed by this app's developer under its bundle id,
+    that Gatekeeper wouldn't open (signed and notarized), or that isn't the version expected.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> fake = folder / "SnipJack.app"
+    >>> (fake / "Contents").mkdir(parents=True)
+    >>> with open(fake / "Contents" / "Info.plist", "wb") as f: plistlib.dump({"CFBundleIdentifier": BUNDLE_ID}, f)
+    >>> check_update_app(fake, "9.9.9", folder / "update.log")
+    Traceback (most recent call last):
+    ...
+    snipper.update.UpdateError: the new copy isn't signed by SnipJack's developer
+    """
+    if not _succeeds(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", "=" + UPDATE_REQUIREMENT, app], log):
+        raise UpdateError(f"the new copy isn't signed by {APP_NAME}'s developer")
+    if not _succeeds(["/usr/sbin/spctl", "--assess", "--type", "execute", app], log):
+        raise UpdateError("macOS's Gatekeeper won't open the new copy")
+    try:
+        with open(Path(app) / "Contents" / "Info.plist", "rb") as f:
+            found = plistlib.load(f).get("CFBundleShortVersionString")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        found = None
+    if core.version_key(str(found)) != core.version_key(version):
+        raise UpdateError(f"the download is version {found}, not {version}")
+
+
+def prepare_update(download, version, work, target):
+    """Check the downloaded disk image is signed by this developer and that Gatekeeper takes it
+    (before it's opened at all), open it, copy its app in beside target (as .SnipJack-update.app,
+    so the swap is a rename on one disk) and check that copy (check_update_app); returns it.
+    Raises UpdateError, with the copy taken away. The disk image is put away again whatever
+    happens."""
+    work, target = Path(work), Path(target)
+    log, disk = work / "update.log", work / "disk"
+    if not _succeeds(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + DEVELOPER_ID, download], log):
+        raise UpdateError(f"the disk image isn't signed by {APP_NAME}'s developer")
+    if not _succeeds(["/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature",
+                      download], log):
+        raise UpdateError("macOS's Gatekeeper won't open the disk image")
+    disk.mkdir(parents=True, exist_ok=True)
+    if not _succeeds(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", disk,
+                      download], log):
+        raise UpdateError("couldn't open the disk image")
+    staged = target.with_name(f".{APP_NAME}-update.app")
+    try:
+        shutil.rmtree(staged, ignore_errors=True)
+        if staged.exists() or not _succeeds(["/usr/bin/ditto", disk / f"{APP_NAME}.app", staged], log):
+            raise UpdateError(f"couldn't copy the new app into {target.parent}")
+        check_update_app(staged, version, log)
+    except UpdateError:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
+    finally:
+        _succeeds(["/usr/bin/hdiutil", "detach", disk, "-force"], log, timeout=60)
+    return staged
+
+
+def _swap_args(pid, new, target, relaunch):
+    """The command that swaps new in for target once pid has quit (_SWAP), its paths passed as
+    arguments, never written into the script.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> for name in ("SnipJack.app", ".SnipJack-update.app"):
+    ...     (folder / name).mkdir()
+    ...     _ = (folder / name / "which").write_text(name)
+    >>> gone = subprocess.Popen(["/usr/bin/true"])
+    >>> _ = gone.wait()
+    >>> def swap():
+    ...     args = _swap_args(gone.pid, folder / ".SnipJack-update.app", folder / "SnipJack.app", False)
+    ...     return subprocess.run(args, capture_output=True, text=True).stdout.strip()
+    >>> swap() == f"swapped in {folder / 'SnipJack.app'}"
+    True
+    >>> (folder / "SnipJack.app" / "which").read_text(), sorted(p.name for p in folder.iterdir())
+    ('.SnipJack-update.app', ['SnipJack.app'])
+    >>> swap(), sorted(p.name for p in folder.iterdir())  # no new app this time: the old one stays
+    ("couldn't move the new app in; the old one is back", ['SnipJack.app'])
+    """
+    return ["/bin/sh", "-c", _SWAP, "snipjack-update", str(pid), str(new), str(target), "1" if relaunch else "0"]
+
+
+def start_update(prepared, target, log, relaunch=True):
+    """Once this app has quit, swap prepared in for target and open it again: a shell outside the
+    bundle does it (_SWAP), since an app can't replace itself while it runs. True once it started."""
+    with open(log, "ab") as out:
+        subprocess.Popen(_swap_args(os.getpid(), prepared, target, relaunch), stdin=subprocess.DEVNULL, stdout=out,
+                         stderr=out, start_new_session=True, close_fds=True)
+    return True
 
 
 # ---- what the app's windows need to know ----
@@ -1818,6 +2087,22 @@ def _ignore_apple_event(what):
         log.warning(f"ignored an Apple Event asking this app to {what} ({len(args)} argument(s))")
         return ""
     return handler
+
+
+def withdraw_now(toplevel):
+    """Hide a window of this app before copying or clicking what it covered. macOS fades a hidden
+    window out instead, and the window server still lists (and draws) it for about 280 ms
+    (measured: 270 and 287 ms; 19 ms with the fade off), longer than the app waits after hiding it
+    (WITHDRAW_SETTLE_MS), so its fade is turned off first (NSWindowAnimationBehaviorNone). That's
+    done here, in the app's own code, never from a Tk event: a window event can come inside
+    AppKit's own call (un-minimizing a window), where Python can't run (it aborted the app)."""
+    try:
+        window = _nswindow(toplevel)
+        if window is not None and window.animationBehavior() != 2:
+            window.setAnimationBehavior_(2)
+    except Exception:
+        log.error(traceback.format_exc())
+    toplevel.withdraw()
 
 
 def tk_started(root, on_quit=None, on_reopen=None):

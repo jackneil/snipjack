@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Build Jacked Magic Snipper for Windows: the app folder, its zip and the installer, all in dist\.
+Build SnipJack for Windows: the app folder, its zip and the installer, all in dist\.
 
 .DESCRIPTION
 One command, from any folder:
@@ -20,10 +20,11 @@ One command, from any folder:
    -Release fails unless the exe really is signed, judged by its Authenticode signature, not by
    the signing script's exit code. -Release -AllowUnsigned builds without a signature on purpose
    and says RELEASE IS UNSIGNED, loudly; a signing setup that is there but broken still fails it.
-4. Zips the app folder as dist\JackedMagicSnipper-windows.zip.
-5. Compiles packaging\windows\installer.iss with Inno Setup 6 into dist\JackedMagicSnipper-Setup.exe,
+4. Zips the app folder as dist\SnipJack-windows.zip.
+5. Compiles packaging\windows\installer.iss with Inno Setup 6 into dist\SnipJack-Setup.exe,
    and signs and checks that the same way.
-6. Prints the SHA-256 of each artifact and writes them to dist\SHA256SUMS.txt.
+6. Prints the SHA-256 of each artifact and writes them to dist\SHA256SUMS-windows.txt. (A
+   release's SHA256SUMS.txt covers the Mac file too: scripts\release_sums.py writes it.)
 
 To change a dependency: edit requirements.txt or build-requirements.txt, then remake the lock
 with the uv command at the top of packaging\windows\requirements-lock.txt.
@@ -226,14 +227,14 @@ Test-Smoke $exe
 Invoke-Sign $exe
 
 # 4. the zip
-$zip = Join-Path $Dist "JackedMagicSnipper-windows.zip"
+$zip = Join-Path $Dist "SnipJack-windows.zip"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
 
 # 5. the installer
 $isccArgs = @("/Q", "/O$Dist")
 foreach ($key in @("AppName", "AppVersion", "AppNumVersion", "AppExe", "AppUserModelId", "RunValueName", "AppMutex",
-                   "DataFolder")) {
+                   "DataFolder", "OldAppName")) {
     $isccArgs += "/D$key=$($names[$key])"
 }
 $isccArgs += "/DSourceDir=$appDir"
@@ -242,7 +243,7 @@ if (-not (Test-Path -LiteralPath $icon)) { throw "The spec made no icon at $icon
 $isccArgs += "/DIconFile=$icon"
 $isccArgs += (Join-Path $Packaging "installer.iss")
 Invoke-Native $iscc $isccArgs
-$setup = Join-Path $Dist "JackedMagicSnipper-Setup.exe"
+$setup = Join-Path $Dist "SnipJack-Setup.exe"
 if (-not (Test-Path -LiteralPath $setup)) { throw "Inno Setup made no $setup" }
 Invoke-Sign $setup
 
@@ -251,7 +252,7 @@ $sums = foreach ($file in @($exe, $zip, $setup)) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower()
     "$hash  $(Split-Path -Leaf $file)"
 }
-Set-Content -LiteralPath (Join-Path $Dist "SHA256SUMS.txt") -Value $sums -Encoding ascii
+Set-Content -LiteralPath (Join-Path $Dist "SHA256SUMS-windows.txt") -Value $sums -Encoding ascii
 foreach ($line in $sums) { Write-Host "SHA-256 $line" }
 
 if ($script:Unsigned.Count -gt 0) {

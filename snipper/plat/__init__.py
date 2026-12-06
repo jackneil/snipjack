@@ -9,4 +9,4 @@ if sys.platform == "win32":
 elif sys.platform == "darwin":
     from .mac import *  # noqa: F401,F403
 else:
-    raise ImportError(f"Jacked Magic Snipper runs on Windows and macOS, not on {sys.platform}.")
+    raise ImportError(f"SnipJack runs on Windows and macOS, not on {sys.platform}.")

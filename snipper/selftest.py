@@ -22,7 +22,7 @@ import traceback
 from datetime import datetime
 from webbrowser import open as webbrowser_open
 
-from . import core, plat
+from . import core, plat, ui
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "settings",
             "updates", "autostart", "panel")
@@ -101,7 +101,7 @@ class Decoy:
 
     def __init__(self, root, geometry):
         self.win = tk.Toplevel(root)
-        self.win.title("Jacked Magic Snipper self-test decoy")
+        self.win.title("SnipJack self-test decoy")
         keep_on_top(self.win)
         self.win.geometry(geometry)
         self.clicks = []
@@ -119,7 +119,7 @@ class Source:
 
     def __init__(self, root, geometry):
         self.win = tk.Toplevel(root)
-        self.win.title("Jacked Magic Snipper self-test source")
+        self.win.title("SnipJack self-test source")
         keep_on_top(self.win)
         self.win.geometry(geometry)
         self.label = tk.Label(self.win, text="Magic Snipper 123", font=(plat.ui["font"], 30), bg="white", fg="black")
@@ -157,7 +157,7 @@ class SelfTest:
             print(f"NEEDS {name} ({core.join_words(off)} off)", flush=True)
         else:
             self.results.append("fail")
-            print(f"FAIL {name} ({detail})", flush=True)
+            print(f"FAIL {name} ({detail}) [status line: {self.app.status.get()!r}]", flush=True)
 
     def pump(self, seconds, until=lambda: False):
         end = time.time() + seconds
@@ -178,13 +178,53 @@ class SelfTest:
         display's scale on a Mac (Retina doubles it)."""
         return plat.pixel_size(tuple(rect))
 
+    def flat_widgets(self, win, part):
+        """The widgets in part (a frame of win) that should show something but are one flat color in
+        a picture of the screen: words, a picture, a text box, a number box or a check box. Tk on a
+        Mac can leave a widget undrawn while every value in it is right, which no other check sees.
+        Raises core.PermissionNeeded("screen") on a Mac without Screen Recording."""
+        from tkinter import ttk
+        covering = [h.win for h in (self.source, self.target) if h is not None and h.win.winfo_viewable()]
+        for helper in covering:  # kept on top, so they'd be in the picture
+            helper.withdraw()
+        try:
+            win.lift()
+            self.pump(0.4)
+            left, top, width = win.winfo_rootx(), win.winfo_rooty(), win.winfo_width()
+            picture = plat.grab((left, top, left + width, top + win.winfo_height())).convert("RGB")
+        finally:
+            for helper in covering:
+                helper.deiconify()
+        scale = picture.width / width  # a Mac gives pixels, two to a point on a Retina screen
+        flat = []
+        for widget in [part, *ui.descendants(part)]:
+            if isinstance(widget, tk.Label):
+                if not (str(widget.cget("text")).strip() or widget.cget("image")):
+                    continue
+            elif not isinstance(widget, (ttk.Entry, ttk.Spinbox, ttk.Checkbutton)):
+                continue
+            x, y = widget.winfo_rootx() - left, widget.winfo_rooty() - top
+            w, h = widget.winfo_width(), widget.winfo_height()
+            off_screen = (left + x + w > self.root.winfo_screenwidth()
+                          or top + y + h > self.root.winfo_screenheight())  # the picture is black there
+            if not widget.winfo_viewable() or w < 4 or h < 4 or off_screen:
+                continue
+            # a box's border is its outermost pixel (all an empty text box shows), so it's kept; words
+            # lose a pixel all round, so no neighbor's edge gets in
+            inset = 1 if isinstance(widget, tk.Label) else 0
+            box = tuple(round(v * scale) for v in (x + inset, y + inset, x + w - inset, y + h - inset))
+            if picture.crop(box).getcolors(1) is not None:  # None: more than one color
+                flat.append(f"{widget.winfo_class()} {str(widget.cget('text'))[:30]!r}"
+                            if isinstance(widget, (tk.Label, ttk.Checkbutton)) else widget.winfo_class())
+        return flat
+
     def window_shot(self, suffix, win):
         left, top = win.winfo_rootx() - 8, win.winfo_rooty() - 32
         self.shot(suffix, (left, top, left + win.winfo_width() + 16, top + win.winfo_height() + 40))
 
     def ensure_target(self):
         if self.target is None:
-            self.target = Target(self.root, "Jacked Magic Snipper self-test target", "760x300+300+500")
+            self.target = Target(self.root, "SnipJack self-test target", "760x300+300+500")
             self.pump(0.5)
         return self.target
 
@@ -299,8 +339,8 @@ class SelfTest:
             lines = (self.app.folder / core.LOG_FILE).read_text(encoding="utf-8").splitlines()
         except OSError:
             return
-        start = next((i for i, line in enumerate(lines) if "Traceback" in line), None)
-        if start is not None:
+        start = next((i for i, line in enumerate(lines) if "Traceback" in line), 0)
+        if lines[start:]:
             print("LOG " + "\nLOG ".join(lines[start:][-most:]), flush=True)
 
     def clean_up(self, saved_text):
@@ -411,7 +451,7 @@ class SelfTest:
         pump(0.5)
         check("a different window under the spot gets nothing", not target.pastes, target.pastes)
         check("...and the window says why", app.status.get().startswith("Didn't paste"), app.status.get())
-        check("the Jacked Magic Snipper window opens", app.panel is not None and app.panel.state() == "normal")
+        check("the SnipJack window opens", app.panel is not None and app.panel.state() == "normal")
         check("the tray icon shows", app.tray is not None and app.tray.added)
         if app.tray is not None and app.panel is not None:
             app.panel.withdraw()
@@ -455,8 +495,8 @@ class SelfTest:
         self.window_shot("", app.panel)
 
     def section_click(self):
-        """The click lands on the spot even while the real mouse is moved, and a paste whose window
-        lost the front sends nothing."""
+        """The click lands on the spot even while the real mouse is moved, a paste whose window lost
+        the front sends nothing, and this app's window, hidden for a paste that lands, stays hidden."""
         app, check, pump = self.app, self.check, self.pump
         names = ("the paste click lands on the spot while the mouse is pulled elsewhere, 3 times out of 3",
                  "...and each of those pastes arrives",
@@ -498,11 +538,11 @@ class SelfTest:
                     app.hotkeys.fake("paste")
                     pump(0.3)
                     self.wait_idle()
-                    rounds.append((app.trace.get("click"), list(witness.presses)))
+                    rounds.append((app.trace.get("click"), list(witness.presses), app.status.get()))
         finally:
             jiggling.clear()
             mover.join(1)
-        check(names[0], all(point is not None and got == [point] for point, got in rounds), rounds,
+        check(names[0], all(point is not None and got == [point] for point, got, _said in rounds), rounds,
               needs=("listen",))
         check(names[1], len(target.pastes) == 3, (target.pastes, app.status.get()))
 
@@ -520,6 +560,22 @@ class SelfTest:
         check(names[2], app.status.get() == "The paste spot's window wasn't in front, so nothing was pasted."
               and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
               (app.status.get(), target.pastes, app.trace))
+
+        # this app's window, open right over the paste spot, steps aside for the paste and stays
+        # aside once it lands: the screen belongs to the window the picture went to
+        target.clear()
+        app.show_panel()
+        where = app.panel.geometry().split("+", 1)[1]
+        sx, sy = target.spot()
+        app.panel.geometry(f"+{max(0, sx - 120)}+{max(0, sy - 80)}")
+        pump(0.5)
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        check("a paste made with the window open over its spot lands, and the window stays out of the way after",
+              len(target.pastes) == 1 and app.panel.state() == "withdrawn",
+              (target.pastes, app.panel.state(), app.status.get(), app.trace))
+        app.panel.geometry(f"+{where}")
         decoy.win.destroy()
 
     def section_follow(self):
@@ -547,7 +603,7 @@ class SelfTest:
         # same window whatever its title says now (only a watch insists on the title)
         target.clear()
         picked_title = target.win.title()
-        target.win.title("Another tab - Jacked Magic Snipper self-test")
+        target.win.title("Another tab - SnipJack self-test")
         pump(0.4)
         app.hotkeys.fake("paste")
         pump(0.3)
@@ -570,7 +626,7 @@ class SelfTest:
               needs=both)
 
         target.win.destroy()
-        self.target = target = Target(self.root, "Jacked Magic Snipper self-test target", "700x280+420+620")
+        self.target = target = Target(self.root, "SnipJack self-test target", "700x280+420+620")
         pump(0.6)
         target.text.focus_set()
         app.hotkeys.fake("paste")
@@ -580,7 +636,7 @@ class SelfTest:
               target.pastes and app.trace.get("click") == target.spot(),
               (target.pastes, app.trace.get("click"), target.spot(), app.status.get()), needs=both)
 
-        other = Target(self.root, "Jacked Magic Snipper self-test, another window", "700x280+460+560")
+        other = Target(self.root, "SnipJack self-test, another window", "700x280+460+560")
         self.helpers.append(other.win)
         pump(0.5)
         gone = app.settings()["target"]
@@ -1097,59 +1153,99 @@ class SelfTest:
               (code, said.getvalue()))
 
     def section_updates(self):
-        """The update check, against a stub on this computer: a newer release shows a line and a
-        tray item that open the release page; once a day at most; never when it's switched off;
-        a dead network says nothing but in the log."""
+        """New versions, against a stub on this computer. The daily look: a newer release shows a
+        line and a menu row; it asks once a day at most, never when it's switched off, and says
+        nothing on a dead network. Check for updates asks anyway and says what it found, no
+        answer included. Update on a copy that can't update itself opens the release page; on one
+        that can (stood in for here) it downloads and checks the new version, refusing one that
+        doesn't match its checksum (on a Mac, one not signed by the developer; on Windows, a Setup
+        of another version) and handing a good one over to install. The hand-over is stubbed: it
+        would quit."""
+        import hashlib
         import json
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from pathlib import Path
 
         from . import __version__
         from . import app as app_module
+        from . import update as updater
         app, check, pump = self.app, self.check, self.pump
-        hits = []
-        body = json.dumps({"tag_name": "v9.9.9", "html_url": "https://elsewhere.example/", "draft": False,
-                           "prerelease": False}).encode()
+        hits, files, latest = [], {}, "/repos/x/releases/latest"
+
+        def release(tag):
+            files[latest] = json.dumps({"tag_name": f"v{tag}", "html_url": "https://elsewhere.example/",
+                                        "draft": False, "prerelease": False}).encode()
+
+        def serve(version, data, listed=None):
+            name = updater.ASSETS[sys.platform]
+            files[f"/v{version}/{name}"] = data
+            digest = hashlib.sha256(data if listed is None else listed).hexdigest()
+            files[f"/v{version}/{updater.SUMS_NAME}"] = f"{digest}  {name}\n".encode()
 
         class Stub(BaseHTTPRequestHandler):
             def do_GET(self):
-                hits.append({"agent": self.headers.get("User-Agent"), "accept": self.headers.get("Accept")})
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
+                if self.path == latest:
+                    hits.append({"agent": self.headers.get("User-Agent"), "accept": self.headers.get("Accept")})
+                body = files.get(self.path)
+                self.send_response(404 if body is None else 200)
+                self.send_header("Content-Length", str(len(body or b"")))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(body or b"")
 
             def log_message(self, *_args):
                 pass
 
+        def menu():
+            return [(text, action) for _cid, text, action in app.tray.items if text] if app.tray else []
+
+        def install(version, until):
+            app.update, app.update_note = (version, f"{core.RELEASES_PAGE}/tag/v{version}"), None
+            opened.clear()
+            app.get_update()
+            pump(30, until=until)
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        real_url, opened = app_module.LATEST_URL, []
-        app_module.LATEST_URL = f"http://127.0.0.1:{server.server_port}/repos/x/releases/latest"
+        stub = f"http://127.0.0.1:{server.server_port}"
+        real = (app_module.LATEST_URL, updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK, plat.update_target,
+                plat.start_update, app.restart_for_update)
+        opened, started, restarted = [], [], []
+        target_dir = Path(tempfile.mkdtemp(prefix="snipjack-update-"))
+        app_module.LATEST_URL = stub + latest
         app.open_url = opened.append
+        release("9.9.9")
         try:
             app.save(updates={"check": True, "last": None, "latest": None})
             asked = app.check_updates()
             pump(5, until=lambda: app.update is not None)
             app.show_panel()
             pump(0.4)
-            check('a newer release shows "Version 9.9.9 is out" with a Get it button',
+            check('a newer release shows "Version 9.9.9 is out" with an Update button',
                   asked and app.update_text.get() == "Version 9.9.9 is out" and app.update_row.winfo_ismapped(),
                   (asked, app.update_text.get(), hits))
+            try:
+                row_flat = self.flat_widgets(app.panel, app.update_row)
+            except core.PermissionNeeded:
+                row_flat = ["no picture: Screen Recording is off"]
+            check("...and the line is drawn, its words and its button", not row_flat, row_flat, needs=("screen",))
             check("...the request names the app and its version, the way the GitHub API asks",
-                  hits[:1] == [{"agent": f"jacked-magic-snipper/{__version__}",
+                  hits[:1] == [{"agent": f"snipjack/{__version__}",
                                 "accept": "application/vnd.github+json"}], hits)
-            tray_rows = [row[2] for row in app.tray.items if row[1] and "9.9.9" in row[1]] if app.tray else []
-            check("...the tray menu offers it too", tray_rows == ["get_update"], tray_rows)
+            check("...the menu offers Update to 9.9.9 too", ("Update to 9.9.9", "get_update") in menu(), menu())
             self.window_shot("-update", app.panel)
             app.get_update()
             app.tray.on_action("get_update") if app.tray else None
             pump(0.3)
-            check("...and Get it opens the release page on GitHub, not the address the answer gave",
-                  opened == ["https://github.com/jackneil/jacked-magic-snipper/releases/tag/v9.9.9"] * 2, opened)
+            check("...and on a copy that can't update itself (this test's), Update opens the release page on "
+                  "GitHub, not the address the answer gave",
+                  opened == ["https://github.com/jackneil/snipjack/releases/tag/v9.9.9"] * 2, opened)
             again = app.check_updates()
             pump(0.5)
-            check("it asks at most once a day", not again and len(hits) == 1, (again, len(hits)))
+            check("the daily look asks at most once a day", not again and len(hits) == 1, (again, len(hits)))
             app.show_panel()
             app.notebook.select(app.tab_names.index("Settings"))
             app.updates_var.set(False)
@@ -1157,22 +1253,104 @@ class SelfTest:
             app.save(updates=dict(app.settings()["updates"], last=None))
             off = app.check_updates()
             pump(0.5)
-            check('with "Check for new versions" off, it never asks', not off and len(hits) == 1
+            check('with "Check for new versions" off, the daily look never asks', not off and len(hits) == 1
                   and app.settings()["updates"]["check"] is False, (off, len(hits)))
+
+            release(__version__)
+            app.status.set("Quiet.")
+            app.tray.on_action("check_updates") if app.tray else app.check_now()
+            pump(5, until=lambda: app.update_note is None and not app.update_checking and len(hits) == 2)
+            pump(0.3)
+            rows = menu()
+            check("Check for updates asks even with that off, and says when this is the newest version",
+                  len(hits) == 2 and app.status.get() == f"SnipJack {__version__} is the newest version."
+                  and app.update is None and not app.update_row.winfo_ismapped(), (len(hits), app.status.get()))
+            check("...and the menu names this version (not a row to choose), when it last looked, and Check for "
+                  "updates", (f"SnipJack {__version__}", None) in rows and ("Check for updates", "check_updates") in rows
+                  and any(text.startswith("Checked ") and action is None for text, action in rows), rows)
+
             app_module.LATEST_URL = "http://127.0.0.1:9/repos/x/releases/latest"  # nothing listens there
             app.updates_var.set(True)
             app.save_update_options()
             app.status.set("Quiet.")
             asked = app.check_updates(force=True)
-            pump(6.5, until=lambda: "update check failed" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8"))
+            pump(6.5, until=lambda: not app.update_checking)
+            pump(0.2)
             logged = "update check failed" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8")
-            check("a dead network says nothing on screen, only in the log",
-                  asked and logged and app.status.get() == "Quiet.", (asked, logged, app.status.get()))
+            check("a dead network: the daily look says nothing on screen, only in the log",
+                  asked and logged and app.status.get() == "Quiet." and ("Couldn't reach GitHub", None) not in menu(),
+                  (asked, logged, app.status.get()))
+            app.check_now()
+            pump(6.5, until=lambda: not app.update_checking)
+            pump(0.2)
+            check("...while Check for updates says it couldn't reach GitHub, in the window and the menu",
+                  app.status.get().startswith("Couldn't reach GitHub") and ("Couldn't reach GitHub", None) in menu(),
+                  (app.status.get(), menu()))
+
+            app_module.LATEST_URL = stub + latest
+            updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK = stub, True
+            target = target_dir / ("SnipJack.app" if sys.platform == "darwin" else "SnipJack")
+            plat.update_target = lambda _instance: (target, None)
+            plat.start_update = lambda prepared, where, log, relaunch=True: started.append((prepared, where)) or True
+            app.restart_for_update = lambda: restarted.append(True)
+            serve("9.9.9", b"not what the release lists", listed=b"what the release lists")
+            install("9.9.9", until=lambda: app.update_note != "installing")
+            check("Update refuses a download that doesn't match the release's checksum, and opens the release "
+                  "page instead", not started and not restarted and opened == [app.update[1]]
+                  and "didn't match the release's checksum" in app.status.get(), (started, opened, app.status.get()))
+            if sys.platform == "darwin":
+                fake = target_dir / "fake"
+                (fake / "SnipJack.app" / "Contents" / "MacOS").mkdir(parents=True)
+                (fake / "SnipJack.app" / "Contents" / "MacOS" / "SnipJack").write_text("#!/bin/sh\n")
+                image = target_dir / "fake.dmg"
+                with open(target_dir / "hdiutil.log", "wb") as out:
+                    subprocess.run(["/usr/bin/hdiutil", "create", "-srcfolder", str(fake), "-format", "UDRO",
+                                    "-ov", str(image)], stdin=subprocess.DEVNULL, stdout=out, stderr=out, timeout=120)
+                serve("9.9.9", image.read_bytes())
+                install("9.9.9", until=lambda: app.update_note != "installing")
+                disk = app.folder / "updates" / "9.9.9" / "disk"
+                check("...and on a Mac, a disk image that isn't signed by SnipJack's developer, before it's even "
+                      "opened, with nothing left beside the app", not started and opened == [app.update[1]]
+                      and "isn't signed by SnipJack's developer" in app.status.get() and not os.path.ismount(disk)
+                      and not (target_dir / ".SnipJack-update.app").exists(), (opened, app.status.get()))
+            else:
+                from .plat import win
+                version = win.file_version(sys.executable)
+                serve("9.9.9", Path(sys.executable).read_bytes())
+                install("9.9.9", until=lambda: app.update_note != "installing")
+                check("...and on Windows, a Setup that says it's another version",
+                      not started and f"says it's version {version}, not 9.9.9" in app.status.get(), app.status.get())
+                serve(version, Path(sys.executable).read_bytes())
+                install(version, until=lambda: bool(restarted))
+                check("Update downloads Setup, checks it, hands it over to install and quits so it can, noting "
+                      "the version it's installing", len(started) == 1 and started[0][0].name == "SnipJack-Setup.exe"
+                      and started[0][1] == target and restarted == [True] and not opened
+                      and app.settings()["updates"]["installing"] == version, (started, restarted, opened))
+            app.update, app.update_note, app.update_asked = ("9.9.9", f"{core.RELEASES_PAGE}/tag/v9.9.9"), "installing", True
+            app._show_update()
+            app.status.set("Installing.")
+            app._latest(("9.9.9", f"{core.RELEASES_PAGE}/tag/v9.9.9"))
+            daily = app.check_updates(force=True)
+            check("an answer that lands during an install leaves it alone (Update stays off), and the daily "
+                  "look waits", app.update_note == "installing" and app.status.get() == "Installing." and not daily
+                  and ("Update to 9.9.9", None) in menu(), (app.update_note, app.status.get(), daily, menu()))
+            app.update_note = None
+            app.save(updates=dict(app.settings()["updates"], installing=__version__))
+            app.restore_update()
+            first = app.status.get()
+            app.save(updates=dict(app.settings()["updates"], installing="9.9.9"))
+            app.restore_update()
+            check("the copy that starts after an update says whether it went in",
+                  first == f"Updated to SnipJack {__version__}." and app.status.get().startswith(
+                      "The update to 9.9.9 didn't finish") and app.settings()["updates"]["installing"] is None,
+                  (first, app.status.get()))
         finally:
-            app_module.LATEST_URL = real_url
+            (app_module.LATEST_URL, updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK, plat.update_target,
+             plat.start_update, app.restart_for_update) = real
             app.open_url = webbrowser_open
             server.shutdown()
-            app.update = None
+            shutil.rmtree(target_dir, ignore_errors=True)
+            app.update, app.update_note, app.update_asked = None, None, False
             app._show_update()
 
     def section_autostart(self):
@@ -1229,10 +1407,10 @@ class SelfTest:
         check(f"...registers it with {plat.ui['os_name']} and lets the old one go",
               new_probe.failed == [NEW_COMBO] and old_probe.failed == [], (new_probe.failed, old_probe.failed))
         tray_rows = [row[1] for row in app.tray.items if row[1]] if app.tray else []
-        check("...and the tab, the hint line and the tray menu all show it",
+        check("...and the tab, the Snip button, the hint line and the tray menu all show it",
               app.shortcut_texts["pick"].get() == new and new in app.hint_text.get()
-              and any(new in text for text in tray_rows),
-              (app.shortcut_texts["pick"].get(), app.hint_text.get(), tray_rows))
+              and app.key_texts["pick"].get() == new and any(new in text for text in tray_rows),
+              (app.shortcut_texts["pick"].get(), app.key_texts["pick"].get(), app.hint_text.get(), tray_rows))
         app.hotkeys.fake("pick")
         pump(2, until=lambda: app.canvas is not None)
         opened = app.canvas is not None
@@ -1271,30 +1449,40 @@ class SelfTest:
         from tkinter import font as tkfont
         app, check, pump = self.app, self.check, self.pump
         base = float(self.root.tk.call("tk", "scaling"))
-        if self.source is not None:  # it stays on top, and would sit over the big window in the pictures
-            self.source.win.withdraw()
-        seen = {}
+        for helper in (self.source, self.target):  # they'd sit over the big window in the pictures
+            if helper is not None:
+                helper.win.withdraw()
+        seen, flat = {}, {}
         scales = (("100", 1), ("200", 2)) if plat.ui["display_scaling"] else (("100", 1),)
         try:
             for label, factor in scales:
                 self.root.tk.call("tk", "scaling", base * factor)
                 app.rebuild_panel()
+                app.show_panel()
                 pump(0.5)
                 opened = []
-                for index, name in enumerate(app.tab_names):
+                # every tab, then back to the first: on a Mac a page could come back undrawn
+                for index, name in [*enumerate(app.tab_names), (0, app.tab_names[0] + " again")]:
                     app.notebook.select(index)
                     pump(0.3)
                     opened.append(app.notebook.index("current") == index)
-                    self.window_shot(f"-{label}-{name.lower()}", app.panel)
-                seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names),
+                    self.window_shot(f"-{label}-{name.lower().replace(' ', '-')}", app.panel)
+                    try:
+                        flat[f"{label} {name}"] = self.flat_widgets(app.panel, app.notebook.select())
+                    except core.PermissionNeeded:
+                        flat[f"{label} {name}"] = ["no picture: Screen Recording is off"]
+                seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names) + 1,
                                "size": (app.panel.winfo_width(), app.panel.winfo_height()),
-                               "line": tkfont.nametofont("TkDefaultFont").metrics("linespace")}
+                               "line": tkfont.Font(root=self.root, font=app.look.text).metrics("linespace")}
         finally:
             self.root.tk.call("tk", "scaling", base)
             app.rebuild_panel()
             pump(0.3)
         check(f"every tab of the window opens ({', '.join(app.tab_names)})",
               all(row["tabs"] for row in seen.values()) and len(seen) == len(scales), seen)
+        check("...and draws everything on it, each time it's opened: no words, text box, number box or "
+              "check box left blank", flat and not any(flat.values()),
+              {where: rows for where, rows in flat.items() if rows}, needs=("screen",))
         if not plat.ui["display_scaling"]:  # macOS scales a Retina screen itself; Tk's scaling leaves text as is
             width, height = seen["100"]["size"]
             check("the window fits the smallest Mac screen, 1280 x 800",

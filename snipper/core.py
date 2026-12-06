@@ -1,12 +1,14 @@
-"""Pure logic for Jacked Magic Snipper: no ctypes, no Tk, no OS calls beyond plain file IO.
+"""Pure logic for SnipJack: no ctypes, no Tk, no OS calls beyond plain file IO.
 
 Data folder, settings v2 (load, save, defaults, migration from the old v1 file), hotkey
 strings ("ctrl+alt+a" to a structured combo and back, plus the "Ctrl+Alt+A" display form),
 instance names, and the box and spot math the app layer needs.
 """
+import functools
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -72,13 +74,13 @@ def data_dir(platform=None, environ=None, home=None):
     """The folder that holds settings.json, the log and the icon.
 
     >>> data_dir("win32", {"APPDATA": "C:/Users/someone/AppData/Roaming"}).as_posix()
-    'C:/Users/someone/AppData/Roaming/Jacked Magic Snipper'
+    'C:/Users/someone/AppData/Roaming/SnipJack'
     >>> data_dir("win32", {}, "C:/Users/someone").as_posix()
-    'C:/Users/someone/AppData/Roaming/Jacked Magic Snipper'
+    'C:/Users/someone/AppData/Roaming/SnipJack'
     >>> data_dir("darwin", {}, "/Users/someone").as_posix()
-    '/Users/someone/Library/Application Support/Jacked Magic Snipper'
+    '/Users/someone/Library/Application Support/SnipJack'
     >>> data_dir("linux", {}, "/home/someone").as_posix()
-    '/home/someone/.local/share/jacked-magic-snipper'
+    '/home/someone/.local/share/snipjack'
     """
     platform = sys.platform if platform is None else platform
     environ = os.environ if environ is None else environ
@@ -88,7 +90,67 @@ def data_dir(platform=None, environ=None, home=None):
         return (Path(base) if base else home / "AppData" / "Roaming") / APP_NAME
     if platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
-    return home / ".local" / "share" / "jacked-magic-snipper"
+    return home / ".local" / "share" / "snipjack"
+
+
+OLD_APP_NAME = "Jacked Magic Snipper"  # the app's name before 1.1.0
+
+
+def move_old_data(new, old=None, rename=None):
+    """Move the data folder of the old name (settings, clip history, log, every instance's) to
+    new, once: only while new doesn't exist and old does. A folder that won't move (a file in it
+    held open) is copied into a folder beside new that only takes new's name once the copy is
+    whole, so a copy cut short never leaves a half-filled new folder behind; the old one stays.
+    It never raises: what happened, with the reason, for the log, or None when there was nothing
+    to do (another copy of the app may have moved it a moment ago). rename is os.replace, retried
+    for a moment while Windows says a file is in use.
+
+    >>> base = Path(tempfile.mkdtemp())
+    >>> old, new = base / OLD_APP_NAME, base / "SnipJack"
+    >>> (old / "history").mkdir(parents=True)
+    >>> _ = (old / "settings.json").write_text("{}")
+    >>> move_old_data(new)
+    'moved the data folder over from Jacked Magic Snipper'
+    >>> sorted(p.name for p in new.iterdir()), old.exists()
+    (['history', 'settings.json'], False)
+    >>> old.mkdir()
+    >>> move_old_data(new) is None, move_old_data(base / "Other", base / "missing") is None
+    (True, True)
+
+    A folder that won't move is copied, and nothing is left half done:
+
+    >>> held_old, copied = base / "held", base / "Copied"
+    >>> (held_old / "history").mkdir(parents=True)
+    >>> def held(source, dest):
+    ...     if Path(source) == held_old:
+    ...         raise PermissionError("a file in it is open")
+    ...     os.replace(source, dest)
+    >>> move_old_data(copied, held_old, rename=held)
+    "copied the data folder over from held, which couldn't be moved (a file in it is open), so it stays too"
+    >>> sorted(p.name for p in copied.iterdir()), held_old.exists(), (base / "Copied.partial").exists()
+    (['history'], True, False)
+    """
+    rename = _replace if rename is None else rename
+    new = Path(new)
+    old = new.with_name(OLD_APP_NAME) if old is None else Path(old)
+    if new.exists() or not old.is_dir():
+        return None
+    try:
+        rename(old, new)
+        return f"moved the data folder over from {old.name}"
+    except OSError as error:
+        stuck = error
+    if new.exists() or not old.is_dir():  # another copy of the app moved it meanwhile
+        return None
+    partial = new.with_name(new.name + ".partial")
+    try:
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(old, partial)
+        rename(partial, new)
+    except Exception as error:  # a full disk, a file it can't read: the app still starts
+        shutil.rmtree(partial, ignore_errors=True)
+        return f"couldn't move the data folder over from {old.name} ({stuck}) or copy it ({error}); it stays there"
+    return f"copied the data folder over from {old.name}, which couldn't be moved ({stuck}), so it stays too"
 
 
 def instance_dir(base, name="main"):
@@ -106,14 +168,14 @@ def instance_names(name="main"):
 
     >>> names = instance_names("main")
     >>> names["mutex"], names["show_event"]
-    ('Local\\jacked-magic-snipper-main', 'Local\\jacked-magic-snipper-main-show')
+    ('Local\\snipjack-main', 'Local\\snipjack-main-show')
     >>> names["tray_class"], names["tooltip"], names["app_id"]
-    ('JackedMagicSnipperTray-main', 'Jacked Magic Snipper: click to open', 'com.jackmd.jackedmagicsnipper')
+    ('SnipJackTray-main', 'SnipJack: click to open', 'com.jackmd.snipjack')
     >>> test = instance_names("selftest")
     >>> test["mutex"], test["tray_class"], test["tooltip"], test["app_id"]
-    ('Local\\jacked-magic-snipper-selftest', 'JackedMagicSnipperTray-selftest', 'Jacked Magic Snipper (dev): click to open', 'com.jackmd.jackedmagicsnipper.selftest')
+    ('Local\\snipjack-selftest', 'SnipJackTray-selftest', 'SnipJack (dev): click to open', 'com.jackmd.snipjack.selftest')
     >>> names["autostart"], test["autostart"]
-    ('Jacked Magic Snipper', 'Jacked Magic Snipper (selftest)')
+    ('SnipJack', 'SnipJack (selftest)')
     >>> instance_names("two words")
     Traceback (most recent call last):
     ...
@@ -126,9 +188,9 @@ def instance_names(name="main"):
         "name": name,
         "title": f"{APP_NAME}{' (dev)' if dev else ''}",
         "autostart": f"{APP_NAME} ({name})" if dev else APP_NAME,
-        "mutex": f"Local\\jacked-magic-snipper-{name}",
-        "show_event": f"Local\\jacked-magic-snipper-{name}-show",
-        "tray_class": f"JackedMagicSnipperTray-{name}",
+        "mutex": f"Local\\snipjack-{name}",
+        "show_event": f"Local\\snipjack-{name}-show",
+        "tray_class": f"SnipJackTray-{name}",
         "tooltip": f"{APP_NAME}{' (dev)' if dev else ''}: click to open",
         "app_id": f"{BUNDLE_ID}.{name}" if dev else BUNDLE_ID,
     }
@@ -409,7 +471,7 @@ _HINT_WORDS = (("paste", "copies and pastes"), ("again", "only copies"), ("text"
 
 
 def shortcuts_hint(hotkeys):
-    """The line under the panel's buttons that lists the shortcuts.
+    """The line on the Shortcuts tab that says, in plain words, what each shortcut does.
 
     >>> shortcuts_hint(DEFAULT_HOTKEYS)
     'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+W watches the area, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
@@ -428,11 +490,12 @@ def shortcuts_hint(hotkeys):
     return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
 
 
-def tray_menu(hotkeys, watching=False, update=None):
-    """The tray menu as (label, action) rows, None for a separator; the first row is the default.
+def tray_menu(hotkeys, watching=False, versions=()):
+    """The tray menu as (label, action) rows, None for a separator; the first row is the default,
+    and a row whose action is None is shown greyed out. versions: the rows version_rows gives.
 
-    >>> for row in tray_menu(DEFAULT_HOTKEYS): print(row)
-    ('Open Jacked Magic Snipper', 'panel')
+    >>> for row in tray_menu(DEFAULT_HOTKEYS, versions=version_rows("1.1.0")): print(row)
+    ('Open SnipJack', 'panel')
     ("Show what's picked", 'show')
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
     ('Copy the area\\tCtrl+Alt+C', 'again')
@@ -441,18 +504,59 @@ def tray_menu(hotkeys, watching=False, update=None):
     ('Pick a new area\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
-    ('Quit Jacked Magic Snipper', 'quit')
-    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({}, update="1.2.0")[-3]
-    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), ('Version 1.2.0 is out: get it', 'get_update'))
+    ('SnipJack 1.1.0', None)
+    ('Check for updates', 'check_updates')
+    None
+    ('Quit SnipJack', 'quit')
+    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({})[-3:]
+    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), [('Clip history', 'history'), None, ('Quit SnipJack', 'quit')])
     """
     def row(text, action):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
-    news = [(f"Version {update} is out: get it", "get_update")] if update else []
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
             row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
             row("Stop watching" if watching else "Watch the area", "watch"), row("Pick a new area", "pick"),
-            ("Clip history", "history"), *news, None, (f"Quit {APP_NAME}", "quit")]
+            ("Clip history", "history"), *([None, *versions] if versions else []), None, (f"Quit {APP_NAME}", "quit")]
+
+
+def checked_words(when):
+    """When the last look for a newer version was, as the menu says it (a datetime, local time).
+
+    >>> from datetime import datetime
+    >>> checked_words(datetime(2026, 12, 6, 15, 4)), checked_words(datetime(2026, 1, 9, 0, 30))
+    ('Checked Dec 6 at 3:04 PM', 'Checked Jan 9 at 12:30 AM')
+    """
+    month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[when.month - 1]
+    return f"Checked {month} {when.day} at {when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}"
+
+
+def version_rows(version, newer=None, note=None, checked=None):
+    """The menu's rows about versions: this one (or Update to the newer one), what the last look
+    for a newer one found, and Check for updates. note: "checking", "failed" (a look someone asked
+    for got no answer) or "installing"; checked: when it last looked (a datetime), or None. A row
+    that can't be chosen just now has the action None.
+
+    >>> for row in version_rows("1.1.0"): print(row)
+    ('SnipJack 1.1.0', None)
+    ('Check for updates', 'check_updates')
+    >>> from datetime import datetime
+    >>> for row in version_rows("1.1.0", "1.2.0", checked=datetime(2026, 12, 6, 15, 4)): print(row)
+    ('Update to 1.2.0', 'get_update')
+    ('Checked Dec 6 at 3:04 PM', None)
+    ('Check for updates', 'check_updates')
+    >>> version_rows("1.1.0", note="checking")[1:]
+    [('Looking for a newer version...', None), ('Check for updates', None)]
+    >>> version_rows("1.1.0", note="failed", checked=datetime(2026, 12, 6, 15, 4))[1]
+    ("Couldn't reach GitHub", None)
+    >>> version_rows("1.1.0", "1.2.0", note="installing")
+    [('Update to 1.2.0', None), ('Installing 1.2.0...', None), ('Check for updates', None)]
+    """
+    busy = note in ("checking", "installing")
+    first = (f"Update to {newer}", None if busy else "get_update") if newer else (f"{APP_NAME} {version}", None)
+    line = {"checking": "Looking for a newer version...", "failed": "Couldn't reach GitHub",
+            "installing": f"Installing {newer}..."}.get(note) or (checked_words(checked) if checked else None)
+    return [first, *([(line, None)] if line else []), ("Check for updates", None if busy else "check_updates")]
 
 
 # ---- settings v2 ----
@@ -464,7 +568,7 @@ def default_settings():
     >>> list(s)
     ['version', 'box', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
     >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["updates"]
-    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None})
+    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"]
     {'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}
     >>> default_settings()["hotkeys"] is s["hotkeys"]
@@ -474,7 +578,8 @@ def default_settings():
             "delay": 1.0, "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
-            "updates": {"check": True, "last": None, "latest": None}, "autostart": False, "tray_promoted": False}
+            "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
+            "tray_promoted": False}
 
 
 def _box_list(value):
@@ -589,11 +694,11 @@ def normalize(raw):
     >>> s["hotkeys"]["pick"], s["hotkeys"]["again"], s["watch"]["interval"], s["future"]
     ('ctrl+shift+q', 'ctrl+alt+c', 5.0, [1])
     >>> s = normalize({"version": 2, "box": "junk", "spot": [5, 6], "target": [1], "enter": "no", "delay": "x",
-    ...                "message": 7, "history": {"on": 1, "keep": "x"}, "updates": {"last": "x", "latest": 3}})
+    ...                "message": 7, "history": {"on": 1, "keep": "x"}, "updates": {"last": "x", "latest": 3, "installing": 2}})
     >>> s["box"], s["spot"], s["target"], s["enter"], s["delay"], s["message"], s["history"]
     (None, {'x': 5, 'y': 6}, None, True, 1.0, '', {'on': True, 'keep': 50})
     >>> s["updates"]
-    {'check': True, 'last': None, 'latest': None}
+    {'check': True, 'last': None, 'latest': None, 'installing': None}
     >>> normalize({"box": [1, 2, 3, 4], "spot": [5, 6]})["spot"]
     {'x': 5, 'y': 6}
     >>> normalize({"box": [1, 2, 3, 4], "hotkeys": {"pick": "ctrl+shift+q"}})["hotkeys"]["pick"]  # no version, but v2
@@ -627,7 +732,8 @@ def normalize(raw):
     out["watch"] = dict(out["watch"], interval=interval, cooldown=cooldown, threshold=threshold, max_sends=max_sends)
     updates = out["updates"]
     out["updates"] = dict(updates, check=_flag(updates.get("check"), True), last=_number_or_none(updates.get("last")),
-                          latest=updates["latest"] if isinstance(updates.get("latest"), str) else None)
+                          latest=updates["latest"] if isinstance(updates.get("latest"), str) else None,
+                          installing=updates["installing"] if isinstance(updates.get("installing"), str) else None)
     out["autostart"] = _flag(out["autostart"], False)
     out["tray_promoted"] = _flag(out["tray_promoted"], False)
     return out
@@ -828,7 +934,7 @@ def permission_off(what):
     """Why something didn't happen when macOS hasn't given the app a permission.
 
     >>> permission_off("screen")
-    'Screen Recording is off for Jacked Magic Snipper. Turn it on with the button in its window.'
+    'Screen Recording is off for SnipJack. Turn it on with the button in its window.'
     """
     return f"{PERMISSION_NAMES[what]} is off for {APP_NAME}. Turn it on with the button in its window."
 
@@ -849,7 +955,7 @@ class PermissionNeeded(Exception):
     str() says so in plain words.
 
     >>> str(PermissionNeeded("access"))
-    'Accessibility is off for Jacked Magic Snipper. Turn it on with the button in its window.'
+    'Accessibility is off for SnipJack. Turn it on with the button in its window.'
     """
 
     def __init__(self, what):
@@ -1198,8 +1304,8 @@ def autostart_args(executable, frozen, instance="main", data_dir=None):
     """The command that starts this app at sign-in, in its tray: the app itself when it's a built
     app, else the windowless Python running -m snipper.
 
-    >>> autostart_args("C:/Apps/Snipper/JackedMagicSnipper.exe", True)
-    ['C:/Apps/Snipper/JackedMagicSnipper.exe', '--hidden']
+    >>> autostart_args("C:/Apps/Snipper/SnipJack.exe", True)
+    ['C:/Apps/Snipper/SnipJack.exe', '--hidden']
     >>> autostart_args("C:/venv/Scripts/python.exe", False, "selftest", "C:/tmp/x")
     ['C:/venv/Scripts/pythonw.exe', '-m', 'snipper', '--hidden', '--instance', 'selftest', '--data-dir', 'C:/tmp/x']
     """
@@ -1220,13 +1326,27 @@ def autostart_args(executable, frozen, instance="main", data_dir=None):
 
 # ---- the icon ----
 
+ICON_PICTURE = Path(__file__).with_name("icon.png")  # the tile, 1024 square: red crop corners, a blue J
+
+
+@functools.lru_cache(maxsize=1)
+def _icon_tile():
+    from PIL import Image
+    with Image.open(ICON_PICTURE) as tile:
+        return tile.convert("RGBA")
+
+
 def icon_image(size=256, watching=False):
-    """The app icon as a PIL picture: a blue tile with white crop corners, and with watching, a
-    red dot. Drawn on a 256 grid and scaled, so every size has the same shape.
+    """The app icon as a PIL picture: the dark tile with red crop corners and a glowing blue J
+    (icon.png), with a clear edge round it, and with watching, a red dot. Laid out on a 256 grid
+    and scaled, so every size has the same shape.
 
     >>> img = icon_image()
-    >>> img.size, img.getpixel((0, 0)), img.getpixel((128, 128)), img.getpixel((62, 62))
-    ((256, 256), (0, 0, 0, 0), (26, 95, 180, 255), (255, 255, 255, 255))
+    >>> img.size, img.getpixel((0, 0)), img.getpixel((128, 128))[3]  # clear round it, the tile solid
+    ((256, 256), (0, 0, 0, 0), 255)
+    >>> stem, corner = img.getpixel((160, 100)), img.getpixel((45, 45))  # the J is blue, the corners red
+    >>> stem[2] > stem[0] + 80, corner[0] > corner[2] + 60
+    (True, True)
     >>> icon_image(1024, watching=True).getpixel((784, 784))
     (224, 27, 36, 255)
     """
@@ -1235,19 +1355,13 @@ def icon_image(size=256, watching=False):
 
     def s(v):
         return int(round(v * k))
-    margin, arm, width = 62, 58, 24
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((s(8), s(8), s(256 - 8), s(256 - 8)), radius=s(52), fill=(26, 95, 180, 255))
-    half = width // 2
-    for x, y, dx, dy in ((margin, margin, 1, 1), (256 - margin, margin, -1, 1),
-                         (margin, 256 - margin, 1, -1), (256 - margin, 256 - margin, -1, -1)):
-        draw.rectangle([s(min(x - dx * half, x + dx * arm)), s(y - half),
-                        s(max(x - dx * half, x + dx * arm)), s(y + half)], fill="white")
-        draw.rectangle([s(x - half), s(min(y - dy * half, y + dy * arm)),
-                        s(x + half), s(max(y - dy * half, y + dy * arm))], fill="white")
+    side = s(256 - 8) - s(8)
+    tile = _icon_tile().resize((side, side), Image.LANCZOS)
+    img.paste(tile, (s(8), s(8)), tile)
     if watching:
-        draw.ellipse((s(142), s(142), s(250), s(250)), fill=(224, 27, 36, 255), outline="white", width=s(12))
+        ImageDraw.Draw(img).ellipse((s(142), s(142), s(250), s(250)), fill=(224, 27, 36, 255), outline="white",
+                                    width=s(12))
     return img
 
 
@@ -1290,7 +1404,7 @@ def parse_latest(json_text):
     release. The page is built from the tag, never taken from the answer.
 
     >>> parse_latest('{"tag_name": "v1.2.0", "html_url": "https://elsewhere.example/", "draft": false, "prerelease": false}')
-    ('1.2.0', 'https://github.com/jackneil/jacked-magic-snipper/releases/tag/v1.2.0')
+    ('1.2.0', 'https://github.com/jackneil/snipjack/releases/tag/v1.2.0')
     >>> parse_latest('{"tag_name": "v1.3.0", "prerelease": true}'), parse_latest('{"tag_name": "v2.0.0", "draft": true}')
     (None, None)
     >>> parse_latest('{"tag_name": "v1.3.0-beta"}'), parse_latest('{"tag_name": "v1.2/../x"}'), parse_latest("[]")
@@ -1695,3 +1809,65 @@ def spot_text(spot, target):
     ('notepad at 500, 600', 'Not picked yet')
     """
     return f"{describe(target)} at {spot[0]}, {spot[1]}" if spot and target else "Not picked yet"
+
+
+def button_keys(hotkeys, action):
+    """The shortcut a button shows beside its name: the keys, or nothing when the action has no
+    usable shortcut (the Shortcuts tab is where an unusable one is spelled out).
+
+    >>> button_keys({"paste": "ctrl+alt+v", "text": "", "watch": "zz"}, "paste")
+    'Ctrl+Alt+V'
+    >>> button_keys({"paste": "ctrl+alt+v", "text": "", "watch": "zz"}, "text"), button_keys({"watch": "zz"}, "watch")
+    ('', '')
+    """
+    return _shown(hotkeys, action) or ""
+
+
+def screen_map(monitors, width, height, box=None, spot=None, least=3):
+    """Where everything goes in the panel's small picture of the screens, at most width by height
+    and the same shape as the desktop: {"size": (w, h), "screens": [rect, ...], "box": rect or
+    None, "spot": (x, y) or None}, all in the picture's own pixels from its top left corner. The
+    copy area is never drawn thinner than least pixels, so a small one can still be seen. An area
+    or a spot that is off every monitor is left out; with no monitors there is no picture.
+
+    >>> found = screen_map([(0, 0, 1920, 1080)], 192, 120, box=(160, 140, 800, 500), spot=(1180, 640))
+    >>> found["size"], found["screens"], found["box"], found["spot"]
+    ((192, 108), [(0, 0, 192, 108)], (16, 14, 80, 50), (118, 64))
+
+    A second monitor to the left and higher up, a sliver of an area, and a spot that is on neither:
+
+    >>> found = screen_map([(0, 0, 1920, 1080), (-1280, -200, 0, 824)], 160, 100, box=(-1000, 0, -990, 400), spot=(-100, 900))
+    >>> found["size"], found["screens"], found["box"], found["spot"]
+    ((160, 64), [(64, 10, 160, 64), (0, 0, 64, 51)], (12, 10, 15, 30), None)
+    >>> screen_map([(0, 0, 1920, 1080)], 192, 120, box=(5000, 5000, 5100, 5100))["box"], screen_map([], 192, 120)
+    (None, {'size': (0, 0), 'screens': [], 'box': None, 'spot': None})
+    """
+    nothing = {"size": (0, 0), "screens": [], "box": None, "spot": None}
+    monitors = [tuple(m) for m in monitors or () if m[2] > m[0] and m[3] > m[1]]
+    if not monitors or width <= 0 or height <= 0:
+        return nothing
+    left, top = min(m[0] for m in monitors), min(m[1] for m in monitors)
+    right, bottom = max(m[2] for m in monitors), max(m[3] for m in monitors)
+    scale = min(width / (right - left), height / (bottom - top))
+    w, h = max(1, round((right - left) * scale)), max(1, round((bottom - top) * scale))
+
+    def place(rect):
+        return (round((rect[0] - left) * scale), round((rect[1] - top) * scale),
+                round((rect[2] - left) * scale), round((rect[3] - top) * scale))
+
+    def grown(low, high, limit):
+        """low..high made at least `least` long, kept inside 0..limit."""
+        if high - low < least:
+            low = max(0, min((low + high - least) // 2, limit - least))
+            high = low + least
+        return low, high
+
+    drawn = None
+    if box and any(rects_overlap(box, m) for m in monitors):
+        x0, y0, x1, y1 = place(box)
+        (x0, x1), (y0, y1) = grown(x0, x1, w), grown(y0, y1, h)
+        drawn = (x0, y0, x1, y1)
+    point = None
+    if spot and on_monitors(spot, monitors):
+        point = (min(w - 1, round((spot[0] - left) * scale)), min(h - 1, round((spot[1] - top) * scale)))
+    return {"size": (w, h), "screens": [place(m) for m in monitors], "box": drawn, "spot": point}

@@ -19,7 +19,8 @@ from types import SimpleNamespace
 import certifi
 from PIL import Image, ImageTk
 
-from . import APP_NAME, REPO, __version__, core, plat
+from . import APP_NAME, REPO, __version__, core, plat, ui
+from . import update as updater
 
 log = logging.getLogger("snipper")
 
@@ -101,6 +102,10 @@ class App:
         self.open_folder = plat.open_folder
         self.open_url = webbrowser.open
         self.update = None  # (version, page) when a newer version is out
+        self.update_note = None  # "checking", "failed" or "installing", for the menu (core.version_rows)
+        self.update_asked = False  # someone chose Check for updates: the answer gets said
+        self.update_checking = False  # a question to GitHub is out
+        self.restart_for_update = root.quit  # the self-test swaps this out: it never quits mid-test
         self.update_text = tk.StringVar(master=root, value="")
         self.update_row = None
         self.updates_var = tk.BooleanVar(master=root)
@@ -125,6 +130,11 @@ class App:
         self.capture_note = None
         self.notebook = None
         self.tab_names = []
+        self.look = None  # the fonts, styles and drawn pictures, for one display scaling
+        self.key_texts = {}  # action -> the shortcut its button shows
+        self.map_canvas = self.lamp = self.watch_lamp = self.status_label = None
+        self.map_picks = (None, None)  # the copy area and paste spot the Snip tab's picture shows
+        self.recent, self.recent_images = None, []  # the History tab's row of the newest clips
         root.after(50, self._poll)
 
     # -- what was picked, kept between runs --
@@ -202,59 +212,167 @@ class App:
             self.hotkeys.stop()
 
     def tray_rows(self):
-        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching,
-                              update=self.update[0] if self.update else None)
+        last, checked = self.settings()["updates"].get("last"), None
+        try:
+            checked = datetime.fromtimestamp(last) if isinstance(last, (int, float)) and last > 0 else None
+        except (OSError, OverflowError, ValueError):  # a time no clock can show: leave the line out
+            pass
+        versions = core.version_rows(__version__, self.update[0] if self.update else None, self.update_note, checked)
+        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching, versions=versions)
 
     # -- new versions --
 
     def check_updates(self, force=False):
-        """Ask GitHub whether a newer version is out, at most once a day (now, with force); the
-        answer comes back through the event queue. Never downloads or runs anything. True when it
-        asked."""
+        """The daily look: ask GitHub whether a newer version is out, at most once a day (now, with
+        force), and only while "Check for new versions" is on. The answer comes back through the
+        event queue, and only a newer version is shown. True when it asked."""
         updates = self.settings()["updates"]
-        if not updates.get("check"):
+        if not updates.get("check") or self.update_checking or self.update_note == "installing":
             return False
         if not force and not core.update_due(updates.get("last"), time.time()):
             return False
-        self.save(updates=dict(updates, last=time.time()))
-        threading.Thread(target=self._fetch_latest, args=(LATEST_URL,), name="snipper-updates", daemon=True).start()
+        self._ask_github()
         return True
 
+    def check_now(self):
+        """Check for updates, chosen in the menu or in Settings: ask GitHub now, whatever the daily
+        look is set to, and say what it found, no newer version and no answer included."""
+        if self.update_note == "installing":
+            return
+        self.update_asked = True
+        if not self.update_checking:
+            self._ask_github()
+        self.update_note = "checking"
+        self._show_update()
+
+    def _ask_github(self):
+        self.save(updates=dict(self.settings()["updates"], last=time.time()))
+        self.update_checking = True
+        threading.Thread(target=self._fetch_latest, args=(LATEST_URL,), name="snipper-updates", daemon=True).start()
+
     def _fetch_latest(self, url):
-        request = urllib.request.Request(url, headers={"User-Agent": f"jacked-magic-snipper/{__version__}",
+        request = urllib.request.Request(url, headers={"User-Agent": f"snipjack/{__version__}",
                                                        "Accept": "application/vnd.github+json"})
         try:
             with urllib.request.urlopen(request, timeout=5, context=tls_context()) as answer:
                 found = core.parse_latest(answer.read(500_000).decode("utf-8", "replace"))
-        except Exception as error:  # no network, a proxy, GitHub down: say nothing but in the log
+        except Exception as error:  # no network, a proxy, GitHub down: the daily look says it only in the log
             log.info(f"update check failed: {error!r}")
+            self.events.put(("latest", "failed"))
             return
         self.events.put(("latest", found))
 
     def _latest(self, found):
-        newer = found if found and core.is_newer(found[0], __version__) else None
-        self.update = newer
-        updates = self.settings()["updates"]
-        self.save(updates=dict(updates, latest=newer[0] if newer else None))
+        self.update_checking = False
+        asked, self.update_asked = self.update_asked, False
+        if self.update_note == "installing":  # Update was clicked meanwhile: its install carries on, as it is
+            log.info(f"update check answered during an install: {found!r}")
+            return
+        if found == "failed" or found is None:
+            if found is None:
+                log.info("update check: GitHub's answer named no release")
+            self.update_note = "failed" if asked else None
+            self._show_update()
+            if asked:
+                self.show_panel(f"Couldn't reach GitHub to look for a newer version. The details are in {core.LOG_FILE}.")
+            return
+        newer = found if core.is_newer(found[0], __version__) else None
+        self.update, self.update_note = newer, None
+        self.save(updates=dict(self.settings()["updates"], latest=newer[0] if newer else None))
         self._show_update()
+        if asked:
+            self.show_panel(f"Version {newer[0]} is out. Update installs it and starts {APP_NAME} again." if newer
+                            else f"{APP_NAME} {__version__} is the newest version.")
 
     def restore_update(self):
-        """Show a newer version found on an earlier day, without asking again."""
-        latest = self.settings()["updates"].get("latest")
+        """As the app starts: say how an update it installed went, and show a newer version found
+        on an earlier day, without asking again."""
+        updates = self.settings()["updates"]
+        installing = updates.get("installing")
+        if installing:
+            self.save(updates=dict(updates, installing=None))
+            if core.version_key(installing) == core.version_key(__version__):
+                log.info(f"updated to {__version__}")
+                self.status.set(f"Updated to {APP_NAME} {__version__}.")
+            else:
+                log.info(f"the update to {installing} didn't finish; still {__version__}")
+                self.status.set(f"The update to {installing} didn't finish, so this is still {__version__}. "
+                                f"What happened is in the updates folder, beside {core.LOG_FILE}.")
+        latest = updates.get("latest")
         if latest and core.is_newer(latest, __version__) and core.version_key(latest):
             self.update = (str(latest), f"{core.RELEASES_PAGE}/latest")
             self._show_update()
 
     def _show_update(self):
-        self.update_text.set(f"Version {self.update[0]} is out" if self.update else "")
+        text = ""
+        if self.update:
+            text = (f"Installing version {self.update[0]}..." if self.update_note == "installing"
+                    else f"Version {self.update[0]} is out")
+        self.update_text.set(text)
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
         self._refresh_panel()
 
     def get_update(self):
-        """Open the release page in the browser. Nothing is downloaded or run here."""
-        if self.update:
-            self.open_url(self.update[1])
+        """Update: install the newer version and start it. The download is checked (update.fetch,
+        plat.prepare_update) on a helper thread, then Setup (Windows) or a swap of the app (Mac)
+        takes over once this copy quits. A copy that can't update itself (plat.update_target says
+        why) opens the release page instead, and so does any step that fails."""
+        if not self.update or self.update_note == "installing":
+            return
+        version, page = self.update
+        target, why = plat.update_target(self.names["name"])
+        if target is None:
+            log.info(f"not updating itself ({why}): opening {page}")
+            self.open_url(page)
+            self.show_panel(f"This copy can't update itself: {why.rstrip('.')}. "
+                            "The release page is open in your browser instead.")
+            return
+        self.update_note = "installing"
+        self._show_update()
+        self.show_panel(f"Downloading {APP_NAME} {version}...")
+        work = self.folder / "updates" / version
+        threading.Thread(target=self._prepare_update, args=(version, work, target), name="snipper-update",
+                         daemon=True).start()
+
+    def _prepare_update(self, version, work, target):
+        try:
+            download, digest = updater.fetch(version, work, tls_context())
+            prepared = plat.prepare_update(download, version, work, target)
+        except updater.UpdateError as error:
+            self.events.put(("update", (version, None, str(error))))
+            return
+        except Exception:
+            log.error(traceback.format_exc())
+            self.events.put(("update", (version, None, f"something went wrong; the details are in {core.LOG_FILE}")))
+            return
+        self.events.put(("update", (version, (prepared, target, work, download, digest), None)))
+
+    def _update_ready(self, version, ready, problem):
+        if ready:
+            prepared, target, work, download, digest = ready
+            self.save(updates=dict(self.settings()["updates"], installing=version))
+            try:
+                # When the download itself is what runs (Setup), it's what was checked. (On a Mac the
+                # disk image isn't run: the app copied out of it was checked where it now waits.)
+                if Path(prepared) == Path(download) and updater.sha256_file(download) != digest:
+                    raise updater.UpdateError("the download changed after it was checked")
+                plat.start_update(prepared, target, work / "install.log")
+            except updater.UpdateError as error:
+                problem = str(error)
+            except OSError as error:
+                problem = f"couldn't start the install ({error})"
+            else:
+                log.info(f"updating to {version} from {prepared}; quitting so it can")
+                self.restart_for_update()
+                return
+            self.save(updates=dict(self.settings()["updates"], installing=None))
+        log.info(f"update to {version} failed: {problem}")
+        self.update_note = None
+        self._show_update()
+        page = self.update[1] if self.update else f"{core.RELEASES_PAGE}/latest"
+        self.open_url(page)
+        self.show_panel(f"Couldn't install {version}: {problem}. The release page is open in your browser instead.")
 
     def check_updates_daily(self):
         """Look again every hour; check_updates itself keeps it to once a day. The next look is
@@ -317,6 +435,41 @@ class App:
             self.history_count.set(f"The history is off, so copies aren't kept. {count} older clips are here.")
         else:
             self.history_count.set(f"{count} clip{'' if count == 1 else 's'} kept (the newest {keep}).")
+        if self.panel is not None and self.panel.state() == "normal":
+            self._tab_opened(self.notebook.index("current"))
+
+    def _tab_opened(self, index):
+        """The History tab shows the newest clips, read from the folder when it's opened (and
+        again when a copy is made while it's open), never while the window is out of sight."""
+        if self.tab_names[index] == "History":
+            self._fill_recent()
+
+    def _fill_recent(self, most=4):
+        """The newest few clips, small, on the History tab. A click on one opens the clip history."""
+        px, look, strip = self.px, self.look, self.recent
+        for child in strip.winfo_children():
+            child.destroy()
+        self.recent_images = []
+        for column, stem in enumerate(core.list_history(self.history_dir)[:most]):
+            try:
+                thumb = self._history_image(stem)
+            except OSError:
+                continue
+            thumb.thumbnail((px(118), px(76)))
+            photo = ImageTk.PhotoImage(thumb)
+            self.recent_images.append(photo)
+            cell = tk.Frame(strip, bg=ui.FACE)
+            cell.grid(row=0, column=column, sticky="n", padx=(px(12) if column else 0, 0))
+            tile = tk.Frame(cell, bg=ui.FIELD, width=px(124), height=px(82), cursor="hand2",
+                            highlightthickness=max(1, px(1)), highlightbackground=ui.RULE)
+            tile.pack()
+            tile.pack_propagate(False)
+            picture = tk.Label(tile, image=photo, bg=ui.FIELD, bd=0, cursor="hand2")
+            picture.pack(expand=True)
+            look.words(cell, text=core.history_label(stem), kind="keys", fg=ui.MUTED).pack(anchor="w", pady=(px(3), 0))
+            for part in (tile, picture):
+                part.bind("<Button-1>", lambda _event: self.run("history"))
+        strip.configure(height=1)  # with nothing in it, a frame would keep the size it had
 
     def show_history(self):
         """The clip history window: a grid of pictures with Copy, Paste to spot and Delete."""
@@ -326,21 +479,23 @@ class App:
             self.history_win.lift()
             self.history_win.focus_force()
             return
-        px = self.px
-        win = tk.Toplevel(self.root)
+        px, look = self.px, self._look()
+        win = tk.Toplevel(self.root, bg=ui.FACE)
         win.title("Clip history")
-        win.geometry(f"{px(800)}x{px(600)}")
-        bar = ttk.Frame(win, padding=(px(10), px(8)))
+        win.geometry(f"{px(820)}x{px(600)}")
+        bar = tk.Frame(win, bg=ui.INK, padx=px(18), pady=px(8))
         bar.pack(fill="x")
-        ttk.Button(bar, text="Open folder", command=lambda: self.open_folder(self.history_dir)).pack(side="left")
-        ttk.Button(bar, text="Clear all", command=self.history_clear).pack(side="left", padx=px(8))
-        ttk.Label(bar, textvariable=self.history_count).pack(side="left", padx=px(8))
-        canvas = tk.Canvas(win, highlightthickness=0)
+        look.words(bar, textvariable=self.history_count, kind="value", fg=ui.ON_INK, bg=ui.INK).pack(side="left")
+        # made in reading order, so the Tab key reaches Open folder before Clear all
+        open_folder = ui.Button(bar, look, text="Open folder", command=lambda: self.open_folder(self.history_dir))
+        ui.Button(bar, look, text="Clear all", command=self.history_clear).pack(side="right")
+        open_folder.pack(side="right", padx=px(6))
+        canvas = tk.Canvas(win, highlightthickness=0, bd=0, bg=ui.FACE)
         scroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
-        inner = ttk.Frame(canvas, padding=px(6))
+        inner = tk.Frame(canvas, bg=ui.FACE, padx=px(10), pady=px(10))
         canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / plat.ui["wheel_step"]), "units"))
@@ -349,7 +504,7 @@ class App:
         win.focus_force()
 
     def _fill_history(self):
-        px = self.px
+        px, look = self.px, self._look()
         for child in self.history_inner.winfo_children():
             child.destroy()
         self.history_images = []
@@ -357,10 +512,10 @@ class App:
         self._refresh_history_count()
         if not stems:
             on, _keep = core.history_options(self.settings())
-            ttk.Label(self.history_inner, padding=px(12),
-                      text="Every copy shows up here." if on else "The history is off. Turn it on under Settings.").grid()
+            said = "Nothing yet. Every copy shows up here." if on else "The history is off. Turn it on under Settings."
+            look.words(self.history_inner, text=said, kind="value", fg=ui.MUTED).grid(padx=px(8), pady=px(8))
         for index, stem in enumerate(stems):
-            cell = ttk.Frame(self.history_inner, padding=px(6))
+            cell = tk.Frame(self.history_inner, bg=ui.FACE, padx=px(8), pady=px(8))
             cell.grid(row=index // 3, column=index % 3, sticky="n")
             try:
                 with Image.open(self.history_dir / f"{stem}.png") as picture:
@@ -368,17 +523,24 @@ class App:
                     thumb = picture.copy()  # let go of the file, so Delete can remove it
             except OSError:
                 continue
-            thumb.thumbnail((px(230), px(150)))
+            thumb.thumbnail((px(236), px(152)))
             photo = ImageTk.PhotoImage(thumb)
             self.history_images.append(photo)
-            ttk.Label(cell, image=photo, relief="solid").pack()
-            ttk.Label(cell, text=core.history_label(stem)).pack(pady=(px(2), px(2)))
-            buttons = ttk.Frame(cell)
-            buttons.pack()
-            ttk.Button(buttons, text="Copy", command=lambda s=stem: self.history_copy(s)).pack(side="left")
-            ttk.Button(buttons, text="Paste to spot", command=lambda s=stem: self.history_paste(s)).pack(
-                side="left", padx=px(4))
-            ttk.Button(buttons, text="Delete", command=lambda s=stem: self.history_delete(s)).pack(side="left")
+            tile = tk.Frame(cell, bg=ui.FIELD, width=px(244), height=px(160), highlightthickness=max(1, px(1)),
+                            highlightbackground=ui.RULE)
+            tile.pack()
+            tile.pack_propagate(False)
+            tk.Label(tile, image=photo, bg=ui.FIELD, bd=0).pack(expand=True)
+            look.words(cell, text=core.history_label(stem), kind="keys", fg=ui.MUTED).pack(
+                anchor="w", pady=(px(5), px(3)))
+            buttons = tk.Frame(cell, bg=ui.FACE)
+            buttons.pack(fill="x")
+            ui.Button(buttons, look, text="Copy", small=True,
+                      command=lambda s=stem: self.history_copy(s)).pack(side="left")
+            ui.Button(buttons, look, text="Paste to spot", small=True,
+                      command=lambda s=stem: self.history_paste(s)).pack(side="left", padx=px(6))
+            ui.Button(buttons, look, text="Delete", small=True, kind="quiet",
+                      command=lambda s=stem: self.history_delete(s)).pack(side="right")
         self.history_cells = len(self.history_images)
 
     def _history_image(self, stem):
@@ -516,7 +678,7 @@ class App:
         self.session, self.watching, self.watch_sent = session, True, 0
         wait = FLASH_SETTLE_MS if self._clear_flash() else 0
         if self.panel is not None and self.panel.state() == "normal" and self._covers(box):
-            self.panel.withdraw()  # it would cover the area
+            plat.withdraw_now(self.panel)  # it would cover the area
             wait = WITHDRAW_SETTLE_MS
         if self.tray is not None:
             self.tray.set_state(icon=plat.make_icon(self.folder, watching=True),
@@ -746,20 +908,23 @@ class App:
         if self.capture is not None:
             self.capture.lift()
             return
-        px = self.px
-        win = tk.Toplevel(self.panel or self.root)
+        px, look = self.px, self._look()
+        win = tk.Toplevel(self.panel or self.root, bg=ui.FACE)
         win.title("Change shortcut")
         win.resizable(False, False)
         win.attributes("-topmost", True)
-        frame = ttk.Frame(win, padding=(px(18), px(14)))
+        frame = tk.Frame(win, bg=ui.FACE, padx=px(20), pady=px(16))
         frame.grid()
         current = self.settings()["hotkeys"].get(action)
-        ttk.Label(frame, text=f'Press the new shortcut for "{core.ACTION_NAMES[action]}".').grid(sticky="w")
-        ttk.Label(frame, foreground="#666", wraplength=px(400),
-                  text=f"Hold {core.modifier_words()} and press a letter, a number or an F key. "
-                       "Esc keeps the old one.").grid(sticky="w", pady=(px(4), px(8)))
+        look.words(frame, text=f'Press the new shortcut for "{core.ACTION_NAMES[action]}".', kind="value").grid(
+            sticky="w")
+        look.words(frame, fg=ui.MUTED, wrap=px(400),
+                   text=f"Hold {core.modifier_words()} and press a letter, a number or an F key. "
+                        "Esc keeps the old one.").grid(sticky="w", pady=(px(4), px(12)))
         self.capture_note = tk.StringVar(master=self.root, value=f"Now: {core.display_hotkey_or_off(current)}")
-        ttk.Label(frame, textvariable=self.capture_note, foreground="#1a5fb4", wraplength=px(400)).grid(sticky="w")
+        note, inside = look.notice(frame, ui.BLUE)
+        note.grid(sticky="we")
+        look.words(inside, textvariable=self.capture_note, kind="button", bg=ui.FIELD, wrap=px(370)).pack(side="left")
         held = set()
 
         def close():
@@ -847,6 +1012,8 @@ class App:
         hotkeys = self.settings()["hotkeys"]
         for action, shown in self.shortcut_texts.items():
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
+        for action, shown in self.key_texts.items():
+            shown.set(core.button_keys(hotkeys, action))
         self.hint_text.set(core.shortcuts_hint(hotkeys))
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
@@ -871,14 +1038,20 @@ class App:
 
     def run(self, action):
         if isinstance(action, tuple):  # news from a helper thread, never dropped for being busy
+            if self.picking or self.busy or self.capture is not None:
+                # held until the paste, send or pick is done: the news can open the window or quit
+                self.root.after(500, lambda: self.events.put(action))
+                return
             if action[0] == "latest":
                 self._latest(action[1])
+            elif action[0] == "update":
+                self._update_ready(*action[1])
             return
         if action == "quit":
             self.root.quit()
             return
-        if action == "get_update":
-            self.get_update()
+        if action in ("get_update", "check_updates"):
+            (self.get_update if action == "get_update" else self.check_now)()
             return
         if action == "watch" and self.capture is None:  # stopping must work even mid-send
             try:
@@ -920,13 +1093,14 @@ class App:
         wait = FLASH_SETTLE_MS if self._clear_flash() else 0  # a message card left on the area would be copied too
         if self.panel is not None and self.panel.state() == "normal" and (
                 rects is None or any(self._covers(rect) for rect in rects)):
-            self.panel.withdraw()
+            plat.withdraw_now(self.panel)
             self.reshow = True
+            self.trace["panel_aside"] = True
             wait = WITHDRAW_SETTLE_MS
         history = self.history_win
         if history is not None and history.winfo_exists() and history.state() == "normal" and (
                 rects is None or any(self._covers(rect, history) for rect in rects)):
-            history.withdraw()
+            plat.withdraw_now(history)
             self.rehide.append(history)
             wait = WITHDRAW_SETTLE_MS
         if wait:
@@ -1283,6 +1457,8 @@ class App:
             return False
         under = plat.window_at(*point)
         if under is None or under["id"] != window["id"]:
+            self.trace.update(covered_by=under and under["id"], own=sorted(self.own_windows()),
+                              panel_state=self.panel and self.panel.state())
             self._paste_end(job, f"Didn't paste: {core.describe(under)} covers the paste spot in "
                                  f"{core.describe(window)}.", alert=True)
             return False
@@ -1414,6 +1590,10 @@ class App:
             if alert:
                 plat.beep()
                 self.reshow = True
+            elif job.pasted and job.session is None:
+                # a paste that landed leaves the screen to the window it went to: this app's own
+                # window, hidden for the paste, stays hidden (a watch send still brings it back)
+                self.reshow = False
         except Exception:
             log.error(traceback.format_exc())
         finally:
@@ -1489,7 +1669,7 @@ class App:
         self._hide_panel_then(lambda: self._draw_picks(box, spot, target, seconds), rects=rects)
 
     def _draw_picks(self, box, spot, target, seconds):
-        red, blue = "#e01b4c", "#1a5fb4"
+        red, blue = ui.RED, ui.BLUE
         self.front = plat.remember_front()
         tops = []
         for screen in plat.overlay_screens():
@@ -1557,6 +1737,7 @@ class App:
         if self.panel is None:
             self._build_panel()
         self._refresh_panel()
+        self._tab_opened(self.notebook.index("current"))
         self.panel.deiconify()
         self.panel.lift()
         self.panel.focus_force()
@@ -1571,6 +1752,13 @@ class App:
         self.spot_text.set(core.spot_text(spot, target))
         self.enter_var.set(enter)
         self.delay_var.set(f"{delay:g}")
+        self.map_picks = (box, spot)
+        self._draw_map()
+        if self.watching:
+            self.lamp.pack(side="left", padx=(0, self.px(10)), before=self.status_label)
+        else:
+            self.lamp.pack_forget()
+        self.watch_lamp.configure(bg=ui.GREEN if self.watching else ui.RULE)
         if self.keys_text.get() and self.keys_text.get() != self.status.get():  # once the status moves on
             self.keys_label.grid()
         else:
@@ -1665,163 +1853,256 @@ class App:
             self.panel = None
         self.show_panel()
 
+    def _look(self):
+        """The fonts, styles and drawn pictures for the display scaling as it is now."""
+        if self.look is None or self.look.scale != self.px(1000):
+            self.look = ui.Look(self.root, self.px)
+        return self.look
+
+    def _keys(self, action):
+        """The text a button shows for action's shortcut, kept current by _hotkeys_changed."""
+        shown = self.key_texts.setdefault(action, tk.StringVar(master=self.root))
+        shown.set(core.button_keys(self.settings()["hotkeys"], action))
+        return shown
+
     def _build_panel(self):
-        p = tk.Toplevel(self.root)
+        look, px = self._look(), self.px
+        p = tk.Toplevel(self.root, bg=ui.FACE)
         p.withdraw()
         p.title(APP_NAME)
         p.resizable(False, False)
         p.protocol("WM_DELETE_WINDOW", p.withdraw)
-        px = self.px
-        wrap = px(540)
-        outer = ttk.Frame(p, padding=(px(12), px(10)))
-        outer.grid(sticky="nsew")
-        self.notebook = ttk.Notebook(outer)
-        self.notebook.grid(row=0, column=0, sticky="nsew")
+        p.grid_columnconfigure(0, weight=1)
+        wrap, edge = px(560), px(18)
+        band = tk.Frame(p, bg=ui.INK, padx=edge)
+        band.grid(row=0, column=0, sticky="we")
+        tk.Frame(band, bg=ui.INK, height=px(8)).pack(side="top")
+        holder = tk.Frame(p, bg=ui.FACE)
+        holder.grid(row=1, column=0, sticky="nsew")
+        self.notebook = ui.Tabs(band, holder, look)
+        self.notebook.on_select = self._tab_opened
         self.tab_names = []
         for name, build in (("Snip", self._tab_snip), ("Shortcuts", self._tab_shortcuts),
                             ("History", self._tab_history), ("Settings", self._tab_settings)):
-            tab = ttk.Frame(self.notebook, padding=(px(14), px(12)))
-            build(tab, wrap)
-            self.notebook.add(tab, text=name)
+            page = tk.Frame(holder, bg=ui.FACE, padx=edge, pady=px(16))
+            build(page, wrap)
+            self.notebook.add(page, name)
             self.tab_names.append(name)
-        self.update_row = ttk.Frame(outer)
-        self.update_row.grid(row=1, column=0, sticky="w", pady=(px(8), 0))
-        ttk.Label(self.update_row, textvariable=self.update_text, foreground="#1f7a3f").pack(side="left")
-        ttk.Button(self.update_row, text="Get it", command=self.get_update).pack(side="left", padx=px(10))
-        ttk.Label(outer, textvariable=self.status, foreground="#1a5fb4", wraplength=wrap).grid(
-            row=2, column=0, sticky="w", pady=(px(8), 0))
-        self.keys_label = ttk.Label(outer, textvariable=self.keys_text, foreground="#b3681c", wraplength=wrap)
-        self.keys_label.grid(row=3, column=0, sticky="w", pady=(px(4), 0))
+        # Under the pages, whichever tab is open: what wants attention, then the status line.
         self.permission_rows = {}
         if plat.ui["permission_lines"]:  # macOS: a line and a button for each permission that's off
-            for row, what in enumerate(("screen", "access"), start=4):
-                frame = ttk.Frame(outer)
-                frame.grid(row=row, column=0, sticky="we", pady=(px(6), 0))
+            for row, what in enumerate(("screen", "access"), start=2):
+                frame, inside = look.notice(p, ui.STOP)
+                frame.grid(row=row, column=0, sticky="we", padx=edge, pady=(0, px(8)))
                 text = self.permission_texts.setdefault(what, tk.StringVar(master=self.root))
-                ttk.Label(frame, textvariable=text, foreground="#b42318", wraplength=px(380)).pack(side="left")
-                ttk.Button(frame, text=f"Turn on {core.PERMISSION_NAMES[what]}",
-                           command=lambda w=what: self.turn_on(w)).pack(side="right", padx=(px(10), 0))
+                ui.Button(inside, look, text=f"Turn on {core.PERMISSION_NAMES[what]}",
+                          command=lambda w=what: self.turn_on(w)).pack(side="right", padx=(px(10), 0))
+                look.words(inside, textvariable=text, bg=ui.FIELD, wrap=px(330)).pack(side="left")
                 self.permission_rows[what] = frame
+        self.update_row, inside = look.notice(p, ui.GREEN)
+        self.update_row.grid(row=4, column=0, sticky="we", padx=edge, pady=(0, px(8)))
+        ui.Button(inside, look, text="Update", command=self.get_update).pack(side="right")
+        look.words(inside, textvariable=self.update_text, kind="value", fg=ui.GREEN, bg=ui.FIELD).pack(side="left")
+        self.keys_label, inside = look.notice(p, ui.WARN)
+        self.keys_label.grid(row=5, column=0, sticky="we", padx=edge, pady=(0, px(8)))
+        look.words(inside, textvariable=self.keys_text, fg=ui.WARN, bg=ui.FIELD, wrap=wrap - px(30)).pack(side="left")
+        strip = tk.Frame(p, bg=ui.INK, padx=edge, pady=px(9))
+        strip.grid(row=6, column=0, sticky="we")
+        self.lamp = tk.Frame(strip, bg=ui.LAMP_ON, width=px(8), height=px(8))  # lit, and there, only while watching
+        self.status_label = look.words(strip, textvariable=self.status, fg=ui.ON_INK, bg=ui.INK, wrap=wrap - px(18))
+        self.status_label.pack(side="left")
         self.panel = p
-        self._refresh_panel()
+        self._refresh_panel()  # the real words first, so the window is measured as it will be
         p.update_idletasks()
         width, height = p.winfo_reqwidth(), p.winfo_reqheight()
         screen_w, screen_h = plat.primary_size()
         p.geometry(f"+{max(0, (screen_w - width) // 2)}+{max(0, (screen_h - height) // 3)}")
 
+    def _draw_map(self, _event=None):
+        """The small picture of the screens on the Snip tab: the copy area as a red box and the
+        paste spot as a blue ring, the way Show what's picked draws them on the real ones."""
+        canvas, px = self.map_canvas, self.px
+        canvas.delete("all")
+        width = max(canvas.winfo_width(), int(canvas["width"]))  # as big as it has been made, or as it asked
+        height = max(canvas.winfo_height(), int(canvas["height"]))
+        found = core.screen_map(plat.monitors(), width - px(16), height - px(16), *self.map_picks)
+        left, top = (width - found["size"][0]) // 2, (height - found["size"][1]) // 2
+        for x0, y0, x1, y1 in found["screens"]:
+            canvas.create_rectangle(left + x0, top + y0, left + x1 - 1, top + y1 - 1, fill=ui.SCREEN,
+                                    outline=ui.SCREEN_EDGE)
+        line = max(1, px(2))
+        if found["box"]:
+            x0, y0, x1, y1 = found["box"]
+            canvas.create_rectangle(left + x0, top + y0, left + x1, top + y1, outline=ui.RED_ON_INK, width=line)
+        if found["spot"]:
+            x, y = left + found["spot"][0], top + found["spot"][1]
+            near, far = px(3), px(8)
+            canvas.create_oval(x - near, y - near, x + near, y + near, outline=ui.BLUE_ON_INK, width=line)
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                canvas.create_line(x + dx * near, y + dy * near, x + dx * far, y + dy * far, fill=ui.BLUE_ON_INK,
+                                   width=line)
+
     def _tab_snip(self, f, wrap):
-        px = self.px
-        ttk.Button(f, text="1.  Pick area", width=22, command=lambda: self.run("pick")).grid(
-            row=0, column=0, sticky="w", pady=px(3))
-        ttk.Label(f, textvariable=self.area_text, wraplength=px(330)).grid(
-            row=0, column=1, sticky="w", padx=(px(12), 0))
-        ttk.Button(f, text="2.  Pick paste spot", width=22, command=lambda: self.run("spot")).grid(
-            row=1, column=0, sticky="w", pady=px(3))
-        ttk.Label(f, textvariable=self.spot_text, wraplength=px(330)).grid(
-            row=1, column=1, sticky="w", padx=(px(12), 0))
-        row = ttk.Frame(f)
-        row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(12), px(2)))
-        ttk.Checkbutton(row, text="Press Enter", variable=self.enter_var, command=self.save_options).pack(side="left")
-        spin = ttk.Spinbox(row, from_=0, to=60, increment=0.5, width=5, textvariable=self.delay_var,
-                           command=self.save_options)
-        spin.pack(side="left", padx=px(6))
-        self._save_on_leave(spin, self.save_options)
-        ttk.Label(row, text="seconds after pasting").pack(side="left")
-        ttk.Label(f, text="Message to send with it (optional)").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
+        px, look = self.px, self.look
+        f.grid_columnconfigure(1, weight=1)
+        side = px(196)  # the picture of the screens, down the right of steps 1 and 2
+        gap = px(18)
+
+        def step(row, number, color, label, value, text, action, keys=None):
+            look.words(f, text=number, kind="step", fg=color).grid(row=row, column=0, sticky="nw", padx=(0, px(14)))
+            block = tk.Frame(f, bg=ui.FACE)
+            block.grid(row=row, column=1, sticky="nwe", pady=(px(5), 0))
+            look.words(block, text=label, kind="label", fg=ui.MUTED).pack(anchor="w")
+            look.words(block, textvariable=value, kind="value", wrap=wrap - px(40) - side - gap).pack(
+                anchor="w", pady=(px(1), px(8)))
+            ui.Button(block, look, text=text, keys=keys, command=lambda: self.run(action)).pack(anchor="w")
+
+        step(0, "1", ui.RED, "COPY FROM", self.area_text, "Pick area", "pick", self._keys("pick"))
+        look.rule(f).grid(row=1, column=0, columnspan=2, sticky="we", pady=px(10))
+        step(2, "2", ui.BLUE, "PASTE INTO", self.spot_text, "Pick paste spot", "spot")
+        picture = tk.Frame(f, bg=ui.FACE)
+        picture.grid(row=0, column=2, rowspan=3, sticky="nse", padx=(gap, 0), pady=(px(5), 0))
+        ui.Button(picture, look, text="Show what's picked", command=lambda: self.run("show")).pack(
+            side="bottom", fill="x", pady=(px(8), 0))
+        self.map_canvas = tk.Canvas(picture, width=side, height=px(96), bg=ui.INK, highlightthickness=0, bd=0)
+        self.map_canvas.pack(side="top", fill="both", expand=True)
+        self.map_canvas.bind("<Configure>", self._draw_map)
+        look.rule(f).grid(row=3, column=0, columnspan=3, sticky="we", pady=px(10))
+
+        extras = tk.Frame(f, bg=ui.FACE)
+        extras.grid(row=4, column=1, columnspan=2, sticky="we")
+        look.words(extras, text="MESSAGE TO SEND WITH IT (OPTIONAL)", kind="label", fg=ui.MUTED).pack(anchor="w")
         self.message_var.set(str(self.settings().get("message") or ""))
-        entry = ttk.Entry(f, textvariable=self.message_var)
-        entry.grid(row=4, column=0, columnspan=2, sticky="we")
+        entry = ttk.Entry(extras, textvariable=self.message_var, font=look.text)
+        entry.pack(fill="x", pady=(px(4), px(3)))
         for event in ("<FocusOut>", "<KeyRelease>"):
             entry.bind(event, self.save_message)
-        ttk.Label(f, foreground="#666", wraplength=wrap,
-                  text="It goes in after the picture. {time} and {date} fill in when it's sent.").grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(px(2), 0))
-        ttk.Button(f, text="Show what's picked", width=22, command=lambda: self.run("show")).grid(
-            row=6, column=0, sticky="we", pady=(px(12), px(4)), ipady=px(4))
-        ttk.Button(f, text="3.  Copy and paste now", command=lambda: self.run("paste")).grid(
-            row=6, column=1, sticky="we", padx=(px(12), 0), pady=(px(12), px(4)), ipady=px(4))
-        ttk.Button(f, text="Copy as text", width=22, command=lambda: self.run("text")).grid(
-            row=7, column=0, sticky="we", pady=px(4), ipady=px(2))
-        ttk.Button(f, textvariable=self.watch_button, command=lambda: self.run("watch")).grid(
-            row=7, column=1, sticky="we", padx=(px(12), 0), pady=px(4), ipady=px(2))
-        self.watch_label = ttk.Label(f, textvariable=self.watch_text, wraplength=wrap)
-        self.watch_label.grid(row=8, column=0, columnspan=2, sticky="w")
-        self.hint_text.set(core.shortcuts_hint(self.settings()["hotkeys"]))
-        ttk.Label(f, textvariable=self.hint_text, foreground="#666", wraplength=wrap).grid(
-            row=9, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
+        look.words(extras, kind="small", fg=ui.MUTED,
+                   text="It goes in after the picture. {time} and {date} fill in when it's sent.").pack(anchor="w")
+        row = tk.Frame(extras, bg=ui.FACE)
+        row.pack(anchor="w", pady=(px(8), 0))
+        look.check(row, "Press Enter", self.enter_var, self.save_options).pack(side="left")
+        spin = look.spin(row, self.delay_var, 0, 60, 0.5, self.save_options, width=5)
+        spin.pack(side="left", padx=px(8))
+        self._save_on_leave(spin, self.save_options)
+        look.words(row, text="seconds after pasting").pack(side="left")
+
+        look.words(f, text="3", kind="step").grid(row=5, column=0, sticky="nw", padx=(0, px(14)), pady=(px(10), 0))
+        ui.Button(f, look, text="Copy and paste now", kind="go", tall=True, keys=self._keys("paste"),
+                  command=lambda: self.run("paste")).grid(row=5, column=1, columnspan=2, sticky="we", pady=(px(12), 0))
+        look.rule(f).grid(row=6, column=0, columnspan=3, sticky="we", pady=px(12))
+
+        more = tk.Frame(f, bg=ui.FACE)  # the rest of what it does, each with its shortcut
+        more.grid(row=7, column=1, columnspan=2, sticky="we")
+        names = core.ACTION_NAMES  # the same names the Shortcuts tab and the README give them
+        for column, (text, action) in enumerate(((names["again"], "again"), (names["text"], "text"),
+                                                 (self.watch_button, "watch"))):
+            more.grid_columnconfigure(column, weight=1, uniform="more")
+            name = {"text": text} if isinstance(text, str) else {"textvariable": text}
+            ui.Button(more, look, keys=self._keys(action), stack=True, command=lambda a=action: self.run(a),
+                      **name).grid(row=0, column=column, sticky="we", padx=(px(8) if column else 0, 0))
+        self.watch_label = tk.Frame(f, bg=ui.FACE)
+        self.watch_label.grid(row=8, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
+        self.watch_lamp = tk.Frame(self.watch_label, bg=ui.RULE, width=px(8), height=px(8))
+        self.watch_lamp.pack(side="left", padx=(px(2), px(8)))
+        look.words(self.watch_label, textvariable=self.watch_text, wrap=wrap - px(60)).pack(side="left")
 
     def _tab_shortcuts(self, f, wrap):
-        px = self.px
+        px, look = self.px, self.look
+        f.grid_columnconfigure(0, weight=1)
+        f.grid_columnconfigure(1, minsize=px(190))  # the keys: one width down the column, wider when a shortcut is long
         hotkeys = self.settings()["hotkeys"]
-        for row, action in enumerate(core.ACTIVE_HOTKEYS):
-            ttk.Label(f, text=core.ACTION_NAMES[action]).grid(row=row, column=0, sticky="w", pady=px(3))
+        look.words(f, text="THESE WORK FROM ANY APP", kind="label", fg=ui.MUTED).grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, px(4)))
+        for index, action in enumerate(core.ACTIVE_HOTKEYS):
+            row = 1 + index * 2
+            look.rule(f).grid(row=row, column=0, columnspan=3, sticky="we")
+            look.words(f, text=core.ACTION_NAMES[action], kind="value").grid(
+                row=row + 1, column=0, sticky="w", pady=px(10))
             shown = self.shortcut_texts.setdefault(action, tk.StringVar(master=self.root))
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
-            ttk.Label(f, textvariable=shown, width=22).grid(row=row, column=1, sticky="w", padx=(px(16), 0))
-            ttk.Button(f, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
-                row=row, column=2, sticky="e", padx=(px(8), 0))
-        ttk.Label(f, foreground="#666", wraplength=wrap,
-                  text=f"These work from any app. Change one, then press the new keys while holding "
-                       f"{core.modifier_words()}. If another app already uses those keys, the old shortcut "
-                       "stays.").grid(
-            row=len(core.ACTIVE_HOTKEYS), column=0, columnspan=3, sticky="w", pady=(px(12), 0))
+            tk.Label(f, textvariable=shown, font=look.button, bg=ui.FIELD, fg=ui.INK, bd=0, padx=px(10), pady=px(4),
+                     anchor="w", highlightthickness=max(1, px(1)), highlightbackground=ui.RULE).grid(
+                row=row + 1, column=1, sticky="we", padx=(px(12), px(10)))
+            ui.Button(f, look, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
+                row=row + 1, column=2, sticky="e")
+        last = 1 + len(core.ACTIVE_HOTKEYS) * 2
+        look.rule(f).grid(row=last, column=0, columnspan=3, sticky="we")
+        look.words(f, kind="small", fg=ui.MUTED, wrap=wrap,
+                   text=f"Change one, then press the new keys while holding {core.modifier_words()}. If another "
+                        "app already uses those keys, the old shortcut stays.").grid(
+            row=last + 1, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
+        self.hint_text.set(core.shortcuts_hint(hotkeys))
+        look.words(f, textvariable=self.hint_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(
+            row=last + 2, column=0, columnspan=3, sticky="w", pady=(px(6), 0))
 
     def _tab_history(self, f, wrap):
-        px = self.px
+        px, look = self.px, self.look
         self._refresh_history_count()
-        ttk.Label(f, wraplength=wrap,
-                  text="Every copy, paste and watch send is kept here, so you can copy or paste it again. "
-                       "Copied text is kept with its picture.").grid(row=0, column=0, sticky="w")
-        ttk.Label(f, textvariable=self.history_count, wraplength=wrap).grid(row=1, column=0, sticky="w", pady=px(8))
-        ttk.Button(f, text="Open clip history", width=22, command=lambda: self.run("history")).grid(
-            row=2, column=0, sticky="w", ipady=px(2))
-        ttk.Label(f, foreground="#666", wraplength=wrap,
-                  text="Turn it off or change how many are kept under Settings.").grid(
-            row=3, column=0, sticky="w", pady=(px(10), 0))
+        look.words(f, text="CLIP HISTORY", kind="label", fg=ui.MUTED).grid(row=0, column=0, sticky="w", pady=(0, px(4)))
+        look.rule(f).grid(row=1, column=0, sticky="we")
+        f.grid_columnconfigure(0, weight=1)
+        look.words(f, textvariable=self.history_count, kind="value", wrap=wrap).grid(
+            row=2, column=0, sticky="w", pady=(px(10), px(4)))
+        look.words(f, wrap=wrap,
+                   text="Every copy, paste and watch send is kept here, so you can copy or paste it again. "
+                        "Copied text is kept with its picture.").grid(row=3, column=0, sticky="w")
+        self.recent = tk.Frame(f, bg=ui.FACE, height=1)
+        self.recent.grid(row=4, column=0, sticky="w", pady=(px(12), 0))
+        ui.Button(f, look, text="Open clip history", command=lambda: self.run("history")).grid(
+            row=5, column=0, sticky="w", pady=(px(12), 0))
+        look.words(f, kind="small", fg=ui.MUTED, wrap=wrap,
+                   text="Turn it off or change how many are kept under Settings.").grid(
+            row=6, column=0, sticky="w", pady=(px(12), 0))
 
     def _tab_settings(self, f, wrap):
-        px = self.px
-        on, keep = core.history_options(self.settings())
-        self.history_on_var.set(on)
-        self.history_keep_var.set(str(keep))
-        ttk.Label(f, text="Clip history", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(
-            row=5, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
-        ttk.Checkbutton(f, text="Keep a history of clips", variable=self.history_on_var,
-                        command=self.save_history_options).grid(row=6, column=0, columnspan=3, sticky="w")
-        ttk.Label(f, text="Keep the newest").grid(row=7, column=0, sticky="w", pady=px(2))
-        keep_spin = ttk.Spinbox(f, from_=1, to=1000, increment=10, width=7, textvariable=self.history_keep_var,
-                                command=self.save_history_options)
-        keep_spin.grid(row=7, column=1, sticky="w", padx=px(6))
-        self._save_on_leave(keep_spin, self.save_history_options)
-        ttk.Label(f, text="clips").grid(row=7, column=2, sticky="w")
-        self.updates_var.set(bool(self.settings()["updates"].get("check")))
-        ttk.Label(f, text="This app", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(
-            row=8, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
-        ttk.Checkbutton(f, text="Check for new versions", variable=self.updates_var,
-                        command=self.save_update_options).grid(row=9, column=0, columnspan=3, sticky="w")
-        ttk.Label(f, foreground="#666", wraplength=wrap,
-                  text="Once a day it asks GitHub whether a newer version is out. It never downloads or "
-                       "installs anything; Get it opens the release page in your browser.").grid(
-            row=10, column=0, columnspan=3, sticky="w")
-        self.autostart_var.set(plat.autostart_enabled(self.names["autostart"]))
-        ttk.Checkbutton(f, text="Start when I sign in", variable=self.autostart_var,
-                        command=self.toggle_autostart).grid(row=11, column=0, columnspan=3, sticky="w",
-                                                            pady=(px(6), 0))
+        px, look = self.px, self.look
+        f.grid_columnconfigure(0, weight=1)
+
+        def section(row, title):
+            """A heading over a hairline, then the frame its rows go in."""
+            look.words(f, text=title, kind="label", fg=ui.MUTED).grid(
+                row=row, column=0, sticky="w", pady=(px(16) if row else 0, px(4)))
+            look.rule(f).grid(row=row + 1, column=0, sticky="we", pady=(0, px(8)))
+            inside = tk.Frame(f, bg=ui.FACE)
+            inside.grid(row=row + 2, column=0, sticky="we")
+            return inside
+
+        def number(inside, row, before, variable, low, high, by, after, save):
+            look.words(inside, text=before).grid(row=row, column=0, sticky="w", pady=px(3))
+            spin = look.spin(inside, variable, low, high, by, save)
+            spin.grid(row=row, column=1, sticky="w", padx=px(10), pady=px(3))
+            self._save_on_leave(spin, save)
+            look.words(inside, text=after).grid(row=row, column=2, sticky="w")
+
         self._show_watch_numbers(self.settings()["watch"])
-        ttk.Label(f, text="Watching the area", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(
-            row=0, column=0, columnspan=3, sticky="w")
-        for row, (before, key, low, high, step, after) in enumerate((
+        watch = section(0, "WATCHING THE AREA")
+        for row, (before, key, low, high, by, after) in enumerate((
                 ("Look at it every", "interval", core.WATCH_MIN_INTERVAL_S, 3600, 1, "seconds"),
                 ("Wait at least", "cooldown", core.WATCH_MIN_COOLDOWN_S, 86400, 5, "seconds between sends"),
                 ("Send when", "percent", 0.1, 100, 0.5, "percent of it changes"),
-                ("Stop after", "max_sends", 1, 100000, 10, "sends")), start=1):
-            ttk.Label(f, text=before).grid(row=row, column=0, sticky="w", pady=px(2))
-            spin = ttk.Spinbox(f, from_=low, to=high, increment=step, width=7, textvariable=self.watch_vars[key],
-                               command=self.save_watch)
-            spin.grid(row=row, column=1, sticky="w", padx=px(6))
-            self._save_on_leave(spin, self.save_watch)
-            ttk.Label(f, text=after).grid(row=row, column=2, sticky="w")
+                ("Stop after", "max_sends", 1, 100000, 10, "sends"))):
+            number(watch, row, before, self.watch_vars[key], low, high, by, after, self.save_watch)
+
+        on, keep = core.history_options(self.settings())
+        self.history_on_var.set(on)
+        self.history_keep_var.set(str(keep))
+        history = section(3, "CLIP HISTORY")
+        look.check(history, "Keep a history of clips", self.history_on_var, self.save_history_options).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        number(history, 1, "Keep the newest", self.history_keep_var, 1, 1000, 10, "clips", self.save_history_options)
+
+        self.updates_var.set(bool(self.settings()["updates"].get("check")))
+        self.autostart_var.set(plat.autostart_enabled(self.names["autostart"]))
+        this = section(6, "THIS APP")
+        look.check(this, "Start when I sign in", self.autostart_var, self.toggle_autostart).pack(anchor="w")
+        look.check(this, "Check for new versions", self.updates_var, self.save_update_options).pack(
+            anchor="w", pady=(px(4), 0))
+        look.words(this, kind="small", fg=ui.MUTED, wrap=wrap,
+                   text="Once a day it asks GitHub whether a newer version is out. Nothing is downloaded "
+                        "until you click Update: then it gets the new version from its GitHub release, checks "
+                        "it (on a Mac, Apple's signature too), installs it and starts it.").pack(anchor="w")
+        ui.Button(this, look, text="Check for updates", command=self.check_now).pack(anchor="w", pady=(px(6), 0))
         self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
-        ttk.Label(f, text=self.about_text, foreground="#666", wraplength=wrap).grid(
-            row=20, column=0, columnspan=3, sticky="w", pady=(px(14), 0))
+        look.rule(f).grid(row=9, column=0, sticky="we", pady=(px(16), px(8)))
+        look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=10, column=0, sticky="w")

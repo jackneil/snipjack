@@ -19,7 +19,8 @@ from snipper.plat.win import make_icon  # noqa: E402
 names = build_names(__version__)
 numbers = tuple(int(n) for n in names["AppNumVersion"].split("."))
 
-# the app draws its icon in code; write that same icon here for the exe and the installer
+# the app makes its icon in code (core.icon_image, from snipper/icon.png); write that same icon here
+# for the exe and the installer
 icon_dir = Path(workpath) / "icon"  # noqa: F821 (workpath is set by PyInstaller)
 for old in icon_dir.glob("*.ico"):
     old.unlink()
@@ -50,6 +51,7 @@ version_info = VSVersionInfo(
 a = Analysis(  # noqa: F821
     [os.path.join(SPECPATH, "launch.py")],  # noqa: F821
     pathex=[str(REPO)],
+    datas=[(str(REPO / "snipper" / "icon.png"), "snipper")],  # the icon's picture, beside core
     hiddenimports=["winrt.windows.graphics.imaging", "winrt.windows.media.ocr", "winrt.windows.storage.streams"],
     excludes=["pytest", "_pytest", "setuptools", "pip", "tkinter.test", "pydoc_data"],
     noarchive=False,

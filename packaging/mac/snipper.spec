@@ -19,7 +19,7 @@ a = Analysis(
     [os.path.join(SPECPATH, "launch.py")],
     pathex=[ROOT],
     binaries=[],
-    datas=[],
+    datas=[(os.path.join(ROOT, "snipper", "icon.png"), "snipper")],  # the icon's picture, beside core
     hiddenimports=["snipper.plat.mac", "snipper.app", "snipper.selftest", "tkinter", "objc", "AppKit",
                    "Foundation", "Quartz", "Vision", "ApplicationServices", "quickmachotkey",
                    "quickmachotkey._MinimalHIToolbox"],

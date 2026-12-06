@@ -19,9 +19,11 @@ def build_names(version=__version__):
 
     >>> names = build_names("1.0.0.dev0")
     >>> names["AppVersion"], names["AppNumVersion"], names["AppExe"]
-    ('1.0.0.dev0', '1.0.0.0', 'Jacked Magic Snipper.exe')
+    ('1.0.0.dev0', '1.0.0.0', 'SnipJack.exe')
     >>> names["RunValueName"], names["AppMutex"], names["DataFolder"], names["AppUserModelId"]
-    ('Jacked Magic Snipper', 'Local\\\\jacked-magic-snipper-main', 'Jacked Magic Snipper', 'com.jackmd.jackedmagicsnipper')
+    ('SnipJack', 'Local\\\\snipjack-main', 'SnipJack', 'com.jackmd.snipjack')
+    >>> names["OldAppName"]  # the name before 1.1.0: its exe, sign-in entry and shortcuts
+    'Jacked Magic Snipper'
     >>> build_names("2.3")["AppNumVersion"]
     '2.3.0.0'
     >>> build_names("not a version")
@@ -42,6 +44,7 @@ def build_names(version=__version__):
         "RunValueName": main["autostart"],
         "AppMutex": main["mutex"],
         "DataFolder": core.data_dir("win32", {"APPDATA": "X:/"}).name,
+        "OldAppName": core.OLD_APP_NAME,
     }
 
 

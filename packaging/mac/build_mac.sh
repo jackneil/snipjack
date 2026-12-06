@@ -1,22 +1,22 @@
 #!/bin/bash
-# Build Jacked Magic Snipper for macOS, into dist/mac/.
+# Build SnipJack for macOS, into dist/mac/.
 #
 #   packaging/mac/build_mac.sh
-#       A dev build: "Jacked Magic Snipper Dev.app" with the bundle id com.jackmd.jackedmagicsnipper.dev,
-#       signed ad hoc, and JackedMagicSnipper-mac-dev.dmg. It never carries the release's bundle id:
+#       A dev build: "SnipJack Dev.app" with the bundle id com.jackmd.snipjack.dev,
+#       signed ad hoc, and SnipJack-mac-dev.dmg. It never carries the release's bundle id:
 #       macOS ties permissions to the bundle id, and an ad hoc build of the release id can pin them
 #       to itself.
 #
 #   packaging/mac/build_mac.sh --sign
-#       The release: "Jacked Magic Snipper.app", com.jackmd.jackedmagicsnipper, signed with the
+#       The release: "SnipJack.app", com.jackmd.snipjack, signed with the
 #       Developer ID under the hardened runtime, every piece of code in it checked for the team id,
 #       notarized (xcrun notarytool, keychain profile snipper-notary) and stapled, then
-#       JackedMagicSnipper-mac.dmg with the app and an Applications link, signed, notarized and
+#       SnipJack-mac.dmg with the app and an Applications link, signed, notarized and
 #       stapled the same way, then checked with spctl and stapler validate. Any of that failing
 #       stops the build. The release id is only ever built here, and is signed before anything can
 #       open it.
 #       --no-notarize   sign only, for a local test of the signed app; its disk image is called
-#                       JackedMagicSnipper-mac-unnotarized.dmg so it's never mistaken for a release
+#                       SnipJack-mac-unnotarized.dmg so it's never mistaken for a release
 #       --no-dmg        stop after the app
 #       --fallback-entitlements
 #                       sign with entitlements-fallback.plist instead (only if a signed build breaks);
@@ -58,8 +58,8 @@ if [ "$FALLBACK" = 1 ] && [ "$NOTARIZE" = 1 ]; then
 fi
 
 if [ "$SIGN" = 1 ]; then
-  NAME="Jacked Magic Snipper"; BUNDLE_ID="com.jackmd.jackedmagicsnipper"
-  if [ "$NOTARIZE" = 1 ]; then DMG_NAME="JackedMagicSnipper-mac.dmg"; else DMG_NAME="JackedMagicSnipper-mac-unnotarized.dmg"; fi
+  NAME="SnipJack"; BUNDLE_ID="com.jackmd.snipjack"
+  if [ "$NOTARIZE" = 1 ]; then DMG_NAME="SnipJack-mac.dmg"; else DMG_NAME="SnipJack-mac-unnotarized.dmg"; fi
   IDENTITY="${SNIPPER_SIGN_IDENTITY:-}"
   if [ -z "$IDENTITY" ]; then
     IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
@@ -72,7 +72,7 @@ if [ "$SIGN" = 1 ]; then
     fail "or build with --no-notarize for a local test (never a release)."
   fi
 else
-  NAME="Jacked Magic Snipper Dev"; BUNDLE_ID="com.jackmd.jackedmagicsnipper.dev"; DMG_NAME="JackedMagicSnipper-mac-dev.dmg"
+  NAME="SnipJack Dev"; BUNDLE_ID="com.jackmd.snipjack.dev"; DMG_NAME="SnipJack-mac-dev.dmg"
 fi
 
 OUT="$ROOT/dist/mac"
@@ -107,10 +107,10 @@ fi
 "$PY" -c 'import tkinter, PyInstaller, objc, quickmachotkey; print("Python", __import__("sys").version.split()[0], "Tk", tkinter.TkVersion, "PyInstaller", PyInstaller.__version__)'
 
 echo "== $NAME ($BUNDLE_ID)"
-"$PY" "$HERE/make_icns.py" "$WORK/JackedMagicSnipper.icns"
+"$PY" "$HERE/make_icns.py" "$WORK/SnipJack.icns"
 
 echo "== PyInstaller"
-SNIPPER_ROOT="$ROOT" SNIPPER_BUNDLE_ID="$BUNDLE_ID" SNIPPER_APP_NAME="$NAME" SNIPPER_ICNS="$WORK/JackedMagicSnipper.icns" \
+SNIPPER_ROOT="$ROOT" SNIPPER_BUNDLE_ID="$BUNDLE_ID" SNIPPER_APP_NAME="$NAME" SNIPPER_ICNS="$WORK/SnipJack.icns" \
   "$PY" -m PyInstaller --noconfirm --clean --distpath "$STAGE" --workpath "$WORK/pyinstaller" "$HERE/snipper.spec" \
   > "$WORK/pyinstaller.log" 2>&1 || { tail -n 40 "$WORK/pyinstaller.log"; fail "PyInstaller failed."; }
 tail -n 8 "$WORK/pyinstaller.log"

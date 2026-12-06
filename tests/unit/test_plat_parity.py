@@ -2,7 +2,8 @@
 there on that OS, and the app's getattr fallbacks can hide the loss until someone runs it there.
 This reads both layers' __all__ statically (ast, no import: mac.py can't load on Windows nor
 win.py on a Mac) and checks they export the same names, apart from the self-test-only helpers
-listed below, and that every exported name is defined in its file."""
+listed below, and that every exported name is defined in its file. The same goes for the keys of
+each layer's ui dict, which the window reads with no fallback."""
 import ast
 from pathlib import Path
 
@@ -61,8 +62,34 @@ def defined(source):
     return found
 
 
+def ui_keys(source):
+    """The keys of a layer's top-level ui dict (its fonts, sizes and words), read from its source.
+
+    >>> ui_keys('x = 1\\nui = {"font": "Segoe UI", "text_size": 9}')
+    ['font', 'text_size']
+    >>> ui_keys('x = 1')
+    Traceback (most recent call last):
+    ...
+    AssertionError: no ui dict
+    """
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(getattr(target, "id", None) == "ui" for target in node.targets):
+            assert isinstance(node.value, ast.Dict), "ui isn't a dict written out in full"
+            return [key.value for key in node.value.keys]
+    raise AssertionError("no ui dict")
+
+
 def _read(name):
     return (PLAT / name).read_text(encoding="utf-8")
+
+
+def test_both_layers_have_the_same_ui_keys():
+    """The window reads plat.ui["..."] with no fallback, so a key one layer lacks is a KeyError
+    on that OS only, when the window is built."""
+    win, mac = ui_keys(_read("win.py")), ui_keys(_read("mac.py"))
+    assert set(win) == set(mac), (
+        f"ui keys only in win.py: {sorted(set(win) - set(mac))}, only in mac.py: {sorted(set(mac) - set(win))}")
+    assert len(win) == len(set(win)) and len(mac) == len(set(mac)), "a ui key is written twice"
 
 
 def test_both_layers_export_the_same_names():
