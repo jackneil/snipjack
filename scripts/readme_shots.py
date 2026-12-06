@@ -1,8 +1,9 @@
 """Take the README pictures on Windows: the Snip tab, the Shortcuts tab and the clip history window.
 
-    python scripts/readme_shots.py [--out docs/images]
+    python scripts/readme_shots.py [--out docs/images] [--all] [--scale 2]
 
-The real window is built from sample settings and sample clips in a temporary folder. It never
+--all takes every tab (the README shows two), and --scale takes them as a display scaled that
+many times would show them. The real window is built from sample settings and sample clips in a temporary folder. It never
 claims its hotkeys or puts up a tray icon, so nothing else running on this PC changes what the
 pictures show. Each picture is the window's own pixels (PrintWindow), cut to its visible frame,
 so nothing behind or around the window can get in.
@@ -167,6 +168,8 @@ def sample_clips():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", default=str(REPO / "docs" / "images"))
+    parser.add_argument("--all", action="store_true", help="every tab, not only the two the README shows")
+    parser.add_argument("--scale", type=float, default=1.0, help="times this display's scaling (2 for 200 percent)")
     args = parser.parse_args(argv)
     sys.path.insert(0, str(REPO))
     import tkinter as tk
@@ -187,8 +190,9 @@ def main(argv=None):
     root = tk.Tk()
     root.withdraw()
     plat.window_icon(root, plat.make_icon(folder))
-    root.tk.call("tk", "scaling", plat.system_dpi() / 72)
-    app = App(root, folder, core.instance_names("main"))
+    root.tk.call("tk", "scaling", plat.system_dpi() / 72 * args.scale)
+    # its own name, not the installed copy's: the Settings tab shows whether that name starts at sign-in
+    app = App(root, folder, core.instance_names("readme"))
 
     def settle(seconds=0.6):
         end = time.time() + seconds
@@ -200,7 +204,8 @@ def main(argv=None):
         app.show_panel()
         settle()
         shots = []
-        for tab, name in (("Snip", "snip-tab.png"), ("Shortcuts", "shortcuts-tab.png")):
+        tabs = app.tab_names if args.all else ("Snip", "Shortcuts")
+        for tab, name in ((tab, f"{tab.lower()}-tab.png") for tab in tabs):
             app.notebook.select(app.tab_names.index(tab))
             settle()
             shots.append((window_picture(app.panel), name))

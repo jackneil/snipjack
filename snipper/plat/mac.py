@@ -83,6 +83,9 @@ log = logging.getLogger("snipper")
 
 ui = {
     "font": "Helvetica Neue", "heading_size": 13, "hint_size": 15, "tag_size": 13,
+    # the window's own look (snipper.ui): the lettering for labels, numerals, tabs and buttons, and each text size
+    "display_font": "DIN Alternate", "text_size": 13, "small_size": 11, "label_size": 11, "value_size": 14,
+    "button_size": 14, "tab_size": 14, "step_size": 30,
     "base_dpi": 72,  # Tk's scaling on a Mac is 1.0: a point is a point
     "wheel_step": 1,  # Tk on a Mac gives <MouseWheel> deltas in lines
     "paste_key": "<Command-v>", "cancel_buttons": ("<ButtonPress-2>", "<ButtonPress-3>"),  # Tk 8.6 calls the right button 2 here
