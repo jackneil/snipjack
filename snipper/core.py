@@ -4,6 +4,7 @@ Data folder, settings v2 (load, save, defaults, migration from the old v1 file),
 strings ("ctrl+alt+a" to a structured combo and back, plus the "Ctrl+Alt+A" display form),
 instance names, and the box and spot math the app layer needs.
 """
+import functools
 import json
 import os
 import re
@@ -1281,13 +1282,27 @@ def autostart_args(executable, frozen, instance="main", data_dir=None):
 
 # ---- the icon ----
 
+ICON_PICTURE = Path(__file__).with_name("icon.png")  # the tile, 1024 square: red crop corners, a blue J
+
+
+@functools.lru_cache(maxsize=1)
+def _icon_tile():
+    from PIL import Image
+    with Image.open(ICON_PICTURE) as tile:
+        return tile.convert("RGBA")
+
+
 def icon_image(size=256, watching=False):
-    """The app icon as a PIL picture: a blue tile with white crop corners, and with watching, a
-    red dot. Drawn on a 256 grid and scaled, so every size has the same shape.
+    """The app icon as a PIL picture: the dark tile with red crop corners and a glowing blue J
+    (icon.png), with a clear edge round it, and with watching, a red dot. Laid out on a 256 grid
+    and scaled, so every size has the same shape.
 
     >>> img = icon_image()
-    >>> img.size, img.getpixel((0, 0)), img.getpixel((128, 128)), img.getpixel((62, 62))
-    ((256, 256), (0, 0, 0, 0), (26, 95, 180, 255), (255, 255, 255, 255))
+    >>> img.size, img.getpixel((0, 0)), img.getpixel((128, 128))[3]  # clear round it, the tile solid
+    ((256, 256), (0, 0, 0, 0), 255)
+    >>> stem, corner = img.getpixel((160, 100)), img.getpixel((45, 45))  # the J is blue, the corners red
+    >>> stem[2] > stem[0] + 80, corner[0] > corner[2] + 60
+    (True, True)
     >>> icon_image(1024, watching=True).getpixel((784, 784))
     (224, 27, 36, 255)
     """
@@ -1296,19 +1311,13 @@ def icon_image(size=256, watching=False):
 
     def s(v):
         return int(round(v * k))
-    margin, arm, width = 62, 58, 24
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((s(8), s(8), s(256 - 8), s(256 - 8)), radius=s(52), fill=(26, 95, 180, 255))
-    half = width // 2
-    for x, y, dx, dy in ((margin, margin, 1, 1), (256 - margin, margin, -1, 1),
-                         (margin, 256 - margin, 1, -1), (256 - margin, 256 - margin, -1, -1)):
-        draw.rectangle([s(min(x - dx * half, x + dx * arm)), s(y - half),
-                        s(max(x - dx * half, x + dx * arm)), s(y + half)], fill="white")
-        draw.rectangle([s(x - half), s(min(y - dy * half, y + dy * arm)),
-                        s(x + half), s(max(y - dy * half, y + dy * arm))], fill="white")
+    side = s(256 - 8) - s(8)
+    tile = _icon_tile().resize((side, side), Image.LANCZOS)
+    img.paste(tile, (s(8), s(8)), tile)
     if watching:
-        draw.ellipse((s(142), s(142), s(250), s(250)), fill=(224, 27, 36, 255), outline="white", width=s(12))
+        ImageDraw.Draw(img).ellipse((s(142), s(142), s(250), s(250)), fill=(224, 27, 36, 255), outline="white",
+                                    width=s(12))
     return img
 
 

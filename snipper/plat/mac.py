@@ -482,26 +482,37 @@ def pick_languages(preferred, supported):
 
 
 def menu_glyph(watching=False, size=36):
-    """The menu bar icon: black crop corners on clear (macOS tints it to fit the bar); the watching
-    one has a dot. 36 pixels makes 18 points on a Retina screen.
+    """The menu bar icon, the app icon in one color: black crop corners round a J, on clear (macOS
+    tints it to fit the bar). Watching, a dot takes the bottom right corner's place. 36 pixels
+    makes 18 points on a Retina screen; drawn at 4x and averaged down, for smooth curves.
 
-    >>> glyph = menu_glyph()
-    >>> glyph.size, glyph.getpixel((0, 0)), glyph.getpixel((6, 6))[3], menu_glyph(True).getpixel((27, 27))[3]
+    >>> glyph, watch = menu_glyph(), menu_glyph(True)
+    >>> glyph.size, glyph.getpixel((0, 0)), glyph.getpixel((6, 6))[3], watch.getpixel((29, 29))[3]
     ((36, 36), (0, 0, 0, 0), 255, 255)
+    >>> glyph.getpixel((22, 14))[3], glyph.getpixel((18, 24))[3], glyph.getpixel((18, 18))[3]  # the J's stem, hook, open middle
+    (255, 255, 0)
     """
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    big = size * 4
+    k = big / 36
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    k = size / 36
-    margin, arm, width = 4 * k, 11 * k, 3 * k
-    for x, y, dx, dy in ((margin, margin, 1, 1), (size - margin, margin, -1, 1),
-                         (margin, size - margin, 1, -1), (size - margin, size - margin, -1, -1)):
+    margin, arm, width = 4 * k, 9 * k, 3 * k
+    corners = [(margin, margin, 1, 1), (big - margin, margin, -1, 1), (margin, big - margin, 1, -1)]
+    if not watching:
+        corners.append((big - margin, big - margin, -1, -1))
+    for x, y, dx, dy in corners:
         draw.rectangle([min(x, x + dx * arm), min(y, y + dy * width), max(x, x + dx * arm), max(y, y + dy * width)],
                        fill="black")
         draw.rectangle([min(x, x + dx * width), min(y, y + dy * arm), max(x, x + dx * width), max(y, y + dy * arm)],
                        fill="black")
+    # the J: a stem down the right of the middle, then a half ring for the hook
+    cx, hook_y, outer, inner, top = 17 * k, 20.5 * k, 7 * k, 3 * k, 9 * k
+    draw.pieslice((cx - outer, hook_y - outer, cx + outer, hook_y + outer), 0, 180, fill="black")
+    draw.pieslice((cx - inner, hook_y - inner, cx + inner, hook_y + inner), 0, 180, fill=(0, 0, 0, 0))
+    draw.rectangle((cx + inner, top, cx + outer, hook_y), fill="black")
     if watching:
-        draw.ellipse((20 * k, 20 * k, 34 * k, 34 * k), fill="black")
-    return img
+        draw.ellipse((24 * k, 24 * k, 34 * k, 34 * k), fill="black")
+    return img.resize((size, size), Image.BOX)  # each pixel the share of it covered: smooth, no ringing
 
 
 # ---- the screen ----
@@ -1784,20 +1795,27 @@ def serve_show(name, on_show, folder=None):
 
 # ---- the icon ----
 
+_ICONS_MADE = set()  # the icon files this run has written
+
+
 def make_icon(folder, watching=False):
-    """The menu bar icon (with watching, the one with a dot) as a PNG in folder, written once; returns
-    its path. The app's own icon is in its bundle.
+    """The menu bar icon (with watching, the one with a dot) as a PNG in folder, written once a run,
+    so one left there by an earlier version is replaced; returns its path. The app's own icon is in
+    its bundle.
 
     >>> import tempfile
     >>> folder = tempfile.mkdtemp()
+    >>> (Path(folder) / GLYPH_FILE).write_bytes(b"an older version's glyph")
+    24
     >>> plain, dotted = make_icon(folder), make_icon(folder, watching=True)
-    >>> plain.name, dotted.name, plain.read_bytes() != dotted.read_bytes()
-    ('snipper-menubar.png', 'snipper-menubar-watch.png', True)
+    >>> plain.name, dotted.name, plain.read_bytes()[:4], plain.read_bytes() != dotted.read_bytes()
+    ('snipper-menubar.png', 'snipper-menubar-watch.png', b'\\x89PNG', True)
     """
     path = Path(folder) / (WATCH_GLYPH_FILE if watching else GLYPH_FILE)
-    if not path.exists():
+    if path not in _ICONS_MADE or not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         menu_glyph(watching).save(path, "PNG", dpi=(144, 144))
+        _ICONS_MADE.add(path)
     return path
 
 

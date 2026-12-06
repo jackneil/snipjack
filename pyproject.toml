@@ -41,6 +41,9 @@ Source = "https://github.com/jackneil/snipjack"
 [tool.setuptools]
 packages = ["snipper", "snipper.plat"]
 
+[tool.setuptools.package-data]
+snipper = ["icon.png"]
+
 [tool.setuptools.dynamic]
 version = { attr = "snipper.__version__" }
 

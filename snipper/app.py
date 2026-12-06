@@ -1468,6 +1468,10 @@ class App:
             if alert:
                 plat.beep()
                 self.reshow = True
+            elif job.pasted and job.session is None:
+                # a paste that landed leaves the screen to the window it went to: this app's own
+                # window, hidden for the paste, stays hidden (a watch send still brings it back)
+                self.reshow = False
         except Exception:
             log.error(traceback.format_exc())
         finally:

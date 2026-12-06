@@ -185,11 +185,13 @@ def _smoke_checks():
     root.update_idletasks()
     root.destroy()
     app.tls_context()
+    core.icon_image(16)  # the icon's picture shipped inside the app (the tray and the window need it)
 
 
 def smoke(out=None, checks=_smoke_checks):
     """--smoke, for a build: Tk, the platform layer and the app load, a hidden Tk window opens and
-    closes, and the TLS settings build from the certificates that ship inside the app. Reports ok
+    closes, the TLS settings build from the certificates that ship inside the app, and the icon's
+    picture inside the app opens. Reports ok
     and returns 0, or FAIL with the traceback and returns 1. It never lets the error escape: a
     windowed app would put up a dialog and a CI run would hang on it. With out, the report goes
     to that file (the built app has no console).

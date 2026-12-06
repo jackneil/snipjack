@@ -1412,22 +1412,29 @@ def serve_show(name, on_show):
 
 # ---- the icon ----
 
+_ICONS_MADE = set()  # the icon files this run has written
+
+
 def make_icon(folder, watching=False):
-    """A blue tile with white crop corners, for the tray, the window and the shortcuts; the
-    watching one has a red dot. Written into folder once; returns its path.
+    """The app icon (core.icon_image) for the tray, the window and the shortcuts; the watching one
+    has a red dot. Written into folder once a run, so an icon left there by an earlier version is
+    replaced; returns its path.
 
     >>> import tempfile
     >>> folder = tempfile.mkdtemp()
+    >>> (Path(folder) / core.ICON_FILE).write_bytes(b"an older version's icon")
+    23
     >>> plain, dotted = make_icon(folder), make_icon(folder, watching=True)
     >>> plain.name, dotted.name, plain.stat().st_size > 1000, plain.read_bytes() != dotted.read_bytes()
     ('snipper.ico', 'snipper-watch.ico', True, True)
     """
     path = Path(folder) / (core.WATCH_ICON_FILE if watching else core.ICON_FILE)
-    if path.exists():
+    if path in _ICONS_MADE and path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     core.icon_image(256, watching).save(path, format="ICO", sizes=[(16, 16), (20, 20), (24, 24), (32, 32),
                                                                    (40, 40), (48, 48), (64, 64), (256, 256)])
+    _ICONS_MADE.add(path)
     return path
 
 

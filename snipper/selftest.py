@@ -495,8 +495,8 @@ class SelfTest:
         self.window_shot("", app.panel)
 
     def section_click(self):
-        """The click lands on the spot even while the real mouse is moved, and a paste whose window
-        lost the front sends nothing."""
+        """The click lands on the spot even while the real mouse is moved, a paste whose window lost
+        the front sends nothing, and this app's window, hidden for a paste that lands, stays hidden."""
         app, check, pump = self.app, self.check, self.pump
         names = ("the paste click lands on the spot while the mouse is pulled elsewhere, 3 times out of 3",
                  "...and each of those pastes arrives",
@@ -560,6 +560,22 @@ class SelfTest:
         check(names[2], app.status.get() == "The paste spot's window wasn't in front, so nothing was pasted."
               and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
               (app.status.get(), target.pastes, app.trace))
+
+        # this app's window, open right over the paste spot, steps aside for the paste and stays
+        # aside once it lands: the screen belongs to the window the picture went to
+        target.clear()
+        app.show_panel()
+        where = app.panel.geometry().split("+", 1)[1]
+        sx, sy = target.spot()
+        app.panel.geometry(f"+{max(0, sx - 120)}+{max(0, sy - 80)}")
+        pump(0.5)
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        check("a paste made with the window open over its spot lands, and the window stays out of the way after",
+              len(target.pastes) == 1 and app.panel.state() == "withdrawn",
+              (target.pastes, app.panel.state(), app.status.get()))
+        app.panel.geometry(f"+{where}")
         decoy.win.destroy()
 
     def section_follow(self):
