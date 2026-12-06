@@ -26,7 +26,7 @@ Watch sends only when it's safe to. It won't start without an area, a paste spot
 
 - Windows installer: [JackedMagicSnipper-Setup.exe](https://github.com/jackneil/jacked-magic-snipper/releases/latest/download/JackedMagicSnipper-Setup.exe)
 - Windows, no installer: [JackedMagicSnipper-windows.zip](https://github.com/jackneil/jacked-magic-snipper/releases/latest/download/JackedMagicSnipper-windows.zip). Unzip it anywhere and run `Jacked Magic Snipper.exe`.
-- Mac: [JackedMagicSnipper-mac.dmg](https://github.com/jackneil/jacked-magic-snipper/releases/latest/download/JackedMagicSnipper-mac.dmg)
+- Mac version coming soon: it's built and being tested on real Macs.
 
 It needs Windows 10 or 11 (64-bit), or macOS 12 or later on a Mac with Apple silicon.
 

@@ -21,7 +21,7 @@ a moved or switched window never gets a stray Enter.
         so it runs beside a copy that is already running
 """
 
-__version__ = "1.0.0.dev0"
+__version__ = "1.0.0"
 APP_NAME = "Jacked Magic Snipper"
 BUNDLE_ID = "com.jackmd.jackedmagicsnipper"
 REPO = "jackneil/jacked-magic-snipper"
