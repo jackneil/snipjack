@@ -250,6 +250,9 @@ log = logging.getLogger("snipper")
 
 ui = {
     "font": "Segoe UI", "heading_size": 9, "hint_size": 13, "tag_size": 12,
+    # the window's own look (snipper.ui): the lettering for labels, numerals, tabs and buttons, and each text size
+    "display_font": "Bahnschrift", "text_size": 9, "small_size": 8, "label_size": 8, "value_size": 10,
+    "button_size": 10, "tab_size": 10, "step_size": 22,
     "base_dpi": 96,  # the dpi at which Tk's scaling means 100 percent
     "wheel_step": 120,  # a mouse wheel notch, in <MouseWheel> delta
     "paste_key": "<Control-v>", "cancel_buttons": ("<ButtonPress-3>",), "hint_y": 40,

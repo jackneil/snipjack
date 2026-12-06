@@ -409,7 +409,7 @@ _HINT_WORDS = (("paste", "copies and pastes"), ("again", "only copies"), ("text"
 
 
 def shortcuts_hint(hotkeys):
-    """The line under the panel's buttons that lists the shortcuts.
+    """The line on the Shortcuts tab that says, in plain words, what each shortcut does.
 
     >>> shortcuts_hint(DEFAULT_HOTKEYS)
     'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+W watches the area, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
@@ -1695,3 +1695,65 @@ def spot_text(spot, target):
     ('notepad at 500, 600', 'Not picked yet')
     """
     return f"{describe(target)} at {spot[0]}, {spot[1]}" if spot and target else "Not picked yet"
+
+
+def button_keys(hotkeys, action):
+    """The shortcut a button shows beside its name: the keys, or nothing when the action has no
+    usable shortcut (the Shortcuts tab is where an unusable one is spelled out).
+
+    >>> button_keys({"paste": "ctrl+alt+v", "text": "", "watch": "zz"}, "paste")
+    'Ctrl+Alt+V'
+    >>> button_keys({"paste": "ctrl+alt+v", "text": "", "watch": "zz"}, "text"), button_keys({"watch": "zz"}, "watch")
+    ('', '')
+    """
+    return _shown(hotkeys, action) or ""
+
+
+def screen_map(monitors, width, height, box=None, spot=None, least=3):
+    """Where everything goes in the panel's small picture of the screens, at most width by height
+    and the same shape as the desktop: {"size": (w, h), "screens": [rect, ...], "box": rect or
+    None, "spot": (x, y) or None}, all in the picture's own pixels from its top left corner. The
+    copy area is never drawn thinner than least pixels, so a small one can still be seen. An area
+    or a spot that is off every monitor is left out; with no monitors there is no picture.
+
+    >>> found = screen_map([(0, 0, 1920, 1080)], 192, 120, box=(160, 140, 800, 500), spot=(1180, 640))
+    >>> found["size"], found["screens"], found["box"], found["spot"]
+    ((192, 108), [(0, 0, 192, 108)], (16, 14, 80, 50), (118, 64))
+
+    A second monitor to the left and higher up, a sliver of an area, and a spot that is on neither:
+
+    >>> found = screen_map([(0, 0, 1920, 1080), (-1280, -200, 0, 824)], 160, 100, box=(-1000, 0, -990, 400), spot=(-100, 900))
+    >>> found["size"], found["screens"], found["box"], found["spot"]
+    ((160, 64), [(64, 10, 160, 64), (0, 0, 64, 51)], (12, 10, 15, 30), None)
+    >>> screen_map([(0, 0, 1920, 1080)], 192, 120, box=(5000, 5000, 5100, 5100))["box"], screen_map([], 192, 120)
+    (None, {'size': (0, 0), 'screens': [], 'box': None, 'spot': None})
+    """
+    nothing = {"size": (0, 0), "screens": [], "box": None, "spot": None}
+    monitors = [tuple(m) for m in monitors or () if m[2] > m[0] and m[3] > m[1]]
+    if not monitors or width <= 0 or height <= 0:
+        return nothing
+    left, top = min(m[0] for m in monitors), min(m[1] for m in monitors)
+    right, bottom = max(m[2] for m in monitors), max(m[3] for m in monitors)
+    scale = min(width / (right - left), height / (bottom - top))
+    w, h = max(1, round((right - left) * scale)), max(1, round((bottom - top) * scale))
+
+    def place(rect):
+        return (round((rect[0] - left) * scale), round((rect[1] - top) * scale),
+                round((rect[2] - left) * scale), round((rect[3] - top) * scale))
+
+    def grown(low, high, limit):
+        """low..high made at least `least` long, kept inside 0..limit."""
+        if high - low < least:
+            low = max(0, min((low + high - least) // 2, limit - least))
+            high = low + least
+        return low, high
+
+    drawn = None
+    if box and any(rects_overlap(box, m) for m in monitors):
+        x0, y0, x1, y1 = place(box)
+        (x0, x1), (y0, y1) = grown(x0, x1, w), grown(y0, y1, h)
+        drawn = (x0, y0, x1, y1)
+    point = None
+    if spot and on_monitors(spot, monitors):
+        point = (min(w - 1, round((spot[0] - left) * scale)), min(h - 1, round((spot[1] - top) * scale)))
+    return {"size": (w, h), "screens": [place(m) for m in monitors], "box": drawn, "spot": point}
