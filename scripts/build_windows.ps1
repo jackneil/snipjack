@@ -17,8 +17,9 @@ One command, from any folder:
    and signs that too.
 6. Prints the SHA-256 of each artifact and writes them to dist\SHA256SUMS.txt.
 
-Works in Windows PowerShell 5.1 and PowerShell 7.
+Needs PowerShell 7 (pwsh), which is what CI runs it with.
 #>
+#Requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$Python = "python",
@@ -36,7 +37,7 @@ $Venv = Join-Path $Build "venv-windows"
 $Packaging = Join-Path $Repo "packaging\windows"
 
 function Invoke-Native {
-    # Run a program and stop the build when it fails (PowerShell 5.1 does not do that by itself).
+    # Run a program and stop the build when it fails (PowerShell doesn't stop on an exit code by itself).
     param([string]$Program, [string[]]$Arguments)
     & $Program @Arguments
     if ($LASTEXITCODE -ne 0) {

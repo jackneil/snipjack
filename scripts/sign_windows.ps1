@@ -22,8 +22,9 @@ Set up, once per signing PC (nothing here is ever committed):
 
 With no metadata path set it prints "Signing skipped: not set up yet" and exits 0, so a build
 works before signing is set up. A path that is set but wrong is an error. -DryRun prints the
-exact signtool command and runs nothing.
+exact signtool command and runs nothing. Needs PowerShell 7 (pwsh).
 #>
+#Requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string[]]$Files,

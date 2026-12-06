@@ -36,12 +36,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $cap = Get-WindowsCapability -Online -Name "Language.OCR~~~en-US*" | Select-Object -First 1
-          if (-not $cap) { Write-Output "::warning::No English OCR capability is offered on this image"; exit 0 }
-          Write-Output "$($cap.Name): $($cap.State)"
-          if ($cap.State -ne "Installed") {
-            try { Add-WindowsCapability -Online -Name $cap.Name | Out-Null; Write-Output "Added $($cap.Name)" }
-            catch { Write-Output "::warning::Couldn't add $($cap.Name): $_" }
+          try {
+            $cap = Get-WindowsCapability -Online -Name "Language.OCR~~~en-US*" | Select-Object -First 1
+            if (-not $cap) { Write-Output "::warning::No English OCR capability is offered on this image"; exit 0 }
+            Write-Output "$($cap.Name): $($cap.State)"
+            if ($cap.State -ne "Installed") {
+              Add-WindowsCapability -Online -Name $cap.Name | Out-Null
+              Write-Output "Added $($cap.Name)"
+            }
+          } catch {
+            Write-Output "::warning::Couldn't check or add the English OCR capability: $_"
           }
 
       - name: Run the tests

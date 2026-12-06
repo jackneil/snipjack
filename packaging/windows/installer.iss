@@ -43,6 +43,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
 CloseApplicationsFilter=*.exe,*.dll,*.pyd
 RestartApplications=no
+; an upgrade starts with every task unticked, so it never turns "Start when I sign in" back on
+; after someone turned it off in the app's own Settings
+UsePreviousTasks=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -87,7 +90,7 @@ begin
   Script := '$p = @(Get-Process | Where-Object { $_.Path -eq ''' + Exe + ''' }); ' +
             'if ($p.Count) { $p | Stop-Process -Force; $p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }';
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-       '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"',
+       '-NoProfile -NonInteractive -Command "' + Script + '"',
        '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
