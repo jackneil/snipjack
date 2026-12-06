@@ -498,11 +498,11 @@ class SelfTest:
                     app.hotkeys.fake("paste")
                     pump(0.3)
                     self.wait_idle()
-                    rounds.append((app.trace.get("click"), list(witness.presses)))
+                    rounds.append((app.trace.get("click"), list(witness.presses), app.status.get()))
         finally:
             jiggling.clear()
             mover.join(1)
-        check(names[0], all(point is not None and got == [point] for point, got in rounds), rounds,
+        check(names[0], all(point is not None and got == [point] for point, got, _said in rounds), rounds,
               needs=("listen",))
         check(names[1], len(target.pastes) == 3, (target.pastes, app.status.get()))
 
