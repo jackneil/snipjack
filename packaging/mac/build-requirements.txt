@@ -1,2 +1,5 @@
+# The Mac build's tools. With requirements.txt they're the input of requirements-lock.txt, which
+# build_mac.sh installs (hashes checked). After changing either, make the lock again:
+#   uv pip compile requirements.txt packaging/mac/build-requirements.txt --python-platform aarch64-apple-darwin --python-version 3.13 --generate-hashes -o packaging/mac/requirements-lock.txt
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.10
