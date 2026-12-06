@@ -1,16 +1,20 @@
-"""Run the doctests of the build helpers under packaging/, which are scripts rather than modules."""
+"""Run the doctests of the build helpers under packaging/ and scripts/, which are scripts rather
+than modules. Both import only the standard library at load, so they run on every OS."""
 import doctest
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 
 
-def test_windows_names_doctests():
-    path = REPO / "packaging" / "windows" / "names.py"
-    spec = importlib.util.spec_from_file_location("packaging_windows_names", path)
+@pytest.mark.parametrize("relative", ["packaging/windows/names.py", "scripts/readme_shots.py"])
+def test_helper_doctests(relative):
+    path = REPO / relative
+    spec = importlib.util.spec_from_file_location(f"helper_{path.stem}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     result = doctest.testmod(module)
-    assert result.attempted > 0, f"{path.name} has no doctests"
-    assert result.failed == 0, f"{result.failed} of {result.attempted} doctests failed in {path.name}"
+    assert result.attempted > 0, f"{relative} has no doctests"
+    assert result.failed == 0, f"{result.failed} of {result.attempted} doctests failed in {relative}"
