@@ -75,6 +75,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#RunValueName}"; ValueData: """{app}\{#AppExe}"" --hidden"; Tasks: startup
 
 [Run]
+; (an update the app installs itself is silent, so this is skipped: DeinitializeSetup starts it)
 Filename: "{app}\{#AppExe}"; Description: "Open {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
@@ -84,6 +85,36 @@ const
 var
   OldExe: String;         // the exe of a copy from before 1.1.0 in this folder, or ''
   OldAutostart: Boolean;  // that copy started when its user signed in
+
+// True when the app ran this Setup to update itself (it passes /UPDATE=1).
+function IsAppUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+// An update the app started ends by starting the app again, whether the new copy went in or
+// Setup gave up and put the old one back, so the app never just disappears. The copy that
+// starts tells which happened (it compares its version with the one it was installing).
+procedure DeinitializeSetup();
+var
+  Exe: String;
+  Code: Integer;
+begin
+  if not IsAppUpdate() then
+    exit;
+  try
+    Exe := ExpandConstant('{app}\{#AppExe}');
+  except
+    Log('an update: no install folder to start the app from');
+    exit;
+  end;
+  if not FileExists(Exe) then
+    Log('an update: ' + Exe + ' is not there to start')
+  else if Exec(Exe, '', ExtractFilePath(Exe), SW_SHOWNORMAL, ewNoWait, Code) then
+    Log('an update: started ' + Exe)
+  else
+    Log('an update: could not start ' + Exe + ' (' + SysErrorMessage(Code) + ')');
+end;
 
 // Stop every process started from exactly this exe file, and say whether none is left. A copy
 // run from anywhere else is left alone.

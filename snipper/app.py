@@ -20,6 +20,7 @@ import certifi
 from PIL import Image, ImageTk
 
 from . import APP_NAME, REPO, __version__, core, plat, ui
+from . import update as updater
 
 log = logging.getLogger("snipper")
 
@@ -101,6 +102,10 @@ class App:
         self.open_folder = plat.open_folder
         self.open_url = webbrowser.open
         self.update = None  # (version, page) when a newer version is out
+        self.update_note = None  # "checking", "failed" or "installing", for the menu (core.version_rows)
+        self.update_asked = False  # someone chose Check for updates: the answer gets said
+        self.update_checking = False  # a question to GitHub is out
+        self.restart_for_update = root.quit  # the self-test swaps this out: it never quits mid-test
         self.update_text = tk.StringVar(master=root, value="")
         self.update_row = None
         self.updates_var = tk.BooleanVar(master=root)
@@ -207,23 +212,40 @@ class App:
             self.hotkeys.stop()
 
     def tray_rows(self):
-        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching,
-                              update=self.update[0] if self.update else None)
+        last = self.settings()["updates"].get("last")
+        checked = datetime.fromtimestamp(last) if isinstance(last, (int, float)) and last > 0 else None
+        versions = core.version_rows(__version__, self.update[0] if self.update else None, self.update_note, checked)
+        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching, versions=versions)
 
     # -- new versions --
 
     def check_updates(self, force=False):
-        """Ask GitHub whether a newer version is out, at most once a day (now, with force); the
-        answer comes back through the event queue. Never downloads or runs anything. True when it
-        asked."""
+        """The daily look: ask GitHub whether a newer version is out, at most once a day (now, with
+        force), and only while "Check for new versions" is on. The answer comes back through the
+        event queue, and only a newer version is shown. True when it asked."""
         updates = self.settings()["updates"]
-        if not updates.get("check"):
+        if not updates.get("check") or self.update_checking:
             return False
         if not force and not core.update_due(updates.get("last"), time.time()):
             return False
-        self.save(updates=dict(updates, last=time.time()))
-        threading.Thread(target=self._fetch_latest, args=(LATEST_URL,), name="snipper-updates", daemon=True).start()
+        self._ask_github()
         return True
+
+    def check_now(self):
+        """Check for updates, chosen in the menu or in Settings: ask GitHub now, whatever the daily
+        look is set to, and say what it found, no newer version and no answer included."""
+        if self.update_note == "installing":
+            return
+        self.update_asked = True
+        if not self.update_checking:
+            self._ask_github()
+        self.update_note = "checking"
+        self._show_update()
+
+    def _ask_github(self):
+        self.save(updates=dict(self.settings()["updates"], last=time.time()))
+        self.update_checking = True
+        threading.Thread(target=self._fetch_latest, args=(LATEST_URL,), name="snipper-updates", daemon=True).start()
 
     def _fetch_latest(self, url):
         request = urllib.request.Request(url, headers={"User-Agent": f"snipjack/{__version__}",
@@ -231,35 +253,112 @@ class App:
         try:
             with urllib.request.urlopen(request, timeout=5, context=tls_context()) as answer:
                 found = core.parse_latest(answer.read(500_000).decode("utf-8", "replace"))
-        except Exception as error:  # no network, a proxy, GitHub down: say nothing but in the log
+        except Exception as error:  # no network, a proxy, GitHub down: the daily look says it only in the log
             log.info(f"update check failed: {error!r}")
+            self.events.put(("latest", "failed"))
             return
         self.events.put(("latest", found))
 
     def _latest(self, found):
-        newer = found if found and core.is_newer(found[0], __version__) else None
-        self.update = newer
-        updates = self.settings()["updates"]
-        self.save(updates=dict(updates, latest=newer[0] if newer else None))
+        self.update_checking = False
+        asked, self.update_asked = self.update_asked, False
+        if found == "failed" or found is None:
+            if found is None:
+                log.info("update check: GitHub's answer named no release")
+            self.update_note = "failed" if asked else None
+            self._show_update()
+            if asked:
+                self.show_panel(f"Couldn't reach GitHub to look for a newer version. The details are in {core.LOG_FILE}.")
+            return
+        newer = found if core.is_newer(found[0], __version__) else None
+        self.update, self.update_note = newer, None
+        self.save(updates=dict(self.settings()["updates"], latest=newer[0] if newer else None))
         self._show_update()
+        if asked:
+            self.show_panel(f"Version {newer[0]} is out. Update installs it and starts {APP_NAME} again." if newer
+                            else f"{APP_NAME} {__version__} is the newest version.")
 
     def restore_update(self):
-        """Show a newer version found on an earlier day, without asking again."""
-        latest = self.settings()["updates"].get("latest")
+        """As the app starts: say how an update it installed went, and show a newer version found
+        on an earlier day, without asking again."""
+        updates = self.settings()["updates"]
+        installing = updates.get("installing")
+        if installing:
+            self.save(updates=dict(updates, installing=None))
+            if core.version_key(installing) == core.version_key(__version__):
+                log.info(f"updated to {__version__}")
+                self.status.set(f"Updated to {APP_NAME} {__version__}.")
+            else:
+                log.info(f"the update to {installing} didn't finish; still {__version__}")
+                self.status.set(f"The update to {installing} didn't finish, so this is still {__version__}. "
+                                f"What happened is in the updates folder, beside {core.LOG_FILE}.")
+        latest = updates.get("latest")
         if latest and core.is_newer(latest, __version__) and core.version_key(latest):
             self.update = (str(latest), f"{core.RELEASES_PAGE}/latest")
             self._show_update()
 
     def _show_update(self):
-        self.update_text.set(f"Version {self.update[0]} is out" if self.update else "")
+        text = ""
+        if self.update:
+            text = (f"Installing version {self.update[0]}..." if self.update_note == "installing"
+                    else f"Version {self.update[0]} is out")
+        self.update_text.set(text)
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
         self._refresh_panel()
 
     def get_update(self):
-        """Open the release page in the browser. Nothing is downloaded or run here."""
-        if self.update:
-            self.open_url(self.update[1])
+        """Update: install the newer version and start it. The download is checked (update.fetch,
+        plat.prepare_update) on a helper thread, then Setup (Windows) or a swap of the app (Mac)
+        takes over once this copy quits. A copy that can't update itself (plat.update_target says
+        why) opens the release page instead, and so does any step that fails."""
+        if not self.update or self.update_note == "installing":
+            return
+        version, page = self.update
+        target, why = plat.update_target(self.names["name"])
+        if target is None:
+            log.info(f"not updating itself ({why}): opening {page}")
+            self.open_url(page)
+            return
+        self.update_note = "installing"
+        self._show_update()
+        self.show_panel(f"Downloading {APP_NAME} {version}...")
+        work = self.folder / "updates" / version
+        threading.Thread(target=self._prepare_update, args=(version, work, target), name="snipper-update",
+                         daemon=True).start()
+
+    def _prepare_update(self, version, work, target):
+        try:
+            download = updater.fetch(version, work, tls_context())
+            prepared = plat.prepare_update(download, version, work, target)
+        except updater.UpdateError as error:
+            self.events.put(("update", (version, None, str(error))))
+            return
+        except Exception:
+            log.error(traceback.format_exc())
+            self.events.put(("update", (version, None, f"something went wrong; the details are in {core.LOG_FILE}")))
+            return
+        self.events.put(("update", (version, (prepared, target, work), None)))
+
+    def _update_ready(self, version, ready, problem):
+        if ready:
+            prepared, target, work = ready
+            self.save(updates=dict(self.settings()["updates"], installing=version))
+            try:
+                plat.start_update(prepared, target, work / "install.log")
+            except OSError as error:
+                problem = f"couldn't start the install ({error})"
+            else:
+                log.info(f"updating to {version} from {prepared}; quitting so it can")
+                self.restart_for_update()
+                return
+            self.save(updates=dict(self.settings()["updates"], installing=None))
+        log.info(f"update to {version} failed: {problem}")
+        self.update_note = None
+        self._show_update()
+        page = self.update[1] if self.update else f"{core.RELEASES_PAGE}/latest"
+        self.open_url(page)
+        self.show_panel(f"Couldn't install {version}: {problem}. The release page is open in your browser instead.")
 
     def check_updates_daily(self):
         """Look again every hour; check_updates itself keeps it to once a day. The next look is
@@ -927,12 +1026,14 @@ class App:
         if isinstance(action, tuple):  # news from a helper thread, never dropped for being busy
             if action[0] == "latest":
                 self._latest(action[1])
+            elif action[0] == "update":
+                self._update_ready(*action[1])
             return
         if action == "quit":
             self.root.quit()
             return
-        if action == "get_update":
-            self.get_update()
+        if action in ("get_update", "check_updates"):
+            (self.get_update if action == "get_update" else self.check_now)()
             return
         if action == "watch" and self.capture is None:  # stopping must work even mid-send
             try:
@@ -1779,7 +1880,7 @@ class App:
                 self.permission_rows[what] = frame
         self.update_row, inside = look.notice(p, ui.GREEN)
         self.update_row.grid(row=4, column=0, sticky="we", padx=edge, pady=(0, px(8)))
-        ui.Button(inside, look, text="Get it", command=self.get_update).pack(side="right")
+        ui.Button(inside, look, text="Update", command=self.get_update).pack(side="right")
         look.words(inside, textvariable=self.update_text, kind="value", fg=ui.GREEN, bg=ui.FIELD).pack(side="left")
         self.keys_label, inside = look.notice(p, ui.WARN)
         self.keys_label.grid(row=5, column=0, sticky="we", padx=edge, pady=(0, px(8)))
@@ -1977,8 +2078,10 @@ class App:
         look.check(this, "Check for new versions", self.updates_var, self.save_update_options).pack(
             anchor="w", pady=(px(4), 0))
         look.words(this, kind="small", fg=ui.MUTED, wrap=wrap,
-                   text="Once a day it asks GitHub whether a newer version is out. It never downloads or "
-                        "installs anything; Get it opens the release page in your browser.").pack(anchor="w")
+                   text="Once a day it asks GitHub whether a newer version is out. Nothing is downloaded "
+                        "until you click Update: then it gets the new version from its GitHub release, checks "
+                        "it (on a Mac, Apple's signature too), installs it and starts it.").pack(anchor="w")
+        ui.Button(this, look, text="Check for updates", command=self.check_now).pack(anchor="w", pady=(px(6), 0))
         self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
         look.rule(f).grid(row=9, column=0, sticky="we", pady=(px(16), px(8)))
         look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=10, column=0, sticky="w")

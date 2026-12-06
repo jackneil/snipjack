@@ -219,6 +219,7 @@ import logging
 import os
 import queue
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -228,7 +229,8 @@ from pathlib import Path
 
 from PIL import Image, ImageGrab
 
-from .. import core
+from .. import APP_NAME, core
+from ..update import UpdateError
 
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
@@ -242,6 +244,7 @@ __all__ = [
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
+    "update_target", "prepare_update", "start_update",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
     "remember_front", "return_front",
@@ -1160,7 +1163,8 @@ class Tray:
         shell32.Shell_NotifyIconW(1, ctypes.byref(self.nid))  # NIM_MODIFY
 
     def set_menu(self, menu):
-        """Replace the right-click menu: (label, action) rows, None for a separator."""
+        """Replace the right-click menu: (label, action) rows, None for a separator; a row whose
+        action is None is greyed out."""
         items, cid = [], 0
         for row in menu:
             if row is None:
@@ -1201,11 +1205,11 @@ class Tray:
 
     def _menu(self):
         menu = user32.CreatePopupMenu()
-        for cid, text, _ in self.items:
+        for cid, text, action in self.items:
             if cid is None:
                 user32.AppendMenuW(menu, 0x800, 0, None)  # MF_SEPARATOR
             else:
-                user32.AppendMenuW(menu, 0, cid, text)
+                user32.AppendMenuW(menu, 0 if action else 0x1, cid, text)  # MF_GRAYED: a line to read, not choose
         user32.SetMenuDefaultItem(menu, 1, False)
         x, y = cursor()
         user32.SetForegroundWindow(self.hwnd)
@@ -1523,6 +1527,93 @@ def promote_tray_icon(tooltip):
             except OSError:
                 continue
     return found
+
+
+# ---- installing a newer version ----
+
+_version_dll = ctypes.WinDLL("version", use_last_error=True)
+_version_dll.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+_version_dll.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+_version_dll.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+_version_dll.GetFileVersionInfoW.restype = wintypes.BOOL
+_version_dll.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p),
+                                        ctypes.POINTER(wintypes.UINT)]
+_version_dll.VerQueryValueW.restype = wintypes.BOOL
+# Setup's switches for an update: no windows or questions, close whatever still holds the files
+# (the app has quit by then), and /UPDATE=1, which installer.iss reads to start the new copy.
+SETUP_SWITCHES = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
+
+
+def file_version(path):
+    """The four-part file version in a program's version resource ("1.1.0.0"), or None.
+
+    >>> found = file_version(sys.executable)
+    >>> found is not None and len(found.split(".")) == 4
+    True
+    >>> file_version(__file__) is None
+    True
+    """
+    path = str(path)
+    size = _version_dll.GetFileVersionInfoSizeW(path, None)
+    if not size:
+        return None
+    data = ctypes.create_string_buffer(size)
+    if not _version_dll.GetFileVersionInfoW(path, 0, size, data):
+        return None
+    pointer, length = ctypes.c_void_p(), wintypes.UINT()
+    if not _version_dll.VerQueryValueW(data, "\\", ctypes.byref(pointer), ctypes.byref(length)) or length.value < 16:
+        return None
+    signature, _structure, high, low = ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint32 * 4)).contents
+    if signature != 0xFEEF04BD:  # VS_FIXEDFILEINFO's mark
+        return None
+    return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}.{low & 0xFFFF}"
+
+
+def update_target(instance):
+    """(the folder an update replaces, None), or (None, why it can't update itself): only the
+    main copy of SnipJack.exe that SnipJack-Setup.exe installed (Setup leaves its uninstaller
+    beside it). The zip's copy is updated by hand.
+
+    >>> update_target("main")
+    (None, 'it runs from source, not as an installed app')
+    """
+    if not getattr(sys, "frozen", False):
+        return None, "it runs from source, not as an installed app"
+    if instance != "main":
+        return None, f"it's the {instance} copy, not the main one"
+    exe = Path(sys.executable).resolve()
+    if exe.name.lower() != f"{APP_NAME}.exe".lower():
+        return None, f"it runs as {exe.name}, not {APP_NAME}.exe"
+    if not (exe.parent / "unins000.exe").is_file():
+        return None, f"it wasn't installed with {APP_NAME}-Setup.exe (the zip's copy updates by hand)"
+    return exe.parent, None
+
+
+def prepare_update(download, version, work, target):
+    """Check the downloaded Setup says it's the version expected (its version resource); returns
+    it. Raises UpdateError. Setup isn't code-signed yet, so its checksum, taken from the same
+    release over https, is all that vouches for it; a signature check comes with the signing.
+
+    >>> prepare_update(sys.executable, "0.0.1", None, None)  # doctest: +ELLIPSIS
+    Traceback (most recent call last):
+    ...
+    snipper.update.UpdateError: the download says it's version ..., not 0.0.1
+    """
+    found = file_version(download)
+    if found is None or core.version_key(found) != core.version_key(version):
+        raise UpdateError(f"the download says it's version {found or 'nothing'}, not {version}")
+    return Path(download)
+
+
+def start_update(prepared, target, log, relaunch=True):
+    """Run Setup quietly over the installed copy, on its own, so it carries on once this app
+    quits; with relaunch it starts the new copy when it's done (installer.iss). Setup's own log
+    goes to log. True once it started."""
+    args = [str(prepared), *SETUP_SWITCHES, f"/LOG={log}"] + (["/UPDATE=1"] if relaunch else [])
+    subprocess.Popen(args, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True)
+    return True
 
 
 # ---- what the app's windows need to know ----

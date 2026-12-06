@@ -1,4 +1,4 @@
-"""Run the doctests: snipper.core and snipper.__main__ on every OS, snipper.plat.win on Windows,
+"""Run the doctests: snipper.core, snipper.update and snipper.__main__ on every OS, snipper.plat.win on Windows,
 snipper.plat.mac on a Mac once that layer is in."""
 import doctest
 import importlib
@@ -27,6 +27,10 @@ def test_core_doctests():
 
 def test_main_doctests():
     _run("snipper.__main__")
+
+
+def test_update_doctests():
+    _run("snipper.update")
 
 
 @pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")

@@ -490,10 +490,11 @@ def shortcuts_hint(hotkeys):
     return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
 
 
-def tray_menu(hotkeys, watching=False, update=None):
-    """The tray menu as (label, action) rows, None for a separator; the first row is the default.
+def tray_menu(hotkeys, watching=False, versions=()):
+    """The tray menu as (label, action) rows, None for a separator; the first row is the default,
+    and a row whose action is None is shown greyed out. versions: the rows version_rows gives.
 
-    >>> for row in tray_menu(DEFAULT_HOTKEYS): print(row)
+    >>> for row in tray_menu(DEFAULT_HOTKEYS, versions=version_rows("1.1.0")): print(row)
     ('Open SnipJack', 'panel')
     ("Show what's picked", 'show')
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
@@ -503,18 +504,59 @@ def tray_menu(hotkeys, watching=False, update=None):
     ('Pick a new area\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
+    ('SnipJack 1.1.0', None)
+    ('Check for updates', 'check_updates')
+    None
     ('Quit SnipJack', 'quit')
-    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({}, update="1.2.0")[-3]
-    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), ('Version 1.2.0 is out: get it', 'get_update'))
+    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({})[-3:]
+    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), [('Clip history', 'history'), None, ('Quit SnipJack', 'quit')])
     """
     def row(text, action):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
-    news = [(f"Version {update} is out: get it", "get_update")] if update else []
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
             row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
             row("Stop watching" if watching else "Watch the area", "watch"), row("Pick a new area", "pick"),
-            ("Clip history", "history"), *news, None, (f"Quit {APP_NAME}", "quit")]
+            ("Clip history", "history"), *([None, *versions] if versions else []), None, (f"Quit {APP_NAME}", "quit")]
+
+
+def checked_words(when):
+    """When the last look for a newer version was, as the menu says it (a datetime, local time).
+
+    >>> from datetime import datetime
+    >>> checked_words(datetime(2026, 12, 6, 15, 4)), checked_words(datetime(2026, 1, 9, 0, 30))
+    ('Checked Dec 6 at 3:04 PM', 'Checked Jan 9 at 12:30 AM')
+    """
+    month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[when.month - 1]
+    return f"Checked {month} {when.day} at {when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}"
+
+
+def version_rows(version, newer=None, note=None, checked=None):
+    """The menu's rows about versions: this one (or Update to the newer one), what the last look
+    for a newer one found, and Check for updates. note: "checking", "failed" (a look someone asked
+    for got no answer) or "installing"; checked: when it last looked (a datetime), or None. A row
+    that can't be chosen just now has the action None.
+
+    >>> for row in version_rows("1.1.0"): print(row)
+    ('SnipJack 1.1.0', None)
+    ('Check for updates', 'check_updates')
+    >>> from datetime import datetime
+    >>> for row in version_rows("1.1.0", "1.2.0", checked=datetime(2026, 12, 6, 15, 4)): print(row)
+    ('Update to 1.2.0', 'get_update')
+    ('Checked Dec 6 at 3:04 PM', None)
+    ('Check for updates', 'check_updates')
+    >>> version_rows("1.1.0", note="checking")[1:]
+    [('Looking for a newer version...', None), ('Check for updates', None)]
+    >>> version_rows("1.1.0", note="failed", checked=datetime(2026, 12, 6, 15, 4))[1]
+    ("Couldn't reach GitHub", None)
+    >>> version_rows("1.1.0", "1.2.0", note="installing")
+    [('Update to 1.2.0', None), ('Installing 1.2.0...', None), ('Check for updates', None)]
+    """
+    busy = note in ("checking", "installing")
+    first = (f"Update to {newer}", None if busy else "get_update") if newer else (f"{APP_NAME} {version}", None)
+    line = {"checking": "Looking for a newer version...", "failed": "Couldn't reach GitHub",
+            "installing": f"Installing {newer}..."}.get(note) or (checked_words(checked) if checked else None)
+    return [first, *([(line, None)] if line else []), ("Check for updates", None if busy else "check_updates")]
 
 
 # ---- settings v2 ----
@@ -526,7 +568,7 @@ def default_settings():
     >>> list(s)
     ['version', 'box', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
     >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["updates"]
-    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None})
+    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"]
     {'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}
     >>> default_settings()["hotkeys"] is s["hotkeys"]
@@ -536,7 +578,8 @@ def default_settings():
             "delay": 1.0, "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
-            "updates": {"check": True, "last": None, "latest": None}, "autostart": False, "tray_promoted": False}
+            "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
+            "tray_promoted": False}
 
 
 def _box_list(value):
@@ -651,11 +694,11 @@ def normalize(raw):
     >>> s["hotkeys"]["pick"], s["hotkeys"]["again"], s["watch"]["interval"], s["future"]
     ('ctrl+shift+q', 'ctrl+alt+c', 5.0, [1])
     >>> s = normalize({"version": 2, "box": "junk", "spot": [5, 6], "target": [1], "enter": "no", "delay": "x",
-    ...                "message": 7, "history": {"on": 1, "keep": "x"}, "updates": {"last": "x", "latest": 3}})
+    ...                "message": 7, "history": {"on": 1, "keep": "x"}, "updates": {"last": "x", "latest": 3, "installing": 2}})
     >>> s["box"], s["spot"], s["target"], s["enter"], s["delay"], s["message"], s["history"]
     (None, {'x': 5, 'y': 6}, None, True, 1.0, '', {'on': True, 'keep': 50})
     >>> s["updates"]
-    {'check': True, 'last': None, 'latest': None}
+    {'check': True, 'last': None, 'latest': None, 'installing': None}
     >>> normalize({"box": [1, 2, 3, 4], "spot": [5, 6]})["spot"]
     {'x': 5, 'y': 6}
     >>> normalize({"box": [1, 2, 3, 4], "hotkeys": {"pick": "ctrl+shift+q"}})["hotkeys"]["pick"]  # no version, but v2
@@ -689,7 +732,8 @@ def normalize(raw):
     out["watch"] = dict(out["watch"], interval=interval, cooldown=cooldown, threshold=threshold, max_sends=max_sends)
     updates = out["updates"]
     out["updates"] = dict(updates, check=_flag(updates.get("check"), True), last=_number_or_none(updates.get("last")),
-                          latest=updates["latest"] if isinstance(updates.get("latest"), str) else None)
+                          latest=updates["latest"] if isinstance(updates.get("latest"), str) else None,
+                          installing=updates["installing"] if isinstance(updates.get("installing"), str) else None)
     out["autostart"] = _flag(out["autostart"], False)
     out["tray_promoted"] = _flag(out["tray_promoted"], False)
     return out
