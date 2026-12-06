@@ -823,6 +823,8 @@ class SelfTest:
         from tkinter import font as tkfont
         app, check, pump = self.app, self.check, self.pump
         base = float(self.root.tk.call("tk", "scaling"))
+        if self.source is not None:  # it stays on top, and would sit over the big window in the pictures
+            self.source.win.withdraw()
         seen = {}
         try:
             for label, factor in (("100", 1), ("200", 2)):

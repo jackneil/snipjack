@@ -1138,8 +1138,8 @@ class App:
         px = self.px
         self._refresh_history_count()
         ttk.Label(f, wraplength=wrap,
-                  text="Every copy, paste, watch send and copied text is kept as a picture you can copy or "
-                       "paste again.").grid(row=0, column=0, sticky="w")
+                  text="Every copy, paste and watch send is kept here, so you can copy or paste it again. "
+                       "Copied text is kept with its picture.").grid(row=0, column=0, sticky="w")
         ttk.Label(f, textvariable=self.history_count, wraplength=wrap).grid(row=1, column=0, sticky="w", pady=px(8))
         ttk.Button(f, text="Open clip history", width=22, command=lambda: self.run("history")).grid(
             row=2, column=0, sticky="w", ipady=px(2))
