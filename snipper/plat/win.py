@@ -1540,9 +1540,10 @@ _version_dll.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctype
                                         ctypes.POINTER(wintypes.UINT)]
 _version_dll.VerQueryValueW.restype = wintypes.BOOL
 # Setup's switches for an update: no questions, only its progress bar (so the app isn't just gone
-# while it installs), close whatever still holds the files (the app has quit by then), and
-# /UPDATE=1, which installer.iss reads to start the app after.
-SETUP_SWITCHES = ("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
+# while it installs) with no Cancel on it (a cancel halfway leaves half an app), close whatever
+# still holds the files (the app has quit by then), and /UPDATE=1, which installer.iss reads to
+# start the app after.
+SETUP_SWITCHES = ("/SILENT", "/NOCANCEL", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
 # Setup's entry in Installed apps, under installer.iss's AppId (scripts/release_sums.py checks
 # the two agree)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{427ACE25-0200-484C-8570-202660086BDC}_is1"
