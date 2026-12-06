@@ -43,14 +43,16 @@ These work from any app. Change them on the Shortcuts tab.
 | Watch the area | Ctrl+Alt+W | Control+Option+W |
 | Open the window | Ctrl+Alt+P | Control+Option+P |
 
-Clicking the icon in the tray (Windows) or the menu bar (Mac) opens the window too.
+On Windows, clicking the icon in the tray opens the window too. On a Mac, click the icon in the menu bar and choose Open Jacked Magic Snipper. The Mac app lives in the menu bar only, with no Dock icon.
 
 ## First run on a Mac
 
-macOS asks you to allow two things, in System Settings, Privacy and Security:
+The app needs two permissions, which you turn on in System Settings, Privacy and Security:
 
 - **Accessibility**, so it can click the paste spot and press Command+V and Return in the other app.
 - **Screen Recording**, so it can copy what other apps show on screen.
+
+Until each one is on, the app's window shows a line saying what doesn't work yet, with a button that asks macOS and opens the right page of System Settings. After you turn on Screen Recording, click Quit and Reopen when macOS offers it: the app sees the change only after it starts again.
 
 ## Privacy
 
@@ -72,7 +74,7 @@ python -m venv .venv
 .venv\Scripts\python -m snipper
 ```
 
-On a Mac, use `.venv/bin/python` in place of `.venv\Scripts\python`.
+On a Mac, use `.venv/bin/python` in place of `.venv\Scripts\python`. Run that way, macOS gives the permissions to the terminal app you started it from, not to Jacked Magic Snipper.
 
 Run the tests with `python -m pytest tests -q`.
 
@@ -82,9 +84,20 @@ Run the tests with `python -m pytest tests -q`.
 
 The built Windows app runs the same self-test: `"Jacked Magic Snipper.exe" --selftest`. In PowerShell, add `| Out-Host` so it waits and shows the lines.
 
+A Mac app has no console, so give the self-test a file to write to: `open -n "/Applications/Jacked Magic Snipper.app" --args --selftest ~/snipper-selftest.txt`. On a Mac, a check that can't run because a permission is off says NEEDS and names the permission, rather than FAIL.
+
 ### The Windows app and installer
 
 `scripts\build_windows.ps1` builds the app folder, its zip and the installer into `dist\`, and prints the SHA-256 of each. Run it in PowerShell 7 (`pwsh`). It needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e --scope user`). It signs the files with Azure Artifact Signing when that's set up (see `scripts\sign_windows.ps1`), and skips signing otherwise.
+
+### The Mac app and disk image
+
+`packaging/mac/build_mac.sh` builds into `dist/mac/`, with the same Python and requirements as above plus PyInstaller (`.venv/bin/python -m pip install -r packaging/mac/build-requirements.txt`).
+
+- With no options it makes a test build, `Jacked Magic Snipper Dev.app` and its disk image. It has its own bundle id (`com.jackmd.jackedmagicsnipper.dev`), so it never mixes up the permissions macOS keeps for the real app.
+- `build_mac.sh --sign` makes the release: `Jacked Magic Snipper.app`, signed with your Developer ID Application certificate, and `JackedMagicSnipper-mac.dmg` with the app and an Applications link. Both are notarized and stapled when a notarytool profile called `snipper-notary` exists (`xcrun notarytool store-credentials snipper-notary`), then checked with `spctl` and `stapler validate`. `--no-notarize` skips notarizing and `--no-dmg` stops after the app.
+
+Signing needs your login keychain, which an ssh session can't reach. Run it in a Terminal window on the Mac, or start it there with `open -a Terminal packaging/mac/release.command`. Its output goes to `build/mac/release.log` too. `SNIPPER_SIGN_IDENTITY` picks the certificate when you have more than one.
 
 ## License
 
