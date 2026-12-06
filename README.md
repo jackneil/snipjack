@@ -16,6 +16,8 @@ Copy the same area of your screen again and again with one key, and paste it str
 - **History.** Every copy is kept (the newest 50 unless you change it), so you can copy or paste an earlier one again.
 - **Your own shortcuts.** Change any shortcut on the Shortcuts tab by pressing the keys you want.
 
+Watch sends only when it's safe to. It won't start without an area, a paste spot and the window it pastes into. While that window, or this app's own, covers the area, it pauses instead of sending a picture of itself. It waits until you've left the keyboard and mouse alone for a few seconds, leaves out Enter if you touch them during a send, and gives the keyboard back to the window you were in. It stops, and says why, when the window it pastes into closes or its title changes (a chat that renames itself right after a send is fine), after 100 sends (change that under Settings, Stop after), and when you pick a new area or paste spot.
+
 ![The Shortcuts tab](docs/images/shortcuts-tab.png)
 
 ![The clip history window](docs/images/clip-history.png)
@@ -54,6 +56,8 @@ The app needs two permissions, which you turn on in System Settings, Privacy and
 
 Until each one is on, the app's window shows a line saying what doesn't work yet, with a button that asks macOS and opens the right page of System Settings. After you turn on Screen Recording, click Quit and Reopen when macOS offers it: the app sees the change only after it starts again.
 
+Drag the app from the disk image to Applications, and open it from there, before you turn on Settings, Start when I sign in. Started from the disk image, it would point at a disk that's gone after a restart, so it says to move it first and leaves the setting off.
+
 ## Privacy
 
 - No account and no telemetry.
@@ -88,7 +92,9 @@ A Mac app has no console, so give the self-test a file to write to: `open -n "/A
 
 ### The Windows app and installer
 
-`scripts\build_windows.ps1` builds the app folder, its zip and the installer into `dist\`, and prints the SHA-256 of each. Run it in PowerShell 7 (`pwsh`). It needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e --scope user`). It signs the files with Azure Artifact Signing when that's set up (see `scripts\sign_windows.ps1`), and skips signing otherwise.
+`scripts\build_windows.ps1` builds the app folder, its zip and the installer into `dist\`, and prints the SHA-256 of each. Run it in PowerShell 7 (`pwsh`). It needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e --scope user`). It installs its Python packages from `packaging\windows\requirements-lock.txt`, which pins every file by its hash. After you change `requirements.txt` or `packaging\windows\build-requirements.txt`, remake the lock with the uv command at its top; the build stops while they disagree. Every build starts the new app once with `--smoke` and stops unless it answers ok.
+
+A plain build signs the files with Azure Artifact Signing when that's set up (see `scripts\sign_windows.ps1`), and skips signing otherwise. For a release, add `-Release`: it starts from a new build venv and stops unless the app and the installer carry a valid signature. `-Release -AllowUnsigned` makes an unsigned release on purpose and says RELEASE IS UNSIGNED; Windows warns whoever runs an unsigned app.
 
 ### The Mac app and disk image
 
