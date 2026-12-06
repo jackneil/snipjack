@@ -253,6 +253,19 @@ def combo_codes(combo, keys=None):
     return flags, code
 
 
+def moved_hotkeys(held, wanted):
+    """The actions whose hotkey has to move: held and wanted are {action: (modifiers, key code)},
+    now and in the new layout. Hotkeys.relayout lets all of them go before taking any new key, so
+    two that swap keys can both move.
+
+    >>> qwerty, azerty = {"pick": (6144, 0x00), "again": (6144, 0x0C), "text": (6144, 0x11)}, {"a": 0x0C, "q": 0x00}
+    >>> combos = {"pick": "ctrl+alt+a", "again": "ctrl+alt+q", "text": "ctrl+alt+t"}
+    >>> moved_hotkeys(qwerty, {action: combo_codes(combo, azerty) for action, combo in combos.items()})
+    ['again', 'pick']
+    """
+    return sorted(action for action, codes in wanted.items() if held.get(action) != codes)
+
+
 def keysym_for(keysym, keycode, chars=None):
     """The keysym a key press in the Change window stands for: Tk's own when the app can use it.
     Otherwise (Option makes letters into symbols, Shift makes digits into signs, and a layout can
@@ -1383,6 +1396,11 @@ class Hotkeys:
             mods, code = combo_codes(combo, _layout_keys() if keys is None else keys)
         except ValueError:
             return f'"{combo}" is not a shortcut this app can use.'
+        return self._hold(action, combo, mods, code)
+
+    def _hold(self, action, combo, mods, code):
+        """Register these Carbon modifiers and key code as action's hotkey (for combo); a plain
+        reason when that can't be done."""
         import quickmachotkey as q
         from quickmachotkey._MinimalHIToolbox import GetEventDispatcherTarget, RegisterEventHotKey
         q.registrationCounter += 1
@@ -1410,24 +1428,30 @@ class Hotkeys:
 
     def relayout(self):
         """The input source changed: read the layout again and move each hotkey whose letter or digit
-        sits on another key now, the new key first; when it can't be had, the old one stays and the
-        log says why."""
+        sits on another key now. All the moving ones are let go first, since two of them can swap
+        keys (Control+Option+A and Control+Option+Q between QWERTY and AZERTY) and neither new key
+        is free while the other holds it. One whose new key can't be had goes back on its old key,
+        and the log says why."""
         _layout.clear()
         keys = _layout_keys()
-        for action, combo in list(self._combos.items()):
+        wanted = {}
+        for action, combo in self._combos.items():
             try:
-                codes = combo_codes(combo, keys)
+                wanted[action] = combo_codes(combo, keys)
             except ValueError:
-                continue
-            if codes == self._codes.get(action):
-                continue
-            old = self._held.get(action)
-            problem = self._register(action, combo, keys)
+                pass
+        moving = [action for action in moved_hotkeys(self._codes, wanted) if action in self._held]
+        before = {action: self._codes[action] for action in moving}
+        for action in moving:
+            self._release(self._held.pop(action))
+            self._codes.pop(action, None)
+        for action in moving:
+            combo = self._combos[action]
+            problem = self._hold(action, combo, *wanted[action])
             if problem:
                 log.warning(f"the keyboard layout changed, and {combo} stays on its old key: {problem}")
-                continue
-            if old is not None:
-                self._release(old)
+                if self._hold(action, combo, *before[action]):
+                    log.error(f"{combo} couldn't go back on its old key either, so it's off until it's set again")
 
     def _release(self, held):
         import quickmachotkey as q
