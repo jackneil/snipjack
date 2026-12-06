@@ -39,6 +39,28 @@ NAMED_KEYS = {"space": "Space", "enter": "Enter", "tab": "Tab", "esc": "Esc", "i
 _KEY_ALIASES = {"return": "enter", "escape": "esc", "del": "delete", "ins": "insert",
                 "pgup": "pageup", "pgdn": "pagedown"}
 _INSTANCE_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+_MAC_WORDS = False  # set_mac_words(True) on a Mac, once, as the app starts
+
+
+def set_mac_words(on):
+    """Name keys and the menu bar the Mac's way (Control, Option, menu bar icon) in every message
+    from here on, or Windows' way (the default).
+
+    >>> set_mac_words(True); display_hotkey("ctrl+alt+a"); set_mac_words(False); display_hotkey("ctrl+alt+a")
+    'Control+Option+A'
+    'Ctrl+Alt+A'
+    """
+    global _MAC_WORDS
+    _MAC_WORDS = bool(on)
+
+
+def modifier_words(mac=None):
+    """The keys a shortcut has to hold, in words.
+
+    >>> modifier_words(), modifier_words(mac=True)
+    ('Ctrl, Alt or Win', 'Control, Option or Command')
+    """
+    return "Control, Option or Command" if (_MAC_WORDS if mac is None else mac) else "Ctrl, Alt or Win"
 
 
 # ---- where things live ----
@@ -175,8 +197,8 @@ def format_hotkey(parsed):
     return "+".join(tuple(mods) + (key,))
 
 
-def display_hotkey(combo, mac=False):
-    """How a combo reads on screen: "Ctrl+Alt+A" (or "Control+Option+A" on a Mac).
+def display_hotkey(combo, mac=None):
+    """How a combo reads on screen: "Ctrl+Alt+A" (or "Control+Option+A" on a Mac, or with mac).
 
     >>> display_hotkey("ctrl+alt+a")
     'Ctrl+Alt+A'
@@ -188,7 +210,7 @@ def display_hotkey(combo, mac=False):
     'Control+Option+A'
     """
     mods, key = combo if isinstance(combo, tuple) else parse_hotkey(combo)
-    names = _MAC_MOD_NAMES if mac else _MOD_NAMES
+    names = _MAC_MOD_NAMES if (_MAC_WORDS if mac is None else mac) else _MOD_NAMES
     shown = NAMED_KEYS.get(key) or key.upper()
     return "+".join([names[m] for m in mods] + [shown])
 
@@ -242,7 +264,7 @@ def capture_combo(keysym, held):
     if key is None:
         return None, "That key can't be part of a shortcut. Try a letter, a number or F1 to F24."
     if not held & {"ctrl", "alt", "cmd"}:
-        return None, "Hold Ctrl, Alt or Win with the key."
+        return None, f"Hold {modifier_words()} with the key."
     return format_hotkey((tuple(m for m in MODIFIERS if m in held), key)), None
 
 
@@ -382,11 +404,14 @@ def shortcuts_hint(hotkeys):
     'From anywhere: Ctrl+Shift+F8 copies and pastes. The tray icon opens this window.'
     >>> shortcuts_hint({})
     'The tray icon opens this window.'
+    >>> set_mac_words(True); shortcuts_hint({"panel": "ctrl+alt+p"}); set_mac_words(False)
+    'Control+Option+P or the menu bar icon opens this window.'
     """
     parts = [f"{shown} {what}" for action, what in _HINT_WORDS
              if action in ACTIVE_HOTKEYS and (shown := _shown(hotkeys, action))]
     panel = _shown(hotkeys, "panel")
-    tail = f"{panel} or the tray icon opens this window." if panel else "The tray icon opens this window."
+    icon = "menu bar icon" if _MAC_WORDS else "tray icon"
+    tail = f"{panel} or the {icon} opens this window." if panel else f"The {icon} opens this window."
     return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
 
 
@@ -654,6 +679,47 @@ class OcrUnavailable(Exception):
     """Text can't be read on this computer; str() is the reason in plain words."""
 
 
+# ---- macOS permissions ----
+
+PERMISSION_NAMES = {"screen": "Screen Recording", "access": "Accessibility", "listen": "Input Monitoring"}
+_PERMISSION_LOSS = {"screen": "it can't see the screen: copying, Copy as text and watching don't work",
+                    "access": "it can't click or press keys for you: pasting doesn't work"}
+_PERMISSION_AFTER = {"screen": " Turn it on, then click Quit and Reopen.", "access": ""}  # macOS shows it only after a restart
+
+
+def permission_off(what):
+    """Why something didn't happen when macOS hasn't given the app a permission.
+
+    >>> permission_off("screen")
+    'Screen Recording is off for Jacked Magic Snipper. Turn it on with the button in its window.'
+    """
+    return f"{PERMISSION_NAMES[what]} is off for {APP_NAME}. Turn it on with the button in its window."
+
+
+def permission_line(what):
+    """The window's line while a permission is off: what doesn't work without it.
+
+    >>> permission_line("access")
+    "Accessibility is off, so it can't click or press keys for you: pasting doesn't work."
+    >>> permission_line("screen")
+    "Screen Recording is off, so it can't see the screen: copying, Copy as text and watching don't work. Turn it on, then click Quit and Reopen."
+    """
+    return f"{PERMISSION_NAMES[what]} is off, so {_PERMISSION_LOSS[what]}.{_PERMISSION_AFTER[what]}"
+
+
+class PermissionNeeded(Exception):
+    """macOS hasn't given the app a permission this needs. .what is "screen" or "access";
+    str() says so in plain words.
+
+    >>> str(PermissionNeeded("access"))
+    'Accessibility is off for Jacked Magic Snipper. Turn it on with the button in its window.'
+    """
+
+    def __init__(self, what):
+        self.what = what
+        super().__init__(permission_off(what))
+
+
 def ocr_scale(width, height, max_side=10000):
     """How much to scale a picture before reading text from it: small ones are doubled (the
     reader misses small print), ones past the reader's size limit are shrunk to fit.
@@ -914,7 +980,8 @@ def save_history(folder, image, text=None, now=None, keep=50):
     count = 2
     while (folder / f"{stem}.png").exists():
         stem, count = f"{base}-{count}", count + 1
-    image.save(folder / f"{stem}.png", "PNG")
+    dpi = image.info.get("dpi")  # a Retina grab says 144, so the clip copies back at its size on screen
+    image.save(folder / f"{stem}.png", "PNG", **({"dpi": dpi} if dpi else {}))
     if text and text.strip():
         (folder / f"{stem}.txt").write_text(text, encoding="utf-8")
     prune_history(folder, keep)
@@ -957,6 +1024,39 @@ def autostart_args(executable, frozen, instance="main", data_dir=None):
     if data_dir is not None:
         args += ["--data-dir", str(data_dir)]
     return args
+
+
+# ---- the icon ----
+
+def icon_image(size=256, watching=False):
+    """The app icon as a PIL picture: a blue tile with white crop corners, and with watching, a
+    red dot. Drawn on a 256 grid and scaled, so every size has the same shape.
+
+    >>> img = icon_image()
+    >>> img.size, img.getpixel((0, 0)), img.getpixel((128, 128)), img.getpixel((62, 62))
+    ((256, 256), (0, 0, 0, 0), (26, 95, 180, 255), (255, 255, 255, 255))
+    >>> icon_image(1024, watching=True).getpixel((784, 784))
+    (224, 27, 36, 255)
+    """
+    from PIL import Image, ImageDraw
+    k = size / 256
+
+    def s(v):
+        return int(round(v * k))
+    margin, arm, width = 62, 58, 24
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((s(8), s(8), s(256 - 8), s(256 - 8)), radius=s(52), fill=(26, 95, 180, 255))
+    half = width // 2
+    for x, y, dx, dy in ((margin, margin, 1, 1), (256 - margin, margin, -1, 1),
+                         (margin, 256 - margin, 1, -1), (256 - margin, 256 - margin, -1, -1)):
+        draw.rectangle([s(min(x - dx * half, x + dx * arm)), s(y - half),
+                        s(max(x - dx * half, x + dx * arm)), s(y + half)], fill="white")
+        draw.rectangle([s(x - half), s(min(y - dy * half, y + dy * arm)),
+                        s(x + half), s(max(y - dy * half, y + dy * arm))], fill="white")
+    if watching:
+        draw.ellipse((s(142), s(142), s(250), s(250)), fill=(224, 27, 36, 255), outline="white", width=s(12))
+    return img
 
 
 # ---- new versions ----

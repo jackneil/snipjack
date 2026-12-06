@@ -33,13 +33,20 @@ class App:
         self.root = root
         self.folder = Path(folder)
         self.settings_file = self.folder / core.SETTINGS_FILE
-        self.icon = self.folder / core.ICON_FILE
+        self.icon = plat.make_icon(self.folder)
         self.names = names
         self.events = queue.Queue()
         self.picking = False
         self.busy = False
         self.reshow = False
         self.canvas = None
+        self.canvas_origin = (0, 0)  # where self.canvas sits on the screen
+        self.overlay_tops = []  # the picker's windows, one per display where the OS needs that
+        self.shown_tops = []  # Show what's picked's windows, the same way
+        self.front = None  # the app that had the front before an overlay took it
+        self.ask_permission = plat.request_permission  # the self-test swaps this out: it never asks
+        self.permission_rows = {}
+        self.permission_texts = {}
         self.panel = None
         self.keys_label = None
         self.hotkeys = None
@@ -272,7 +279,7 @@ class App:
         inner = ttk.Frame(canvas, padding=px(6))
         canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
+        win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / plat.ui["wheel_step"]), "units"))
         self.history_win, self.history_inner = win, inner
         self._fill_history()
         win.focus_force()
@@ -360,6 +367,9 @@ class App:
         if box is None or spot is None or not target:
             self.show_panel("Pick an area and a paste spot first.")
             return
+        if not plat.permissions()["screen"]:
+            self.show_panel(f"Can't watch the area: {core.permission_off('screen')}")
+            return
         interval, _cooldown, threshold = core.watch_numbers(self.settings()["watch"])
         self.watching = True
         self.detector = core.ChangeDetector(threshold)
@@ -424,7 +434,11 @@ class App:
             self._watch_next(interval)
             return
         self._clear_flash()
-        image = plat.grab(box)
+        try:
+            image = plat.grab(box)
+        except core.PermissionNeeded as reason:
+            self.stop_watch(f"Stopped watching: {reason}")
+            return
         thumb = core.thumbnail(image)
         if self.detector.feed(thumb) and core.cooldown_over(self.watch_last, self.clock(), cooldown):
             self.paste(image=image, on_done=lambda pasted: self._watch_done(pasted, box, interval))
@@ -452,7 +466,11 @@ class App:
         if not self.watching:
             return
         self._clear_flash()
-        self.detector.sent(core.thumbnail(plat.grab(box)))
+        try:
+            self.detector.sent(core.thumbnail(plat.grab(box)))
+        except core.PermissionNeeded as reason:
+            self.stop_watch(f"Stopped watching: {reason}")
+            return
         self._watch_next(interval)
 
     def promote_later(self, tries=6):
@@ -480,8 +498,8 @@ class App:
         current = self.settings()["hotkeys"].get(action)
         ttk.Label(frame, text=f'Press the new shortcut for "{core.ACTION_NAMES[action]}".').grid(sticky="w")
         ttk.Label(frame, foreground="#666", wraplength=px(400),
-                  text="Hold Ctrl, Alt or Win and press a letter, a number or an F key. Esc keeps the old one.").grid(
-            sticky="w", pady=(px(4), px(8)))
+                  text=f"Hold {core.modifier_words()} and press a letter, a number or an F key. "
+                       "Esc keeps the old one.").grid(sticky="w", pady=(px(4), px(8)))
         self.capture_note = tk.StringVar(master=self.root, value=f"Now: {core.display_hotkey_or_off(current)}")
         ttk.Label(frame, textvariable=self.capture_note, foreground="#1a5fb4", wraplength=px(400)).grid(sticky="w")
         held = set()
@@ -491,14 +509,15 @@ class App:
             win.destroy()
 
         def press(event):
-            mod = core.modifier_for_keysym(event.keysym)
+            keysym = plat.event_keysym(event)
+            mod = core.modifier_for_keysym(keysym)
             if mod:
                 held.add(mod)
-            elif event.keysym == "Escape":
+            elif keysym == "Escape":
                 close()
                 self.status.set(f'"{core.ACTION_NAMES[action]}" keeps {core.display_hotkey_or_off(current)}.')
             else:
-                combo, problem = core.capture_combo(event.keysym, held)
+                combo, problem = core.capture_combo(keysym, held)
                 if problem:
                     self.capture_note.set(problem)
                 else:
@@ -507,7 +526,7 @@ class App:
             return "break"  # keep Alt and F10 away from Tk's menu keys
 
         def release(event):
-            held.discard(core.modifier_for_keysym(event.keysym))
+            held.discard(core.modifier_for_keysym(plat.event_keysym(event)))
             return "break"
 
         win.bind("<KeyPress>", press)
@@ -629,19 +648,26 @@ class App:
     # -- picking --
 
     def pick_area(self):
-        def chosen(box, shot, vx, vy):
+        def chosen(box, crop):
+            clip = None
             if box:
-                left, top, right, bottom = box
-                clip = shot.crop((left - vx, top - vy, right - vx, bottom - vy))
-                plat.image_to_clipboard(clip)
+                clip = crop(box)
+                if clip is not None:
+                    plat.image_to_clipboard(clip)
                 self.save(box=list(box))
-                self._remember(clip)
-            self._done("Area picked and copied." if box else "Cancelled.")
+                if clip is not None:
+                    self._remember(clip)
+            if not box:
+                self._done("Cancelled.")
+            elif clip is None:  # the screen couldn't be frozen, so there is nothing to copy yet
+                self._done(f"Area picked, but not copied: {core.permission_off('screen')}")
+            else:
+                self._done("Area picked and copied.")
         self.picking = True
         self._hide_panel_then(lambda: self.overlay("box", HINT_AREA, chosen))
 
     def pick_spot(self):
-        def chosen(point, shot, vx, vy):
+        def chosen(point, crop):
             if not point:
                 self._done("Cancelled.")
                 return
@@ -661,32 +687,36 @@ class App:
         return target
 
     def overlay(self, mode, hint, chosen):
-        """Freeze the screen; mode 'box' takes a dragged box, 'point' a click."""
+        """Freeze the screen; mode 'box' takes a dragged box, 'point' a click. One window covers
+        each of plat.overlay_screens() (all monitors at once on Windows, each display on a Mac).
+        chosen(result, crop) gets the box or point (None when cancelled); crop(box) is that box cut
+        from the frozen screen, or None when the screen couldn't be frozen."""
         self.picking = True
-        vx, vy, _, _ = plat.virtual_screen()
-        shot = plat.grab()
-        top = tk.Toplevel(self.root)
-        top.overrideredirect(True)
-        top.attributes("-topmost", True)
-        top.geometry(f"{shot.width}x{shot.height}+{vx}+{vy}")
-        canvas = tk.Canvas(top, width=shot.width, height=shot.height,
-                           highlightthickness=0, cursor="crosshair")
-        canvas.pack()
-        canvas.photo = ImageTk.PhotoImage(shot)
-        canvas.create_image(0, 0, image=canvas.photo, anchor="nw")
-        label = canvas.create_text(-vx + plat.primary_size()[0] // 2, -vy + 40,
-                                   fill="white", font=("Segoe UI", 13), text=hint)
-        x0, y0, x1, y1 = canvas.bbox(label)
-        canvas.tag_lower(canvas.create_rectangle(x0 - 12, y0 - 6, x1 + 12, y1 + 6,
-                                                 fill="#222", outline=""), label)
-        rect = canvas.create_rectangle(0, 0, 0, 0, outline="#ff2d55", width=2)
-        start = {}
+        frozen = plat.permissions()["screen"]
+        self.front = plat.remember_front()
+        hint_x, hint_y = plat.primary_size()[0] // 2, plat.ui["hint_y"]
+        start, state, info, tops = {}, {"done": False}, {}, []
+        self.overlay_tops = tops
+
+        def crop(box):
+            canvas = start.get("canvas")
+            if canvas is None or info[canvas][1] is None:
+                return None
+            (left, top_, _width, _height, scale), shot = info[canvas]
+            return shot.crop(tuple(round((v - o) * scale) for v, o in zip(box, (left, top_, left, top_))))
 
         def finish(result):
-            top.destroy()
+            if state["done"]:
+                return
+            state["done"] = True
+            for top in tops:
+                top.destroy()
+            self.overlay_tops = []
             self.canvas = None
+            if not self.reshow:
+                plat.return_front(self.front)
             try:
-                chosen(result, shot, vx, vy)
+                chosen(result, crop)
             except Exception:
                 log.error(traceback.format_exc())
                 self._done(WENT_WRONG)
@@ -694,32 +724,69 @@ class App:
         def theirs(event):
             return self.testing and not event.send_event
 
-        def press_(event):
+        def inside(event, canvas, edge=0):
+            width, height = info[canvas][0][2:4]
+            return min(max(event.x, 0), width - 1 + edge), min(max(event.y, 0), height - 1 + edge)
+
+        def press_(event, canvas, rect, origin):
             if theirs(event):
                 return
-            start.update(x=event.x, y=event.y)
+            start.clear()
+            start.update(x=event.x, y=event.y, canvas=canvas, rect=rect, origin=origin)
             if mode == "box":
                 canvas.coords(rect, event.x, event.y, event.x, event.y)
 
-        def drag(event):
-            if start and mode == "box" and not theirs(event):
-                canvas.coords(rect, start["x"], start["y"], event.x, event.y)
+        def drag(event, canvas):
+            if start.get("canvas") is canvas and mode == "box" and not theirs(event):
+                canvas.coords(start["rect"], start["x"], start["y"], *inside(event, canvas, edge=1))
 
-        def release(event):
-            if not start or theirs(event):
+        def release(event, canvas):
+            if start.get("canvas") is not canvas or theirs(event):
                 return
+            ox, oy = start["origin"]
             if mode == "point":
-                finish((event.x + vx, event.y + vy))
+                x, y = inside(event, canvas)
+                finish((x + ox, y + oy))
                 return
-            finish(core.drag_box((start["x"], start["y"]), (event.x, event.y), (vx, vy)))
+            finish(core.drag_box((start["x"], start["y"]), inside(event, canvas, edge=1), (ox, oy)))
 
-        canvas.bind("<ButtonPress-1>", press_)
-        canvas.bind("<Motion>", drag)
-        canvas.bind("<ButtonRelease-1>", release)
-        canvas.bind("<ButtonPress-3>", lambda e: None if theirs(e) else finish(None))
-        top.bind("<Escape>", lambda e: None if theirs(e) else finish(None))
-        top.focus_force()
-        self.canvas = canvas
+        main = None
+        for screen in plat.overlay_screens():
+            left, top_y, width, height, _scale = screen
+            shot = plat.grab((left, top_y, left + width, top_y + height)) if frozen else None
+            top = tk.Toplevel(self.root)
+            plat.overlay_window(top, "pick")
+            top.geometry(f"{width}x{height}+{left}+{top_y}")
+            canvas = tk.Canvas(top, width=width, height=height, highlightthickness=0, cursor="crosshair",
+                               bg="black")
+            canvas.pack()
+            info[canvas] = (screen, shot)
+            if shot is not None:  # on a Retina display the picture has more pixels than the window has points
+                seen = shot if shot.size == (width, height) else shot.resize((width, height), Image.Resampling.BILINEAR)
+                canvas.photo = ImageTk.PhotoImage(seen)
+                canvas.create_image(0, 0, image=canvas.photo, anchor="nw")
+            else:
+                top.attributes("-alpha", 0.35)
+            hx, hy = hint_x - left, hint_y - top_y
+            if 0 <= hx < width and 0 <= hy < height:
+                label = canvas.create_text(hx, hy, fill="white", font=(plat.ui["font"], plat.ui["hint_size"]),
+                                           text=hint)
+                x0, y0, x1, y1 = canvas.bbox(label)
+                canvas.tag_lower(canvas.create_rectangle(x0 - 12, y0 - 6, x1 + 12, y1 + 6,
+                                                         fill="#222", outline=""), label)
+            rect = canvas.create_rectangle(0, 0, 0, 0, outline="#ff2d55", width=2)
+            canvas.bind("<ButtonPress-1>", lambda e, c=canvas, r=rect, o=(left, top_y): press_(e, c, r, o))
+            canvas.bind("<Motion>", lambda e, c=canvas: drag(e, c))
+            canvas.bind("<ButtonRelease-1>", lambda e, c=canvas: release(e, c))
+            for button in plat.ui["cancel_buttons"]:
+                canvas.bind(button, lambda e: None if theirs(e) else finish(None))
+            top.bind("<Escape>", lambda e: None if theirs(e) else finish(None))
+            plat.overlay_shown(top, screen, "pick")
+            tops.append(top)
+            if main is None or (left <= 0 < left + width and top_y <= 0 < top_y + height):
+                main = (top, canvas, (left, top_y))
+        main[0].focus_force()
+        self.canvas, self.canvas_origin = main[1], main[2]
 
     # -- copying and pasting --
 
@@ -731,7 +798,11 @@ class App:
         self.busy = True
 
         def copy():
-            image = plat.grab(box)
+            try:
+                image = plat.grab(box)
+            except core.PermissionNeeded as reason:
+                self._done(f"Didn't copy: {reason}")
+                return
             plat.image_to_clipboard(image)
             self.flash(box)
             self._remember(image)
@@ -747,7 +818,11 @@ class App:
         self.busy = True
 
         def read():
-            image = plat.grab(box)
+            try:
+                image = plat.grab(box)
+            except core.PermissionNeeded as reason:
+                self._done(f"Couldn't copy the text: {reason}")
+                return
             try:
                 text = plat.ocr(image)
             except core.OcrUnavailable as reason:
@@ -793,15 +868,22 @@ class App:
             return
         if not self._paste_window(job):
             return
+        if not plat.permissions()["access"]:
+            self._paste_end(job, f"Didn't paste: {core.permission_off('access')}", alert=True)
+            return
         if job.image is None:
-            job.image = plat.grab(job.box)
+            try:
+                job.image = plat.grab(job.box)
+            except core.PermissionNeeded as reason:
+                self._paste_end(job, f"Didn't paste: {reason}", alert=True)
+                return
         plat.image_to_clipboard(job.image)
         if job.remember:
             self._remember(job.image)
         job.back = plat.cursor()
         self.trace.update(back=job.back, click=job.point)
         if not plat.click(*job.point):
-            self._paste_end(job, "Didn't paste: Windows refused the click.", alert=True)
+            self._paste_end(job, plat.ui["click_refused"], alert=True)
             return
         self.root.after(200, lambda: self._paste_step(job, "image"))
 
@@ -830,9 +912,8 @@ class App:
 
     def own_windows(self):
         """Ids of this app's own windows, which a paste never goes to."""
-        mine = [self.panel, self.capture, self.shown, self.history_win,
-                self.canvas.winfo_toplevel() if self.canvas else None]
-        return {int(w.wm_frame(), 16) for w in mine if w is not None and w.winfo_exists()}
+        mine = [self.panel, self.capture, self.history_win, *self.overlay_tops, *self.shown_tops]
+        return {plat.tk_window_id(w) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):
         """The paste spot as it is now, following its window when that window can be found."""
@@ -901,7 +982,10 @@ class App:
         if alert:
             plat.beep()
             self.reshow = True
+        reshown = self.reshow
         self._done(status)
+        if reshown and job.pasted and plat.ui["hand_back"]:
+            plat.activate(job.window, timeout=0.5)  # showing the window again took the front from the paste's
         if job.on_done:
             job.on_done(job.pasted)
 
@@ -919,47 +1003,56 @@ class App:
         self._hide_panel_then(lambda: self._draw_picks(box, spot, target, seconds), rects=rects)
 
     def _draw_picks(self, box, spot, target, seconds):
-        vx, vy, vw, vh = plat.virtual_screen()
-        key = "#010203"  # this color is see-through and click-through
-        top = tk.Toplevel(self.root)
-        top.overrideredirect(True)
-        top.attributes("-topmost", True)
-        top.attributes("-transparentcolor", key)
-        top.geometry(f"{vw}x{vh}+{vx}+{vy}")
-        canvas = tk.Canvas(top, width=vw, height=vh, bg=key, highlightthickness=0)
-        canvas.pack()
         red, blue = "#e01b4c", "#1a5fb4"
+        self.front = plat.remember_front()
+        tops = []
+        for screen in plat.overlay_screens():
+            vx, vy, vw, vh, _scale = screen
+            top = tk.Toplevel(self.root)
+            key = plat.overlay_window(top, "show")  # this color is see-through and click-through
+            top.geometry(f"{vw}x{vh}+{vx}+{vy}")
+            canvas = tk.Canvas(top, width=vw, height=vh, bg=key, highlightthickness=0)
+            canvas.pack()
 
-        def tag(x, y, text, color, anchor):
-            label = canvas.create_text(x, y, text=text, fill="white", font=("Segoe UI", 12, "bold"), anchor=anchor)
-            x0, y0, x1, y1 = canvas.bbox(label)
-            canvas.tag_lower(canvas.create_rectangle(x0 - 8, y0 - 4, x1 + 8, y1 + 4, fill=color, outline=""), label)
+            def tag(x, y, text, color, anchor, canvas=canvas):
+                label = canvas.create_text(x, y, text=text, fill="white", anchor=anchor,
+                                           font=(plat.ui["font"], plat.ui["tag_size"], "bold"))
+                x0, y0, x1, y1 = canvas.bbox(label)
+                canvas.tag_lower(canvas.create_rectangle(x0 - 8, y0 - 4, x1 + 8, y1 + 4, fill=color, outline=""),
+                                 label)
 
-        if box:
-            left, top_, right, bottom = box[0] - vx, box[1] - vy, box[2] - vx, box[3] - vy
-            canvas.create_rectangle(left - 3, top_ - 3, right + 3, bottom + 3, outline=red, width=4)
-            above = top_ > 40
-            tag(left - 3, top_ - 10 if above else bottom + 10, "Copies from here", red, "sw" if above else "nw")
-        if spot:
-            x, y = spot[0] - vx, spot[1] - vy
-            canvas.create_oval(x - 20, y - 20, x + 20, y + 20, outline=blue, width=4)
-            canvas.create_line(x - 32, y, x - 8, y, fill=blue, width=3)
-            canvas.create_line(x + 8, y, x + 32, y, fill=blue, width=3)
-            canvas.create_line(x, y - 32, x, y - 8, fill=blue, width=3)
-            canvas.create_line(x, y + 8, x, y + 32, fill=blue, width=3)
-            right_side = x + 460 < vw
-            tag(x + 28 if right_side else x - 28, y - 28, f"Pastes here: {core.describe(target)}", blue,
-                "sw" if right_side else "se")
-        self.shown = top
+            if box:
+                left, top_, right, bottom = box[0] - vx, box[1] - vy, box[2] - vx, box[3] - vy
+                canvas.create_rectangle(left - 3, top_ - 3, right + 3, bottom + 3, outline=red, width=4)
+                above = top_ > 40
+                tag(left - 3, top_ - 10 if above else bottom + 10, "Copies from here", red, "sw" if above else "nw")
+            if spot:
+                x, y = spot[0] - vx, spot[1] - vy
+                canvas.create_oval(x - 20, y - 20, x + 20, y + 20, outline=blue, width=4)
+                canvas.create_line(x - 32, y, x - 8, y, fill=blue, width=3)
+                canvas.create_line(x + 8, y, x + 32, y, fill=blue, width=3)
+                canvas.create_line(x, y - 32, x, y - 8, fill=blue, width=3)
+                canvas.create_line(x, y + 8, x, y + 32, fill=blue, width=3)
+                right_side = x + 460 < vw
+                tag(x + 28 if right_side else x - 28, y - 28, f"Pastes here: {core.describe(target)}", blue,
+                    "sw" if right_side else "se")
+            plat.overlay_shown(top, screen, "show")
+            tops.append((top, canvas))
+        first = tops[0][0]
+        self.shown, self.shown_tops = first, [top for top, _canvas in tops]
 
         def close(_event=None):
-            if self.shown is top:
-                self.shown = None
-                top.destroy()
+            if self.shown is first:
+                self.shown, self.shown_tops = None, []
+                for top, _canvas in tops:
+                    top.destroy()
+                if not self.reshow:
+                    plat.return_front(self.front)
                 self._done("Red box: copies from there. Blue ring: pastes there.")
 
-        canvas.bind("<Button-1>", close)
-        top.bind("<Escape>", close)
+        for top, canvas in tops:
+            canvas.bind("<Button-1>", close)
+            top.bind("<Escape>", close)
         self.root.after(int(seconds * 1000), close)
 
     def flash(self, box, text=None):
@@ -1004,6 +1097,30 @@ class App:
             self.watch_label.grid()
         else:
             self.watch_label.grid_remove()
+        if self.permission_rows:
+            granted = plat.permissions()
+            for what, row in self.permission_rows.items():
+                self.permission_texts[what].set(core.permission_line(what))
+                if granted[what]:
+                    row.grid_remove()
+                else:
+                    row.grid()
+
+    def turn_on(self, what):
+        """Ask macOS for a permission (the window's button), then keep the lines up to date while
+        the window is open: the switch is flipped in System Settings, not here."""
+        self.ask_permission(what)
+        later = " Then click Quit and Reopen." if what == "screen" else ""
+        self.status.set(f"Turn on {core.PERMISSION_NAMES[what]} for {APP_NAME} in System Settings.{later}")
+        self._refresh_panel()
+        self._recheck_permissions()
+
+    def _recheck_permissions(self, tries=90):
+        if self.panel is None or self.panel.state() != "normal" or tries <= 0:
+            return
+        self._refresh_panel()
+        if not all(plat.permissions()[what] for what in self.permission_rows):
+            self.root.after(2000, lambda: self._recheck_permissions(tries - 1))
 
     def save_options(self, *_):
         delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
@@ -1029,7 +1146,7 @@ class App:
 
     def ui_scale(self):
         """1.0 at 100 percent display scaling, 2.0 at 200 percent."""
-        return float(self.root.tk.call("tk", "scaling")) * 72 / 96
+        return float(self.root.tk.call("tk", "scaling")) * 72 / plat.ui["base_dpi"]
 
     def px(self, n):
         """A layout size in pixels, grown with the display scaling."""
@@ -1069,6 +1186,16 @@ class App:
             row=2, column=0, sticky="w", pady=(px(8), 0))
         self.keys_label = ttk.Label(outer, textvariable=self.keys_text, foreground="#b3681c", wraplength=wrap)
         self.keys_label.grid(row=3, column=0, sticky="w", pady=(px(4), 0))
+        self.permission_rows = {}
+        if plat.ui["permission_lines"]:  # macOS: a line and a button for each permission that's off
+            for row, what in enumerate(("screen", "access"), start=4):
+                frame = ttk.Frame(outer)
+                frame.grid(row=row, column=0, sticky="we", pady=(px(6), 0))
+                text = self.permission_texts.setdefault(what, tk.StringVar(master=self.root))
+                ttk.Label(frame, textvariable=text, foreground="#b42318", wraplength=px(380)).pack(side="left")
+                ttk.Button(frame, text=f"Turn on {core.PERMISSION_NAMES[what]}",
+                           command=lambda w=what: self.turn_on(w)).pack(side="right", padx=(px(10), 0))
+                self.permission_rows[what] = frame
         self.panel = p
         self._refresh_panel()
         p.update_idletasks()
@@ -1130,8 +1257,9 @@ class App:
             ttk.Button(f, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
                 row=row, column=2, sticky="e", padx=(px(8), 0))
         ttk.Label(f, foreground="#666", wraplength=wrap,
-                  text="These work from any app. Change one, then press the new keys while holding Ctrl, Alt "
-                       "or Win. If another app already uses those keys, the old shortcut stays.").grid(
+                  text=f"These work from any app. Change one, then press the new keys while holding "
+                       f"{core.modifier_words()}. If another app already uses those keys, the old shortcut "
+                       "stays.").grid(
             row=len(core.ACTIVE_HOTKEYS), column=0, columnspan=3, sticky="w", pady=(px(12), 0))
 
     def _tab_history(self, f, wrap):
@@ -1152,7 +1280,7 @@ class App:
         on, keep = core.history_options(self.settings())
         self.history_on_var.set(on)
         self.history_keep_var.set(str(keep))
-        ttk.Label(f, text="Clip history", font=("Segoe UI", 9, "bold")).grid(
+        ttk.Label(f, text="Clip history", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(
             row=5, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
         ttk.Checkbutton(f, text="Keep a history of clips", variable=self.history_on_var,
                         command=self.save_history_options).grid(row=6, column=0, columnspan=3, sticky="w")
@@ -1164,7 +1292,7 @@ class App:
             keep_spin.bind(event, self.save_history_options)
         ttk.Label(f, text="clips").grid(row=7, column=2, sticky="w")
         self.updates_var.set(bool(self.settings()["updates"].get("check")))
-        ttk.Label(f, text="This app", font=("Segoe UI", 9, "bold")).grid(
+        ttk.Label(f, text="This app", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(
             row=8, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
         ttk.Checkbutton(f, text="Check for new versions", variable=self.updates_var,
                         command=self.save_update_options).grid(row=9, column=0, columnspan=3, sticky="w")
@@ -1180,7 +1308,7 @@ class App:
         self.watch_vars["interval"].set(f"{interval:g}")
         self.watch_vars["cooldown"].set(f"{cooldown:g}")
         self.watch_vars["percent"].set(f"{threshold * 100:g}")
-        ttk.Label(f, text="Watching the area", font=("Segoe UI", 9, "bold")).grid(
+        ttk.Label(f, text="Watching the area", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w")
         for row, (before, key, low, high, step, after) in enumerate((
                 ("Look at it every", "interval", 1, 3600, 1, "seconds"),

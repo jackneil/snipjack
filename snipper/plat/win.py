@@ -96,6 +96,35 @@ Starting at sign-in
     autostart_enabled(name) -> bool
                                   True when the entry called name is there.
 
+What the app's windows need to know (Windows keeps its old behavior: one overlay over all
+monitors, no permissions to ask for, nothing to hand back)
+    ui                            A dict: font, heading_size, hint_size, tag_size, base_dpi (where
+                                  Tk's scaling is 100 percent), wheel_step, paste_key (the Tk event
+                                  a paste keystroke arrives as), cancel_buttons, hint_y, click_refused,
+                                  os_name, and the flags mac_words, permission_lines (the window shows
+                                  a line and a button per missing permission), hand_back (Tk takes the
+                                  front whenever it shows a window, so give it back after a paste) and
+                                  display_scaling (Tk's scaling follows the display's, so text grows
+                                  with it).
+    tk_started(root, on_quit=None, on_reopen=None)
+                                  Tk is up; on_quit and on_reopen are for the OS's quit and reopen
+                                  requests where it sends them.
+    permissions() -> dict         {"screen", "access", "listen"}: True where the OS lets the app copy
+                                  the screen, click and press keys, and watch clicks. Never asks.
+    request_permission(what)      Ask the OS for one of those (the only function that asks).
+    tk_window_id(toplevel)        A Tk window's id, as window_at and foreground_window give ids.
+    own_window_class() -> str     The "cls" window_at reports for this app's own windows.
+    overlay_screens()             [(left, top, width, height, scale)]: one overlay window for each.
+    pixel_size(rect) -> (w, h)    The size in pixels of a grab of rect.
+    overlay_window(top, kind)     Before the first map: make top a borderless overlay, kind "pick"
+                                  (takes keys) or "show" (see-through); returns the background
+                                  color its canvas must use (None for "pick").
+    overlay_shown(top, screen, kind)
+                                  After building it: put the overlay exactly over that screen.
+    event_keysym(event) -> str    The keysym a key press in the Change window stands for.
+    remember_front() -> token     The app in front now, to hand the front back to after an overlay.
+    return_front(token)           Hand it back, when this app still holds the front.
+
 Self-test helpers (a platform may leave these out; the self-test then fails the checks that
 need them and says the helper is missing, so a gap never passes quietly)
     watch_clicks()                A `with` block whose .presses lists the screen point of every
@@ -129,10 +158,22 @@ __all__ = [
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled",
+    "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
+    "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
+    "remember_front", "return_front",
     "watch_clicks",
 ]
 
 log = logging.getLogger("snipper")
+
+ui = {
+    "font": "Segoe UI", "heading_size": 9, "hint_size": 13, "tag_size": 12,
+    "base_dpi": 96,  # the dpi at which Tk's scaling means 100 percent
+    "wheel_step": 120,  # a mouse wheel notch, in <MouseWheel> delta
+    "paste_key": "<Control-v>", "cancel_buttons": ("<ButtonPress-3>",), "hint_y": 40,
+    "click_refused": "Didn't paste: Windows refused the click.", "os_name": "Windows",
+    "mac_words": False, "permission_lines": False, "hand_back": False, "display_scaling": True,
+}
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1135,23 +1176,9 @@ def make_icon(folder, watching=False):
     path = Path(folder) / (core.WATCH_ICON_FILE if watching else core.ICON_FILE)
     if path.exists():
         return path
-    from PIL import ImageDraw
-    size, margin, arm, width = 256, 62, 58, 24
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=52, fill=(26, 95, 180, 255))
-    half = width // 2
-    for x, y, dx, dy in ((margin, margin, 1, 1), (size - margin, margin, -1, 1),
-                         (margin, size - margin, 1, -1), (size - margin, size - margin, -1, -1)):
-        draw.rectangle([min(x - dx * half, x + dx * arm), y - half,
-                        max(x - dx * half, x + dx * arm), y + half], fill="white")
-        draw.rectangle([x - half, min(y - dy * half, y + dy * arm),
-                        x + half, max(y - dy * half, y + dy * arm)], fill="white")
-    if watching:
-        draw.ellipse((142, 142, 250, 250), fill=(224, 27, 36, 255), outline="white", width=12)
     path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(path, format="ICO", sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40),
-                                        (48, 48), (64, 64), (256, 256)])
+    core.icon_image(256, watching).save(path, format="ICO", sizes=[(16, 16), (20, 20), (24, 24), (32, 32),
+                                                                   (40, 40), (48, 48), (64, 64), (256, 256)])
     return path
 
 
@@ -1230,3 +1257,81 @@ def promote_tray_icon(tooltip):
             except OSError:
                 continue
     return found
+
+
+# ---- what the app's windows need to know ----
+
+def tk_started(root, on_quit=None, on_reopen=None):
+    """Tk is up. Windows needs nothing more: the tray menu's Quit is the only way to quit."""
+
+
+def permissions():
+    """Windows asks nothing of the user for copying the screen, clicking or pressing keys.
+
+    >>> permissions()
+    {'screen': True, 'access': True, 'listen': True}
+    """
+    return {"screen": True, "access": True, "listen": True}
+
+
+def request_permission(what):
+    """Nothing to ask for on Windows."""
+    return True
+
+
+def tk_window_id(toplevel):
+    """A Tk toplevel's id as window_at gives it: the handle of its frame window."""
+    return int(toplevel.wm_frame(), 16)
+
+
+def own_window_class():
+    """The class Tk gives its top-level windows on Windows.
+
+    >>> own_window_class()
+    'TkTopLevel'
+    """
+    return "TkTopLevel"
+
+
+def overlay_screens():
+    """One overlay over all the monitors together, at scale 1 (pixels are the coordinates)."""
+    return [(*virtual_screen(), 1.0)]
+
+
+def pixel_size(rect):
+    """The size in pixels of a grab of rect: the rect's own size here.
+
+    >>> pixel_size((10, 20, 330, 260))
+    (320, 240)
+    """
+    return rect[2] - rect[0], rect[3] - rect[1]
+
+
+def overlay_window(top, kind):
+    """Make top a borderless window over everything, before it shows; "show" ones are see-through
+    where they're painted the color this returns (and click-through there)."""
+    top.overrideredirect(True)
+    top.attributes("-topmost", True)
+    if kind == "show":
+        key = "#010203"
+        top.attributes("-transparentcolor", key)
+        return key
+    return None
+
+
+def overlay_shown(top, screen, kind):
+    """Nothing to fix after the fact on Windows: the geometry and -topmost already hold."""
+
+
+def event_keysym(event):
+    """Tk's keysym is the key on Windows."""
+    return event.keysym
+
+
+def remember_front():
+    """Windows gives the front back by itself when an overlay closes."""
+    return None
+
+
+def return_front(token):
+    """See remember_front."""

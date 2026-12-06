@@ -8,6 +8,11 @@ events while the test runs; the paste checks do move the mouse and send Ctrl+V a
 always to the test's own windows.
 
 Sections run in order; --checks picks some of them. A watchdog ends the run if it hangs.
+
+On a Mac, a check that can't pass because macOS hasn't given the app a permission (Screen
+Recording, Accessibility) prints NEEDS instead of FAIL, naming it; whether a permission is on
+comes from macOS's own answer when the run starts, never from the check failing. The test never
+asks macOS for a permission.
 """
 import os
 import threading
@@ -23,6 +28,7 @@ SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message
             "autostart", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
+SMALL_MAC = (1280, 800)  # the smallest screen macOS 12 runs on, in points
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
                 "panel": "ctrl+alt+shift+f9", "text": "ctrl+alt+shift+f10", "watch": "ctrl+alt+shift+f11"}
 HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
@@ -41,7 +47,7 @@ class Target:
         self.text = tk.Text(self.win)
         self.text.pack(fill="both", expand=True)
         self.pastes, self.enters, self.clicks = [], [], []
-        self.text.bind("<Control-v>", self._paste)
+        self.text.bind(plat.ui["paste_key"], self._paste)
         self.text.bind("<Return>", self._enter)
         self.text.bind("<Button-1>", lambda e: self.clicks.append((e.x_root, e.y_root)), add="+")
 
@@ -96,7 +102,7 @@ class Source:
         self.win.title("Jacked Magic Snipper self-test source")
         self.win.attributes("-topmost", True)
         self.win.geometry(geometry)
-        self.label = tk.Label(self.win, text="Magic Snipper 123", font=("Segoe UI", 30), bg="white", fg="black")
+        self.label = tk.Label(self.win, text="Magic Snipper 123", font=(plat.ui["font"], 30), bg="white", fg="black")
         self.label.pack(fill="both", expand=True)
 
     def box(self):
@@ -111,16 +117,27 @@ class SelfTest:
     def __init__(self, root, app, shot_path=None, only=None):
         self.root, self.app, self.shot_path = root, app, shot_path
         self.only = [s.strip() for s in only.split(",") if s.strip()] if only else None
-        self.results = []
+        self.results = []  # "pass", "needs" or "fail", one for each check
+        self.granted = plat.permissions()  # macOS's own answer, asked once, never by asking the user
         self.target = None
         self.source = None
         self.helpers = []  # hotkey threads and windows to take down at the end
 
     # -- the basics --
 
-    def check(self, name, ok, detail=""):
-        self.results.append(bool(ok))
-        print(("PASS " if ok else "FAIL ") + name + ("" if ok else f" ({detail})"), flush=True)
+    def check(self, name, ok, detail="", needs=()):
+        """One line for each check, every run: PASS; NEEDS when it failed and a permission it needs
+        is off; FAIL otherwise."""
+        off = [core.PERMISSION_NAMES[what] for what in needs if not self.granted.get(what, True)]
+        if ok:
+            self.results.append("pass")
+            print("PASS " + name, flush=True)
+        elif off:
+            self.results.append("needs")
+            print(f"NEEDS {name} ({core.join_words(off)} off)", flush=True)
+        else:
+            self.results.append("fail")
+            print(f"FAIL {name} ({detail})", flush=True)
 
     def pump(self, seconds, until=lambda: False):
         end = time.time() + seconds
@@ -129,8 +146,17 @@ class SelfTest:
             time.sleep(0.02)
 
     def shot(self, suffix, rect):
-        if self.shot_path:
+        if self.shot_path and self.granted["screen"]:
             plat.grab(rect).save(self.shot_path.replace(".png", f"{suffix}.png"))
+
+    def right_x(self, width):
+        """An x for a test window at the right of the main screen, 1500 where the screen is wide enough."""
+        return min(1500, plat.primary_size()[0] - width - 20)
+
+    def pixels(self, rect):
+        """The size in pixels of the picture of rect, which is its size in points times the
+        display's scale on a Mac (Retina doubles it)."""
+        return plat.pixel_size(tuple(rect))
 
     def window_shot(self, suffix, win):
         left, top = win.winfo_rootx() - 8, win.winfo_rooty() - 32
@@ -144,7 +170,7 @@ class SelfTest:
 
     def ensure_source(self):
         if self.source is None:
-            self.source = Source(self.root, "460x160+1500+150")
+            self.source = Source(self.root, f"460x160+{self.right_x(460)}+150")
             self.helpers.append(self.source.win)
             self.pump(0.5)
         return self.source
@@ -178,9 +204,12 @@ class SelfTest:
         app = self.app
         app.testing = True
         app.save(hotkeys=dict(app.settings()["hotkeys"], **TEST_HOTKEYS))
+        app.ask_permission = lambda what: None  # the test never asks macOS for anything
         app.start_background()
         saved_text = plat.clipboard_text()
         try:
+            if plat.ui["hand_back"]:
+                self.front_check()
             for name in SECTIONS:
                 if self.only is None or name in self.only:
                     try:
@@ -197,8 +226,30 @@ class SelfTest:
         if hasattr(plat, "autostart_enabled") and plat.autostart_enabled(app.names["autostart"]):
             plat.autostart(False, app.names["autostart"])
             self.check("the self-test left no sign-in entry behind", False, app.names["autostart"])
-        print(f"{sum(self.results)} of {len(self.results)} checks passed", flush=True)
-        return 0 if self.results and all(self.results) else 1
+        passed, needs = self.results.count("pass"), self.results.count("needs")
+        tail = f", {needs} need a permission that is off" if needs else ""
+        print(f"{passed} of {len(self.results)} checks passed{tail}", flush=True)
+        return 0 if self.results and passed == len(self.results) else 1
+
+    def front_check(self):
+        """macOS lets an app take the front only when nothing holds it (a system alert can), and
+        half the checks need the front: say up front whether this run could have it."""
+        app = self.app
+        app.show_panel()
+        self.pump(2, until=lambda: plat.front_app()["pid"] == os.getpid())
+        front = plat.front_app()
+        self.check("this app can take the front", front["pid"] == os.getpid(), f"in front: {front['name']}")
+        if self.granted["access"] and front["pid"] == os.getpid():
+            # not a check: a posted F-key press may never reach a Carbon hotkey (a person's does)
+            app.panel.withdraw()
+            self.pump(0.3)
+            posted = plat.press_combo(TEST_HOTKEYS["panel"])
+            self.pump(2, until=lambda: app.panel.state() == "normal")
+            print(f"NOTE a posted {core.display_hotkey(TEST_HOTKEYS['panel'])} with fn held "
+                  f"{'reached' if app.panel.state() == 'normal' else 'did not reach'} its hotkey"
+                  f"{'' if posted else ' (the key was not posted)'}", flush=True)
+        app.panel.withdraw()
+        self.pump(0.3)
 
     def clean_up(self, saved_text):
         app = self.app
@@ -230,17 +281,20 @@ class SelfTest:
     def section_base(self):
         """The 20 checks the personal tool had, in its order."""
         app, check, pump = self.app, self.check, self.pump
-        vx, vy, _, _ = plat.virtual_screen()
+        screen, both = ("screen",), ("screen", "access")
         check("all the hotkeys register", not app.hotkeys.failed, f"{', '.join(app.hotkeys.failed)} taken")
         app.run("pick")
         pump(2, until=lambda: app.canvas is not None)
         pump(0.3)
+        vx, vy = app.canvas_origin
         app.canvas.event_generate("<ButtonPress-1>", x=200, y=150, sendevent=True)
         app.canvas.event_generate("<Motion>", x=400, y=300, sendevent=True)
         app.canvas.event_generate("<ButtonRelease-1>", x=520, y=390, sendevent=True)
         pump(0.2)
-        check("dragging a box copies it", plat.clipboard_image_size() == (320, 240), plat.clipboard_image_size())
         expected = (200 + vx, 150 + vy, 520 + vx, 390 + vy)
+        size = self.pixels(expected)
+        check("dragging a box copies it", plat.clipboard_image_size() == size, plat.clipboard_image_size(),
+              needs=screen)
         check("dragging a box remembers it", app.saved_box() == expected, app.saved_box())
         check("the picker closes after the drag", not app.picking)
 
@@ -248,10 +302,11 @@ class SelfTest:
         before = plat.foreground_window()
         app.hotkeys.fake("again")
         pump(3, until=lambda: plat.clipboard_image_size() is not None)
-        check("the copy hotkey copies the remembered box", plat.clipboard_image_size() == (320, 240),
-              plat.clipboard_image_size())
-        check("the flash shows", bool(app.last_flash))
-        check("the flash leaves focus where it was", plat.foreground_window() == before)
+        check("the copy hotkey copies the remembered box", plat.clipboard_image_size() == size,
+              plat.clipboard_image_size(), needs=screen)
+        check("the flash shows", bool(app.last_flash), needs=screen)
+        check("the flash leaves focus where it was", bool(app.last_flash) and plat.foreground_window() == before,
+              needs=screen)
         pump(0.4)
 
         target = self.ensure_target()
@@ -259,12 +314,13 @@ class SelfTest:
         app.run("spot")
         pump(2, until=lambda: app.canvas is not None)
         pump(0.3)
+        vx, vy = app.canvas_origin
         app.canvas.event_generate("<ButtonPress-1>", x=cx - vx, y=cy - vy, sendevent=True)
         app.canvas.event_generate("<ButtonRelease-1>", x=cx - vx, y=cy - vy, sendevent=True)
         pump(2, until=lambda: app.saved_spot()[0] is not None)
         spot, saved_target = app.saved_spot()
         check("clicking a spot remembers it", spot == (cx, cy), spot)
-        check("...and the window under it", bool(saved_target) and saved_target["cls"] == "TkTopLevel",
+        check("...and the window under it", bool(saved_target) and saved_target["cls"] == plat.own_window_class(),
               saved_target)
 
         app.save(enter=True, delay=0.4)
@@ -272,13 +328,13 @@ class SelfTest:
         plat.clear_clipboard()
         app.hotkeys.fake("paste")
         pump(4, until=lambda: target.enters and not app.busy)
-        check("the paste hotkey clicks the spot and pastes", target.pastes, target.pastes)
+        check("the paste hotkey clicks the spot and pastes", target.pastes, target.pastes, needs=both)
         sent = app.trace
         check("...then presses Enter after the wait", target.enters and "enter" in sent and "paste" in sent
-              and sent["enter"] - sent["paste"] >= 0.39, (target.enters, sent))
-        check("...with the area on the clipboard", plat.clipboard_image_size() == (320, 240),
-              plat.clipboard_image_size())
-        check("...and puts the mouse back", sent.get("restored") == back, (sent.get("restored"), back))
+              and sent["enter"] - sent["paste"] >= 0.39, (target.enters, sent), needs=both)
+        check("...with the area on the clipboard", plat.clipboard_image_size() == size,
+              plat.clipboard_image_size(), needs=both)
+        check("...and puts the mouse back", sent.get("restored") == back, (sent.get("restored"), back), needs=both)
 
         tx, ty, tr, tb = target.rect()
         real_box = app.settings()["box"]
@@ -347,11 +403,18 @@ class SelfTest:
         """The click lands on the spot even while the real mouse is moved, and a paste whose window
         lost the front sends nothing."""
         app, check, pump = self.app, self.check, self.pump
+        names = ("the paste click lands on the spot while the mouse is pulled elsewhere, 3 times out of 3",
+                 "...and each of those pastes arrives",
+                 "a paste whose window lost the front sends nothing and says so")
+        if not (self.granted["screen"] and self.granted["access"]):  # don't drag the mouse around for nothing
+            for name in names:
+                check(name, False, needs=("screen", "access"))
+            return
         target = self.ensure_target()
         tx, ty, _, _ = target.rect()
         self.aim(box=(tx + 30, ty + 130, tx + 250, ty + 270))
         app.save(enter=False)
-        decoy = Decoy(self.root, "300x200+1500+500")
+        decoy = Decoy(self.root, f"300x200+{self.right_x(300)}+500")
         self.helpers.append(decoy.win)
         pump(0.4)
         target.clear()
@@ -384,9 +447,9 @@ class SelfTest:
         finally:
             jiggling.clear()
             mover.join(1)
-        check("the paste click lands on the spot while the mouse is pulled elsewhere, 3 times out of 3",
-              all(point is not None and got == [point] for point, got in rounds), rounds)
-        check("...and each of those pastes arrives", len(target.pastes) == 3, (target.pastes, app.status.get()))
+        check(names[0], all(point is not None and got == [point] for point, got in rounds), rounds,
+              needs=("listen",))
+        check(names[1], len(target.pastes) == 3, (target.pastes, app.status.get()))
 
         target.clear()
 
@@ -399,8 +462,7 @@ class SelfTest:
         pump(0.3)
         self.wait_idle()
         app.test_hook = None
-        check("a paste whose window lost the front sends nothing and says so",
-              app.status.get() == "The paste spot's window wasn't in front, so nothing was pasted."
+        check(names[2], app.status.get() == "The paste spot's window wasn't in front, so nothing was pasted."
               and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
               (app.status.get(), target.pastes, app.trace))
         decoy.win.destroy()
@@ -421,9 +483,10 @@ class SelfTest:
         app.hotkeys.fake("paste")
         pump(0.3)
         self.wait_idle()
+        both = ("screen", "access")
         check("after its window moves and grows, the paste still lands in its text box",
               target.pastes and app.trace.get("click") == target.spot(),
-              (target.pastes, app.trace.get("click"), target.spot(), app.status.get()))
+              (target.pastes, app.trace.get("click"), target.spot(), app.status.get()), needs=both)
 
         target.clear()
         target.win.iconify()
@@ -433,7 +496,8 @@ class SelfTest:
         self.wait_idle()
         pump(0.3)
         check("...when it's minimized, it comes back and gets the paste",
-              target.win.state() == "normal" and target.pastes, (target.win.state(), target.pastes, app.status.get()))
+              target.win.state() == "normal" and target.pastes, (target.win.state(), target.pastes, app.status.get()),
+              needs=both)
 
         target.win.destroy()
         self.target = target = Target(self.root, "Jacked Magic Snipper self-test target", "700x280+420+620")
@@ -444,7 +508,7 @@ class SelfTest:
         self.wait_idle()
         check("...and when it's closed and opened again, the new one is found by app, class and title",
               target.pastes and app.trace.get("click") == target.spot(),
-              (target.pastes, app.trace.get("click"), target.spot(), app.status.get()))
+              (target.pastes, app.trace.get("click"), target.spot(), app.status.get()), needs=both)
 
 
     def section_text(self):
@@ -459,25 +523,26 @@ class SelfTest:
         pump(0.3)
         self.wait_idle()
         got = plat.clipboard_text() or ""
+        screen = ("screen",)
         check("Copy as text puts the words in the area on the clipboard", " ".join(got.split()) == "Magic Snipper 123",
-              (got, app.status.get()))
+              (got, app.status.get()), needs=screen)
         check("...and says how many characters it copied",
               app.status.get() == "Copied 17 characters." and app.last_flash_text == "Copied 17 characters",
-              (app.status.get(), app.last_flash_text))
+              (app.status.get(), app.last_flash_text), needs=screen)
         source.show("First line\nSecond line 42")
         pump(0.4)
         app.run("text")
         self.wait_idle()
         got = plat.clipboard_text() or ""
         check("...lines come out top to bottom", [" ".join(line.split()) for line in got.splitlines()]
-              == ["First line", "Second line 42"], got)
+              == ["First line", "Second line 42"], got, needs=screen)
         source.show("")
         pump(0.4)
         app.run("text")
         self.wait_idle()
         check("an area with no words says so and leaves the clipboard alone",
               app.status.get() == "No text found in the area." and plat.clipboard_text() == got,
-              (app.status.get(), plat.clipboard_text()))
+              (app.status.get(), plat.clipboard_text()), needs=screen)
         source.show("Magic Snipper 123")
 
     def section_message(self):
@@ -501,16 +566,16 @@ class SelfTest:
         self.wait_idle(6)
         allowed = {core.fill_message("Sent at {time}", moment) for moment in (before, datetime.now())}
         pastes = target.pastes
+        both = ("screen", "access")
         check("the message goes in after the picture, with the time filled in",
               len(pastes) == 2 and pastes[0][1] is None and pastes[1][1] in allowed
-              and target.text.get("1.0", "end-1c") in allowed, (pastes, target.text.get("1.0", "end-1c")))
+              and target.text.get("1.0", "end-1c") in allowed, (pastes, target.text.get("1.0", "end-1c")), needs=both)
         check("...then Enter, after the wait",
               len(target.enters) == 1 and len(pastes) == 2 and target.enters[0] - pastes[1][0] >= 0.29,
-              (target.enters, pastes))
-        left, top, right, bottom = source.box()
+              (target.enters, pastes), needs=both)
         check("...and the picture is back on the clipboard afterwards",
-              plat.clipboard_image_size() == (right - left, bottom - top) and plat.clipboard_text() is None,
-              (plat.clipboard_image_size(), plat.clipboard_text()))
+              plat.clipboard_image_size() == self.pixels(source.box()) and plat.clipboard_text() is None,
+              (plat.clipboard_image_size(), plat.clipboard_text()), needs=both)
         app.message_var.set("")
         app.save_message()
         app.save(enter=False)
@@ -533,33 +598,38 @@ class SelfTest:
             app.hotkeys.fake("watch")
             pump(1, until=lambda: app.watching)
             pump(1.6)
-            dotted = app.tray is not None and app.tray.icon.endswith(core.WATCH_ICON_FILE)
+            started = app.watching
+            watch_icon, plain_icon = str(plat.make_icon(app.folder, watching=True)), str(app.icon)
+            dotted = app.tray is not None and app.tray.icon == watch_icon
+            screen, both = ("screen",), ("screen", "access")
             check("watching an unchanged area sends nothing", app.watching and app.watch_sent == 0 and not target.pastes,
-                  (app.watching, app.watch_sent, target.pastes, app.status.get()))
+                  (app.watching, app.watch_sent, target.pastes, app.status.get()), needs=screen)
             check("...the tray icon gets a red dot and its tooltip says watching",
-                  dotted and "watching" in app.tray.tooltip, (app.tray.icon, app.tray.tooltip) if app.tray else None)
+                  dotted and "watching" in app.tray.tooltip, (app.tray.icon, app.tray.tooltip) if app.tray else None,
+                  needs=screen)
             source.show("Changed once", bg="#ffd6d6")
-            pump(5, until=lambda: app.watch_sent >= 1)
-            pump(1.5)
+            pump(5 if started else 0.1, until=lambda: app.watch_sent >= 1)
+            pump(1.5 if started else 0.1)
             check("a change is sent once, after it holds for one more look",
-                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes, app.status.get()))
+                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes, app.status.get()),
+                  needs=both)
             check("...and the status line counts it",
-                  app.status.get().startswith("Watching: 1 sent, last at "), app.status.get())
+                  app.status.get().startswith("Watching: 1 sent, last at "), app.status.get(), needs=both)
             source.show("Changed twice", bg="#d6ffd6")
-            pump(1.8)
+            pump(1.8 if started else 0.1)
             check("a second change during the wait between sends isn't sent yet",
-                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes))
+                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes), needs=both)
             now[0] += 30
-            pump(5, until=lambda: app.watch_sent >= 2)
-            pump(1.2)
+            pump(5 if started else 0.1, until=lambda: app.watch_sent >= 2)
+            pump(1.2 if started else 0.1)
             check("...and goes, once, when the wait is over",
-                  app.watch_sent == 2 and len(target.pastes) == 2, (app.watch_sent, target.pastes))
+                  app.watch_sent == 2 and len(target.pastes) == 2, (app.watch_sent, target.pastes), needs=both)
             saved_target = app.settings()["target"]
             app.save(target=dict(saved_target, cls="SomeOtherApp", id=None))
-            pump(2, until=lambda: not app.watching)
+            pump(2 if started else 0.1, until=lambda: not app.watching)
             check("when the window it pastes into is gone, watching stops and says so",
-                  not app.watching and app.status.get().startswith("Stopped watching: the ")
-                  and app.tray.icon.endswith(core.ICON_FILE), (app.watching, app.status.get()))
+                  started and not app.watching and app.status.get().startswith("Stopped watching: the ")
+                  and app.tray.icon == plain_icon, (app.watching, app.status.get()), needs=screen)
             app.save(target=saved_target)
         finally:
             if app.watching:
@@ -572,6 +642,14 @@ class SelfTest:
         deletes and (after asking) clears."""
         from PIL import Image
         app, check, pump = self.app, self.check, self.pump
+        if not self.granted["screen"]:  # every check here starts from clips it copied off the screen
+            for name in ("each copy is kept in the clip history", "with keep at 3, only the newest 3 stay",
+                         "with the history off, nothing is written", "copied text is kept beside its picture",
+                         "the history window shows each clip", "Copy in the history puts that clip on the clipboard",
+                         "Paste to spot sends that clip to the paste spot, without adding it again",
+                         "Delete takes one clip out", "Clear all asks first, and only clears on yes"):
+                check(name, False, needs=("screen",))
+            return
         source = self.ensure_source()
         target = self.ensure_target()
         source.show("Magic Snipper 123")
@@ -599,7 +677,8 @@ class SelfTest:
         for i in range(3, 5):
             copy_clip(120 + 20 * i)
         stems = core.list_history(app.history_dir)
-        check("with keep at 3, only the newest 3 stay", len(stems) == 3 and size_of(stems[0]) == (200, 80),
+        check("with keep at 3, only the newest 3 stay",
+              len(stems) == 3 and size_of(stems[0]) == self.pixels((x, y, x + 200, y + 80)),
               (stems, [size_of(s) for s in stems]))
         app.save(history={"on": False, "keep": 3})
         copy_clip(260)
@@ -633,7 +712,7 @@ class SelfTest:
         self.wait_idle()
         check("Paste to spot sends that clip to the paste spot, without adding it again",
               len(target.pastes) == 1 and core.list_history(app.history_dir) == stems,
-              (target.pastes, app.status.get()))
+              (target.pastes, app.status.get()), needs=("access",))
         app.history_delete(stems[0])
         check("Delete takes one clip out", core.list_history(app.history_dir) == stems[1:]
               and app.history_cells == 2, core.list_history(app.history_dir))
@@ -770,20 +849,21 @@ class SelfTest:
             cap.event_generate(f"<KeyPress-{keysym}>")
         pump(1, until=lambda: app.capture is None)
         saved = app.settings()["hotkeys"]["pick"]
+        new = core.display_hotkey(NEW_COMBO)  # Ctrl+Alt+Shift+F3, or Control+Option+Shift+F3 on a Mac
         check("Change takes the new shortcut from the keys pressed",
-              nagged == "Hold Ctrl, Alt or Win with the key." and app.capture is None and saved == NEW_COMBO
-              and app.status.get() == '"Pick a new area" is now Ctrl+Alt+Shift+F3.',
+              nagged == core.capture_combo("a", set())[1] and app.capture is None and saved == NEW_COMBO
+              and app.status.get() == f'"Pick a new area" is now {new}.',
               (nagged, saved, app.status.get()))
         new_probe = plat.start_hotkeys([("pick", NEW_COMBO)], noop)
         old_probe = plat.start_hotkeys([("pick", old)], noop)
         new_probe.stop()
         old_probe.stop()
-        check("...registers it with Windows and lets the old one go",
+        check(f"...registers it with {plat.ui['os_name']} and lets the old one go",
               new_probe.failed == [NEW_COMBO] and old_probe.failed == [], (new_probe.failed, old_probe.failed))
         tray_rows = [row[1] for row in app.tray.items if row[1]] if app.tray else []
         check("...and the tab, the hint line and the tray menu all show it",
-              app.shortcut_texts["pick"].get() == "Ctrl+Alt+Shift+F3" and "Ctrl+Alt+Shift+F3" in app.hint_text.get()
-              and any("Ctrl+Alt+Shift+F3" in text for text in tray_rows),
+              app.shortcut_texts["pick"].get() == new and new in app.hint_text.get()
+              and any(new in text for text in tray_rows),
               (app.shortcut_texts["pick"].get(), app.hint_text.get(), tray_rows))
         app.hotkeys.fake("pick")
         pump(2, until=lambda: app.canvas is not None)
@@ -800,14 +880,14 @@ class SelfTest:
         self.helpers.append(holder)
         changed = app.set_shortcut("pick", HELD_COMBO)
         check("a shortcut another app holds is refused in plain words, and the old one stays",
-              not changed and app.status.get() == "Ctrl+Alt+Shift+F5 is taken by another app. Kept Ctrl+Alt+Shift+F3."
+              not changed and app.status.get() == f"{core.display_hotkey(HELD_COMBO)} is taken by another app. Kept {new}."
               and app.settings()["hotkeys"]["pick"] == NEW_COMBO, (changed, app.status.get()))
         holder.stop()
         again = app.settings()["hotkeys"]["again"]
         changed = app.set_shortcut("again", NEW_COMBO)
         check("a shortcut this app already uses for something else is refused",
               not changed and app.status.get() == (
-                  f'Ctrl+Alt+Shift+F3 is already the shortcut for "Pick a new area". '
+                  f'{new} is already the shortcut for "Pick a new area". '
                   f"Kept {core.display_hotkey(again)}.") and app.settings()["hotkeys"]["again"] == again,
               (changed, app.status.get()))
         app.change_shortcut("again")
@@ -826,8 +906,9 @@ class SelfTest:
         if self.source is not None:  # it stays on top, and would sit over the big window in the pictures
             self.source.win.withdraw()
         seen = {}
+        scales = (("100", 1), ("200", 2)) if plat.ui["display_scaling"] else (("100", 1),)
         try:
-            for label, factor in (("100", 1), ("200", 2)):
+            for label, factor in scales:
                 self.root.tk.call("tk", "scaling", base * factor)
                 app.rebuild_panel()
                 pump(0.5)
@@ -845,7 +926,12 @@ class SelfTest:
             app.rebuild_panel()
             pump(0.3)
         check(f"every tab of the window opens ({', '.join(app.tab_names)})",
-              seen["100"]["tabs"] and seen["200"]["tabs"], seen)
+              all(row["tabs"] for row in seen.values()) and len(seen) == len(scales), seen)
+        if not plat.ui["display_scaling"]:  # macOS scales a Retina screen itself; Tk's scaling leaves text as is
+            width, height = seen["100"]["size"]
+            check("the window fits the smallest Mac screen, 1280 x 800",
+                  width <= SMALL_MAC[0] and height <= SMALL_MAC[1] - 60, seen)
+            return
         width, height = seen["200"]["size"]
         check("at 200 percent the text is twice as tall and the window still fits a 2560 x 1440 screen",
               seen["200"]["line"] >= 1.9 * seen["100"]["line"]

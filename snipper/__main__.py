@@ -1,4 +1,4 @@
-"""Start Jacked Magic Snipper: python -m snipper [--hidden] [--selftest [--shot PATH]]
+"""Start Jacked Magic Snipper: python -m snipper [--hidden] [--selftest [OUT] [--shot PATH]]
 [--import-settings PATH] [--instance NAME] [--data-dir PATH]."""
 import argparse
 import logging
@@ -21,14 +21,17 @@ def parse_args(argv=None):
     (True, 'selftest', None)
     >>> parse_args([]).instance, parse_args(["--selftest", "--instance", "other"]).instance
     ('main', 'other')
+    >>> parse_args(["--selftest", "out.txt", "--checks", "base"]).selftest, parse_args(["--selftest", "--shot", "x.png"]).selftest
+    ('out.txt', True)
     """
     parser = argparse.ArgumentParser(
         prog="python -m snipper",
         description=f"{APP_NAME} {__version__}: copy an area of the screen, and paste it into another window.")
     parser.add_argument("--hidden", action="store_true", help="start in the tray without opening the window")
-    parser.add_argument("--selftest", action="store_true",
+    parser.add_argument("--selftest", nargs="?", const=True, default=False, metavar="OUT",
                         help="check everything on this desktop and exit; uses the instance selftest and a "
-                             "temporary data folder unless told otherwise")
+                             "temporary data folder unless told otherwise. With OUT, the results go to that "
+                             "file (a Mac app has no console to print to)")
     parser.add_argument("--shot", metavar="PATH", help="with --selftest, save a picture of the window here")
     parser.add_argument("--checks", metavar="NAMES",
                         help="with --selftest, run only these sections (comma separated)")
@@ -121,7 +124,9 @@ def run(args, folder):
     plat.window_icon(root, icon)
     root.tk.call("tk", "scaling", plat.system_dpi() / 72)
     root.report_callback_exception = lambda *exc: log.error("".join(traceback.format_exception(*exc)))
-    app = App(root, folder, names, testing=args.selftest)
+    core.set_mac_words(plat.ui["mac_words"])
+    app = App(root, folder, names, testing=bool(args.selftest))
+    plat.tk_started(root, on_quit=lambda: app.events.put("quit"), on_reopen=lambda: app.events.put("panel"))
     plat.serve_show(names["show_event"], lambda: app.events.put("panel"))
     if args.selftest:
         from . import selftest
@@ -151,6 +156,10 @@ def main(argv=None):
         folder, made_temp = Path(tempfile.mkdtemp(prefix="snipper-selftest-")), True
     else:
         folder = core.data_dir()
+    out, saved = None, (sys.stdout, sys.stderr)
+    if isinstance(args.selftest, str):  # results to a file, for a Mac app's self-test
+        out = open(args.selftest, "w", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = out
     try:
         if args.import_settings:
             return import_v1(Path(args.import_settings), folder)
@@ -159,6 +168,9 @@ def main(argv=None):
         _close_log()
         if made_temp:
             shutil.rmtree(folder, ignore_errors=True)
+        if out is not None:
+            sys.stdout, sys.stderr = saved
+            out.close()
 
 
 if __name__ == "__main__":
