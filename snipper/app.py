@@ -678,7 +678,7 @@ class App:
         self.session, self.watching, self.watch_sent = session, True, 0
         wait = FLASH_SETTLE_MS if self._clear_flash() else 0
         if self.panel is not None and self.panel.state() == "normal" and self._covers(box):
-            self.panel.withdraw()  # it would cover the area
+            plat.withdraw_now(self.panel)  # it would cover the area
             wait = WITHDRAW_SETTLE_MS
         if self.tray is not None:
             self.tray.set_state(icon=plat.make_icon(self.folder, watching=True),
@@ -1093,14 +1093,14 @@ class App:
         wait = FLASH_SETTLE_MS if self._clear_flash() else 0  # a message card left on the area would be copied too
         if self.panel is not None and self.panel.state() == "normal" and (
                 rects is None or any(self._covers(rect) for rect in rects)):
-            self.panel.withdraw()
+            plat.withdraw_now(self.panel)
             self.reshow = True
             self.trace["panel_aside"] = True
             wait = WITHDRAW_SETTLE_MS
         history = self.history_win
         if history is not None and history.winfo_exists() and history.state() == "normal" and (
                 rects is None or any(self._covers(rect, history) for rect in rects)):
-            history.withdraw()
+            plat.withdraw_now(history)
             self.rehide.append(history)
             wait = WITHDRAW_SETTLE_MS
         if wait:

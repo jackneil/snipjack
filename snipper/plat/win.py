@@ -244,7 +244,7 @@ __all__ = [
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
-    "update_target", "prepare_update", "start_update",
+    "update_target", "prepare_update", "start_update", "withdraw_now",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
     "remember_front", "return_front",
@@ -1547,6 +1547,12 @@ SETUP_SWITCHES = ("/SILENT", "/NOCANCEL", "/SUPPRESSMSGBOXES", "/NORESTART", "/C
 # Setup's entry in Installed apps, under installer.iss's AppId (scripts/release_sums.py checks
 # the two agree)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{427ACE25-0200-484C-8570-202660086BDC}_is1"
+
+
+def withdraw_now(toplevel):
+    """Hide a window of this app before copying or clicking what it covered. Windows takes it off
+    the screen at once (a Mac turns off its fade first)."""
+    toplevel.withdraw()
 
 
 def file_version(path):
