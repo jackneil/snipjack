@@ -22,7 +22,7 @@ import traceback
 from datetime import datetime
 from webbrowser import open as webbrowser_open
 
-from . import core, plat
+from . import core, plat, ui
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "settings",
             "updates", "autostart", "panel")
@@ -177,6 +177,43 @@ class SelfTest:
         """The size in pixels of the picture of rect, which is its size in points times the
         display's scale on a Mac (Retina doubles it)."""
         return plat.pixel_size(tuple(rect))
+
+    def flat_widgets(self, win, part):
+        """The widgets in part (a frame of win) that should show something but are one flat color in
+        a picture of the screen: words, a picture, a text box, a number box or a check box. Tk on a
+        Mac can leave a widget undrawn while every value in it is right, which no other check sees.
+        Raises core.PermissionNeeded("screen") on a Mac without Screen Recording."""
+        from tkinter import ttk
+        covering = [h.win for h in (self.source, self.target) if h is not None and h.win.winfo_viewable()]
+        for helper in covering:  # kept on top, so they'd be in the picture
+            helper.withdraw()
+        try:
+            win.lift()
+            self.pump(0.4)
+            left, top, width = win.winfo_rootx(), win.winfo_rooty(), win.winfo_width()
+            picture = plat.grab((left, top, left + width, top + win.winfo_height())).convert("RGB")
+        finally:
+            for helper in covering:
+                helper.deiconify()
+        scale = picture.width / width  # a Mac gives pixels, two to a point on a Retina screen
+        flat = []
+        for widget in [part, *ui.descendants(part)]:
+            if isinstance(widget, tk.Label):
+                if not (str(widget.cget("text")).strip() or widget.cget("image")):
+                    continue
+            elif not isinstance(widget, (ttk.Entry, ttk.Spinbox, ttk.Checkbutton)):
+                continue
+            x, y = widget.winfo_rootx() - left, widget.winfo_rooty() - top
+            w, h = widget.winfo_width(), widget.winfo_height()
+            off_screen = (left + x + w > self.root.winfo_screenwidth()
+                          or top + y + h > self.root.winfo_screenheight())  # the picture is black there
+            if not widget.winfo_viewable() or w < 4 or h < 4 or off_screen:
+                continue
+            box = tuple(round(v * scale) for v in (x + 1, y + 1, x + w - 1, y + h - 1))
+            if picture.crop(box).getcolors(1) is not None:  # None: more than one color
+                flat.append(f"{widget.winfo_class()} {str(widget.cget('text'))[:30]!r}"
+                            if isinstance(widget, (tk.Label, ttk.Checkbutton)) else widget.winfo_class())
+        return flat
 
     def window_shot(self, suffix, win):
         left, top = win.winfo_rootx() - 8, win.winfo_rooty() - 32
@@ -1136,6 +1173,11 @@ class SelfTest:
             check('a newer release shows "Version 9.9.9 is out" with a Get it button',
                   asked and app.update_text.get() == "Version 9.9.9 is out" and app.update_row.winfo_ismapped(),
                   (asked, app.update_text.get(), hits))
+            try:
+                row_flat = self.flat_widgets(app.panel, app.update_row)
+            except core.PermissionNeeded:
+                row_flat = ["no picture: Screen Recording is off"]
+            check("...and the line is drawn, its words and its button", not row_flat, row_flat, needs=("screen",))
             check("...the request names the app and its version, the way the GitHub API asks",
                   hits[:1] == [{"agent": f"snipjack/{__version__}",
                                 "accept": "application/vnd.github+json"}], hits)
@@ -1271,22 +1313,29 @@ class SelfTest:
         from tkinter import font as tkfont
         app, check, pump = self.app, self.check, self.pump
         base = float(self.root.tk.call("tk", "scaling"))
-        if self.source is not None:  # it stays on top, and would sit over the big window in the pictures
-            self.source.win.withdraw()
-        seen = {}
+        for helper in (self.source, self.target):  # they'd sit over the big window in the pictures
+            if helper is not None:
+                helper.win.withdraw()
+        seen, flat = {}, {}
         scales = (("100", 1), ("200", 2)) if plat.ui["display_scaling"] else (("100", 1),)
         try:
             for label, factor in scales:
                 self.root.tk.call("tk", "scaling", base * factor)
                 app.rebuild_panel()
+                app.show_panel()
                 pump(0.5)
                 opened = []
-                for index, name in enumerate(app.tab_names):
+                # every tab, then back to the first: on a Mac a page could come back undrawn
+                for index, name in [*enumerate(app.tab_names), (0, app.tab_names[0] + " again")]:
                     app.notebook.select(index)
                     pump(0.3)
                     opened.append(app.notebook.index("current") == index)
-                    self.window_shot(f"-{label}-{name.lower()}", app.panel)
-                seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names),
+                    self.window_shot(f"-{label}-{name.lower().replace(' ', '-')}", app.panel)
+                    try:
+                        flat[f"{label} {name}"] = self.flat_widgets(app.panel, app.notebook.select())
+                    except core.PermissionNeeded:
+                        flat[f"{label} {name}"] = ["no picture: Screen Recording is off"]
+                seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names) + 1,
                                "size": (app.panel.winfo_width(), app.panel.winfo_height()),
                                "line": tkfont.Font(root=self.root, font=app.look.text).metrics("linespace")}
         finally:
@@ -1295,6 +1344,9 @@ class SelfTest:
             pump(0.3)
         check(f"every tab of the window opens ({', '.join(app.tab_names)})",
               all(row["tabs"] for row in seen.values()) and len(seen) == len(scales), seen)
+        check("...and draws everything on it, each time it's opened: no words, text box, number box or "
+              "check box left blank", flat and not any(flat.values()),
+              {where: rows for where, rows in flat.items() if rows}, needs=("screen",))
         if not plat.ui["display_scaling"]:  # macOS scales a Retina screen itself; Tk's scaling leaves text as is
             width, height = seen["100"]["size"]
             check("the window fits the smallest Mac screen, 1280 x 800",

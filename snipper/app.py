@@ -1786,8 +1786,7 @@ class App:
         self.status_label = look.words(strip, textvariable=self.status, fg=ui.ON_INK, bg=ui.INK, wrap=wrap - px(18))
         self.status_label.pack(side="left")
         self.panel = p
-        self._refresh_panel()  # the real words first, so the pages are measured as they will be
-        self.notebook.fit()
+        self._refresh_panel()  # the real words first, so the window is measured as it will be
         p.update_idletasks()
         width, height = p.winfo_reqwidth(), p.winfo_reqheight()
         screen_w, screen_h = plat.primary_size()

@@ -124,6 +124,22 @@ def check_image(size, on):
     return img.resize((img.width // k, size), Image.LANCZOS)
 
 
+def descendants(widget):
+    """Every widget inside widget, at any depth, each before the ones inside it.
+
+    >>> class W:
+    ...     def __init__(self, name, *inside):
+    ...         self.name, self.inside = name, inside
+    ...     def winfo_children(self):
+    ...         return list(self.inside)
+    >>> [w.name for w in descendants(W("page", W("row", W("box")), W("words")))]
+    ['row', 'box', 'words']
+    """
+    for child in widget.winfo_children():
+        yield child
+        yield from descendants(child)
+
+
 class Button(tk.Frame):
     """A button drawn here: a square-edged block with its name on the left and, when it has a
     shortcut, the keys on the right (or under the name, with stack). It takes the keyboard when
@@ -219,13 +235,19 @@ class Button(tk.Frame):
 class Tabs:
     """The row of tabs across the top and the pages under it, one shown at a time. select(index)
     and index("current") answer the way a ttk.Notebook's do, which is all the self-test and the
-    README pictures ask of the window's tabs. The pages not showing are taken out of the layout,
-    so the Tab key never walks into them."""
+    README pictures ask of the window's tabs.
+
+    Every page sits in the same cell of the grid, the open one raised over the rest, so the window
+    is one size whichever tab is open. No page is ever taken out of the layout: on a Mac, Tk 8.6.16
+    leaves a page that was taken out and put back undrawn, all of it or just its gridded ttk
+    widgets, depending on the order the tabs were opened in (measured with the real window). The
+    widgets of the pages underneath stop taking the keyboard, so the Tab key never walks into them."""
 
     def __init__(self, band, holder, look):
         self.band, self.holder, self.look = band, holder, look
         self.tabs, self.pages, self.current = [], [], 0
         self.on_select = None  # called with the index of a tab each time it is opened
+        self.own_takefocus = {}  # path of a widget on a page underneath: its takefocus while its page is open
         holder.grid_columnconfigure(0, weight=1)
         holder.grid_rowconfigure(0, weight=1)
 
@@ -244,19 +266,28 @@ class Tabs:
         page.grid(row=0, column=0, sticky="nsew")
         self.tabs.append(tab)
         self.pages.append(page)
+        if index != self.current:
+            self._cover(page)
         self._paint()
 
-    def fit(self):
-        """Show every page once, then hold the room for the biggest page, so the window is one
-        size whichever tab is open, then show the current one alone. On a Mac, a ttk widget placed
-        with grid on a page that was never shown stays undrawn when the page first appears
-        (measured on Tk 8.6.16: the Settings tab's number boxes); a page laid out once draws."""
-        for index in range(len(self.pages)):
-            self.select(index)
-            self.holder.update_idletasks()
-        self.holder.grid_columnconfigure(0, minsize=max(page.winfo_reqwidth() for page in self.pages))
-        self.holder.grid_rowconfigure(0, minsize=max(page.winfo_reqheight() for page in self.pages))
-        self.select(self.current)
+    def _cover(self, page):
+        """Put page underneath the open one, and keep the keyboard out of it."""
+        page.lower()
+        for widget in descendants(page):
+            if str(widget) not in self.own_takefocus:
+                self.own_takefocus[str(widget)] = widget.cget("takefocus")
+                widget.configure(takefocus=0)
+
+    def _uncover(self, page):
+        """Raise page over the others, its widgets taking the keyboard as they did."""
+        page.tkraise()
+        inside = str(page) + "."
+        for path in [path for path in self.own_takefocus if path.startswith(inside)]:
+            takefocus = self.own_takefocus.pop(path)
+            try:
+                page.nametowidget(path).configure(takefocus=takefocus)
+            except (KeyError, tk.TclError):  # gone since (the History tab's newest clips are remade)
+                pass
 
     def _step(self, index, by):
         index = (index + by) % len(self.tabs)
@@ -274,12 +305,17 @@ class Tabs:
     def select(self, index=None):
         if index is None:
             return self.pages[self.current]
-        self.current = int(index)
-        for number, page in enumerate(self.pages):
-            if number == self.current:
-                page.grid()
-            else:
-                page.grid_remove()
+        index = int(index)
+        if index != self.current:
+            self._cover(self.pages[self.current])
+            self.current = index
+        self._uncover(self.pages[index])
+        try:
+            focused = str(self.holder.focus_get() or "")
+        except KeyError:  # Tk names a focus window tkinter doesn't know
+            focused = ""
+        if any(focused.startswith(str(page) + ".") for page in self.pages if page is not self.pages[index]):
+            self.tabs[index].focus_set()  # the keyboard was in the page now underneath
         self._paint()
         if self.on_select is not None:
             self.on_select(self.current)
