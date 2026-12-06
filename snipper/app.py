@@ -26,6 +26,16 @@ WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"  # the self-test points this at a stub
 MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
 WATCH_SETTLE_MS = 600  # after a watch send, the wait before the area is looked at again
+CLICK_SETTLE_MS = 200  # after the click on the paste spot, before Ctrl+V
+WITHDRAW_SETTLE_MS = 150  # after hiding a window, before copying or clicking what it covered
+FLASH_SETTLE_MS = 80  # after taking a flash down, the same
+IDLE_BEFORE_SEND_S = 3.0  # a watch send waits until no one has touched the keyboard or mouse this long
+# A web chat can title a new conversation after the first message, which renames its window. Measured
+# here (Chrome, a local test page that renames itself 3 s after a paste): the window title follows the
+# page 0.25 to 0.86 s later, 3.25 to 3.86 s after Ctrl+V. A rename seen this long after a watch send ends
+# (plus one look) is taken as the send's own doing, but only if no one touched the keyboard or mouse
+# since; any other rename stops the watch.
+ADOPT_TITLE_S = 10.0
 
 
 class App:
@@ -83,13 +93,17 @@ class App:
         self.about_text = ""
         self.watch_label = None
         self.watching = False
-        self.detector = None
-        self.watch_sent, self.watch_last, self.watch_last_at, self.watch_failures = 0, None, None, 0
-        self._watch_after = None
+        self.session = None  # the watch under way: everything it uses, fixed when it started
+        self.watch_number = 0  # each watch's session number; a callback from an older one does nothing
+        self.watch_sent = 0  # sends by the latest watch
+        self.job = None  # the paste under way
+        self.rehide = []  # this app's other windows hidden for a paste, shown again after it
         self.clock = time.monotonic  # the self-test swaps in its own clock to check the wait between sends
+        self.idle = plat.idle_seconds  # the self-test stands in for a person at the keyboard here
+        self._settings_cache = None
         self.watch_button = tk.StringVar(master=root, value="Watch the area")
         self.watch_text = tk.StringVar(master=root, value="")
-        self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent")}
+        self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent", "max_sends")}
         self.shortcut_texts = {}
         self.taken = {}  # action -> combo another app held when we tried to claim it
         self.capture = None  # the Change shortcut window, while it's open
@@ -101,17 +115,40 @@ class App:
     # -- what was picked, kept between runs --
 
     def settings(self):
-        return core.load_settings(self.settings_file)
+        """The settings as saved. When the file can't be read just now, the last ones read."""
+        try:
+            self._settings_cache = core.load_settings(self.settings_file, on_broken=self._settings_broken)
+        except OSError:
+            log.error(traceback.format_exc())
+        return core.normalize(self._settings_cache) if self._settings_cache is not None else core.default_settings()
 
     def save(self, **changes):
-        core.update_settings(self.settings_file, **changes)
+        """Change and save some settings. When the file can't be read or written just now, nothing
+        is saved (so good settings are never replaced by defaults) and the status line says so."""
+        try:
+            self._settings_cache = core.update_settings(self.settings_file, on_broken=self._settings_broken, **changes)
+        except OSError:
+            log.error(traceback.format_exc())
+            self.status.set("Couldn't save the settings just now. The details are in the log.")
+            return False
+        return True
+
+    def _settings_broken(self, why):
+        log.warning(why)
+        self.status.set(f"The settings file couldn't be read, so it was kept as {core.SETTINGS_FILE}"
+                        f"{core.BROKEN_SUFFIX} and this copy starts from the defaults.")
 
     def saved_box(self):
-        return core.valid_box(self.settings()["box"], plat.virtual_screen())
+        """The copy area, when it is all on the monitors."""
+        return core.valid_box(self.settings()["box"], plat.monitors())
 
     def saved_spot(self):
+        """(paste spot, its window). A spot with a window is followed before it's checked against
+        the monitors (at the paste); one without must be on a monitor as it is."""
         settings = self.settings()
-        return core.valid_spot(settings["spot"], plat.virtual_screen()), settings["target"]
+        target = settings["target"]
+        spot = core.saved_point(settings["spot"]) if target else core.valid_spot(settings["spot"], plat.monitors())
+        return spot, target
 
     def options(self):
         """(press Enter after pasting, seconds to wait before that Enter)."""
@@ -357,37 +394,86 @@ class App:
             self._refresh_history_count()
 
     # -- watching the area --
+    #
+    # A watch is a session made when it starts: the area, the paste spot's window as it is then
+    # (id, app, class, title with unread counts taken out, and the rect the spot was picked in),
+    # the message, Enter and its wait, and the numbers, all fixed then and never read from the
+    # settings again. Each look at the area:
+    #   - waits while something else is going on (a paste, a pick, the Change window);
+    #   - stops when the window it pastes into closed or changed title (a rename right after its own
+    #     send, with no one at the keyboard, is the chat naming itself, and is taken on);
+    #   - is skipped (nothing sent, the starting point kept) while the screen is locked, the screen
+    #     can't be copied, or the window it pastes into or one of this app's own covers the area;
+    #   - sends a change once it has held for one more look, the wait between sends is over, and no
+    #     one has touched the keyboard or mouse for IDLE_BEFORE_SEND_S; until then it keeps checking.
+    # A send pastes only into that same window, gives the keyboard back to the window that had it,
+    # and the area is looked at afresh once it settles. Stopping cancels every timer the watch set
+    # and ends a send under way; it stops by itself after max_sends.
 
     def toggle_watch(self):
         if self.watching:
             self.stop_watch("Stopped watching.")
-            return
+        else:
+            self.start_watch()
+
+    def start_watch(self):
+        """Start watching, or say in plain words why it can't: no area, no paste spot, or the paste
+        spot's window isn't open. Windows that overlap are fine: what's on top of the area is
+        checked at each look."""
         box = self.saved_box()
         spot, target = self.saved_spot()
-        if box is None or spot is None or not target:
-            self.show_panel("Pick an area and a paste spot first.")
+        if box is None:
+            self.show_panel("Can't watch: pick an area first.")
+            return
+        if spot is None or not target:
+            self.show_panel("Can't watch: pick a paste spot first.")
             return
         if not plat.permissions()["screen"]:
             self.show_panel(f"Can't watch the area: {core.permission_off('screen')}")
             return
-        interval, _cooldown, threshold = core.watch_numbers(self.settings()["watch"])
-        self.watching = True
-        self.detector = core.ChangeDetector(threshold)
-        self.watch_sent, self.watch_last, self.watch_last_at, self.watch_failures = 0, None, None, 0
+        window = plat.find_window(target, exclude=self.own_windows())
+        if window is None:
+            self.show_panel(f"Can't watch: {core.window_words(target)} it pastes into isn't open. "
+                            "Open it, or pick the paste spot again.")
+            return
+        settings = self.settings()
+        interval, cooldown, threshold, max_sends = core.watch_numbers(settings["watch"])
+        enter, delay = core.paste_options(settings)
+        self.watch_number += 1
+        snapshot = dict(core.target_record(window), title=core.normalize_title(window.get("title")),
+                        rect=target.get("rect"))  # the rect the spot was picked in, to follow from
+        session = SimpleNamespace(
+            number=self.watch_number, box=box, spot=spot, target=snapshot,
+            message=str(settings.get("message") or ""), enter=enter, delay=delay, interval=interval,
+            cooldown=cooldown, threshold=threshold, max_sends=max_sends, detector=core.ChangeDetector(threshold),
+            sent=0, last=None, last_at=None, sent_at=None, adopt_until=None, failures=0, errors=0,
+            paused=None, rebase=False, timers=set(), cancelled=False, job=None, send_note=None)
+        self.session, self.watching, self.watch_sent = session, True, 0
+        wait = FLASH_SETTLE_MS if self._clear_flash() else 0
         if self.panel is not None and self.panel.state() == "normal" and self._covers(box):
-            self.panel.withdraw()  # it would be watched too
+            self.panel.withdraw()  # it would cover the area
+            wait = WITHDRAW_SETTLE_MS
         if self.tray is not None:
             self.tray.set_state(icon=plat.make_icon(self.folder, watching=True),
                                 tooltip=f"{self.names['title']}: watching, 0 sent")
             self.tray.set_menu(self.tray_rows())
-        self._watch_show()
-        self._watch_next(0)
+        self._watch_show(session)
+        self._watch_later(session, wait, self._watch_look)
 
     def stop_watch(self, why):
-        self.watching = False
-        if self._watch_after is not None:
-            self.root.after_cancel(self._watch_after)
-            self._watch_after = None
+        """Stop the watch: every timer it set is cancelled, and a send under way ends now (the
+        mouse and the clipboard picture go back as after any paste)."""
+        session, self.session, self.watching = self.session, None, False
+        if session is not None:
+            session.cancelled = True
+            for timer in list(session.timers):
+                try:
+                    self.root.after_cancel(timer)
+                except Exception:
+                    pass
+            session.timers.clear()
+            if session.job is not None and not session.job.ended:
+                self._paste_end(session.job, why)
         if self.tray is not None:
             self.tray.set_state(icon=self.icon, tooltip=self.names["tooltip"])
             self.tray.set_menu(self.tray_rows())
@@ -396,82 +482,189 @@ class App:
         self.status.set(why)
         self._refresh_panel()
 
-    def _watch_next(self, seconds):
-        if self.watching:
-            self._watch_after = self.root.after(int(seconds * 1000), self._watch_poll)
+    def _watch_current(self, session):
+        """True while session is the watch that's on."""
+        return self.session is session and session.number == self.watch_number and not session.cancelled
 
-    def _watch_show(self):
-        said = core.watch_status(self.watch_sent, self.watch_last_at)
+    def _watch_later(self, session, ms, step):
+        """Run step(session) after ms, only while that same watch is on; the timer is kept so a
+        stop cancels it."""
+        holder = []
+
+        def fire():
+            session.timers.discard(holder[0])
+            if not self._watch_current(session):
+                return
+            try:
+                step(session)
+            except Exception:
+                log.error(traceback.format_exc())
+                self.stop_watch(f"Stopped watching. {WENT_WRONG}")
+        holder.append(self.root.after(int(ms), fire))
+        session.timers.add(holder[0])
+
+    def _watch_show(self, session):
+        said = core.watch_status(session.sent, session.last_at)
+        if session.send_note:  # the last send didn't do all it was meant to: say what it did
+            said = f"{said}. {session.send_note}"
         self.watch_button.set("Stop watching")
         self.watch_text.set(said)
         self.status.set(said)
         if self.tray is not None:
-            self.tray.set_state(tooltip=f"{self.names['title']}: watching, {self.watch_sent} sent")
+            self.tray.set_state(tooltip=f"{self.names['title']}: watching, {session.sent} sent")
         self._refresh_panel()
 
-    def _watch_poll(self):
-        """One look at the area: send the normal paste when a change has held and the wait since the
-        last send is over; wait for a later look while keys or buttons are held or something is busy."""
-        self._watch_after = None
-        if not self.watching:
-            return
-        interval, cooldown, threshold = core.watch_numbers(self.settings()["watch"])
-        self.detector.threshold = threshold
-        box = self.saved_box()
-        spot, target = self.saved_spot()
-        if box is None:
-            self.stop_watch("Stopped watching: the area is off the screen.")
-            return
-        if spot is None or not target:
-            self.stop_watch("Stopped watching: there's no paste spot.")
-            return
-        if plat.find_window(target, exclude=self.own_windows()) is None:
-            self.stop_watch(f"Stopped watching: the {core.describe(target)} window it pastes into is gone.")
-            return
-        covered = self.panel is not None and self.panel.state() == "normal" and self._covers(box)
-        if (self.busy or self.picking or self.capture is not None or covered
-                or plat.modifiers_down() or plat.buttons_down()):
-            self._watch_next(interval)
-            return
-        self._clear_flash()
+    def _watch_pause(self, session, why):
+        if session.paused != why:
+            session.paused = why
+            self.watch_text.set(why)
+            self.status.set(why)
+            self._refresh_panel()
+
+    def _watch_resume(self, session):
+        if session.paused is not None:
+            session.paused = None
+            self._watch_show(session)
+
+    def _watch_look(self, session):
+        """One look at the area; the next is armed in any case, unless the watch stopped or a send
+        took over (a send arms its own)."""
+        again = True
         try:
-            image = plat.grab(box)
+            again = self._watch_look_once(session)
+            session.errors = 0
+        except Exception:
+            log.error(traceback.format_exc())
+            session.errors += 1
+            if session.errors >= 3:
+                self.stop_watch(f"Stopped watching. {WENT_WRONG}")
+                again = False
+        finally:
+            if again and self._watch_current(session):
+                self._watch_later(session, session.interval * 1000, self._watch_look)
+
+    def _watch_look_once(self, session):
+        """True to look again later; False when the watch stopped or a send took over."""
+        if self.busy or self.picking or self.capture is not None:
+            return True
+        window = self._watch_target(session)
+        if window is None:
+            return False
+        if plat.screen_locked():
+            self._watch_pause(session, "Paused: the screen is locked.")
+            return True
+        cover = self._watch_cover(session, window)
+        if cover:
+            self._watch_pause(session, cover)
+            return True
+        if self._clear_flash():  # a flash over the area would be copied; look again once it's gone
+            return True
+        try:
+            image = plat.grab(session.box)
         except core.PermissionNeeded as reason:
             self.stop_watch(f"Stopped watching: {reason}")
-            return
+            return False
+        except OSError as error:
+            log.info(f"watch: the screen couldn't be copied: {error}")
+            self._watch_pause(session, "Paused: the screen couldn't be copied just now.")
+            return True
         thumb = core.thumbnail(image)
-        if self.detector.feed(thumb) and core.cooldown_over(self.watch_last, self.clock(), cooldown):
-            self.paste(image=image, on_done=lambda pasted: self._watch_done(pasted, box, interval))
-        else:
-            self._watch_next(interval)
+        if session.rebase:  # the look after a send whose own look-again was skipped
+            session.detector.sent(thumb)
+            session.rebase = False
+            self._watch_resume(session)
+            return True
+        if not session.detector.feed(thumb) or not core.cooldown_over(session.last, self.clock(), session.cooldown):
+            self._watch_resume(session)
+            return True
+        if plat.modifiers_down() or plat.buttons_down() or not core.person_idle(
+                self.idle(), time.monotonic(), IDLE_BEFORE_SEND_S, plat.last_injected()):
+            self._watch_pause(session, "Waiting to send: someone is using the keyboard or mouse.")
+            return True
+        self._watch_resume(session)
+        self.paste(image=image, session=session, on_done=lambda pasted: self._watch_sent(session, pasted))
+        return False
 
-    def _watch_done(self, pasted, box, interval):
-        if not self.watching:
+    def _watch_target(self, session):
+        """The window the watch pastes into, strictly: the same window, app, class and title as
+        when it started. When it's gone or renamed this stops the watch, says why and returns None;
+        a rename the watch's own send caused is taken on instead."""
+        window = plat.find_window(session.target, exclude=self.own_windows(), strict=True)
+        if window is not None:
+            return window
+        live = plat.window_info(session.target["id"])
+        if live is None or not core.same_window_kind(live, session.target):
+            self.stop_watch(f"Stopped watching: {core.window_words(session.target)} it pastes into closed.")
+            return None
+        title = core.normalize_title(live.get("title"))
+        now = time.monotonic()
+        if (session.adopt_until is not None and now <= session.adopt_until
+                and not core.person_touched(self.idle(), now, session.sent_at, plat.last_injected())):
+            log.info(f"watch: the window it pastes into renamed itself after a send, to {title!r}")
+            session.target = dict(session.target, title=title)
+            session.adopt_until = None
+            return live
+        self.stop_watch(f"Stopped watching: {core.window_words(session.target)} it pastes into changed to '{title}'.")
+        return None
+
+    def _watch_cover(self, session, window):
+        """Why the area can't be watched just now, or None: the window it pastes into, or one of this
+        app's own, is over a corner or the middle of it."""
+        mine = self.own_windows()
+        for point in core.box_points(session.box):
+            under = plat.window_at(*point)
+            if under is None:
+                continue
+            if under["id"] == window["id"]:
+                return "Paused: the window it pastes into is covering the area."
+            if under["id"] in mine:
+                return "Paused: this app's window is covering the area."
+        return None
+
+    def _watch_sent(self, session, pasted):
+        """A send is over (on_done of its paste)."""
+        if not self._watch_current(session):
             return
         if pasted:
-            self.watch_sent += 1
-            self.watch_last, self.watch_last_at, self.watch_failures = self.clock(), datetime.now(), 0
-            self._watch_show()
-            # start again from what the area shows once the paste settles, so a paste that lands in
-            # the watched area doesn't count as the next change
-            self.root.after(WATCH_SETTLE_MS, lambda: self._watch_rebase(box, interval))
+            session.sent += 1
+            self.watch_sent = session.sent
+            session.last, session.last_at, session.failures = self.clock(), datetime.now(), 0
+            session.sent_at = time.monotonic()
+            session.adopt_until = session.sent_at + ADOPT_TITLE_S + session.interval
+            self._watch_show(session)
+            if session.sent >= session.max_sends:
+                n = session.sent
+                self.stop_watch(f"Stopped watching after {n} send{'' if n == 1 else 's'}. Start it again to keep going.")
+                return
+            self._watch_later(session, WATCH_SETTLE_MS, self._watch_rebase)
             return
-        self.watch_failures += 1
-        if self.watch_failures >= 3:
+        session.failures += 1
+        if session.failures >= 3:
             self.stop_watch(f"Stopped watching after 3 tries: {self.status.get()}")
-        else:
-            self._watch_next(interval)
+            return
+        self._watch_later(session, session.interval * 1000, self._watch_look)
 
-    def _watch_rebase(self, box, interval):
-        if not self.watching:
-            return
-        self._clear_flash()
+    def _watch_rebase(self, session):
+        """After a send settles, what the area shows now is the new starting point, so a paste that
+        lands in the watched area isn't taken for the next change. When the area can't be seen
+        cleanly just now, the next clean look does it instead."""
         try:
-            self.detector.sent(core.thumbnail(plat.grab(box)))
-        except core.PermissionNeeded as reason:
-            self.stop_watch(f"Stopped watching: {reason}")
-            return
-        self._watch_next(interval)
+            session.rebase = True
+            window = plat.find_window(session.target, exclude=self.own_windows(), strict=True)
+            if window is None or plat.screen_locked() or self._watch_cover(session, window) or self._clear_flash():
+                return
+            try:
+                thumb = core.thumbnail(plat.grab(session.box))
+            except core.PermissionNeeded as reason:
+                self.stop_watch(f"Stopped watching: {reason}")
+                return
+            except OSError:
+                return
+            session.detector.sent(thumb)
+            session.rebase = False
+        finally:
+            if self._watch_current(session):
+                self._watch_later(session, session.interval * 1000, self._watch_look)
 
     def promote_later(self, tries=6):
         if self.settings().get("tray_promoted"):
@@ -575,12 +768,20 @@ class App:
     # -- the event loop --
 
     def _poll(self):
+        """Hand each waiting event to run, each on its own: one that goes wrong is logged and the
+        rest still run, and the next poll is always armed."""
         try:
             while True:
-                self.run(self.events.get_nowait())
-        except queue.Empty:
-            pass
-        self.root.after(50, self._poll)
+                try:
+                    action = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self.run(action)
+                except Exception:
+                    log.error(traceback.format_exc())
+        finally:
+            self.root.after(50, self._poll)
 
     def run(self, action):
         if isinstance(action, tuple):  # news from a helper thread, never dropped for being busy
@@ -608,25 +809,40 @@ class App:
              "text": self.copy_text, "history": self.show_history}[action]()
         except Exception:
             log.error(traceback.format_exc())
-            self._done(WENT_WRONG)
+            if self.job is not None and not self.job.ended:
+                self._paste_end(self.job, WENT_WRONG)
+            else:
+                self._done(WENT_WRONG)
 
     def _done(self, status):
         self.picking = self.busy = False
         self.status.set(status)
+        rehide, self.rehide = self.rehide, []
+        for win in rehide:
+            if win.winfo_exists():
+                win.deiconify()
         self._refresh_panel()
         if self.reshow:
             self.reshow = False
             self.show_panel()
 
     def _hide_panel_then(self, step, rects=None):
-        """Get the window, and any flash still showing, out of the way of what we copy or click."""
+        """Get this app's own windows (the window, the clip history) and any flash still showing out
+        of the way of what we copy or click; they come back when the action is done (_done)."""
         self.reshow = False
-        wait = 80 if self._clear_flash() else 0  # a message card left on the area would be copied too
+        self.rehide = []
+        wait = FLASH_SETTLE_MS if self._clear_flash() else 0  # a message card left on the area would be copied too
         if self.panel is not None and self.panel.state() == "normal" and (
                 rects is None or any(self._covers(rect) for rect in rects)):
             self.panel.withdraw()
             self.reshow = True
-            wait = 150
+            wait = WITHDRAW_SETTLE_MS
+        history = self.history_win
+        if history is not None and history.winfo_exists() and history.state() == "normal" and (
+                rects is None or any(self._covers(rect, history) for rect in rects)):
+            history.withdraw()
+            self.rehide.append(history)
+            wait = WITHDRAW_SETTLE_MS
         if wait:
             self.root.after(wait, step)
         else:
@@ -640,14 +856,25 @@ class App:
         self.flashing = None
         return True
 
-    def _covers(self, rect):
-        p = self.panel
+    def _covers(self, rect, win=None):
+        """True when this app's window (the main one, or win) and its frame overlap rect."""
+        p = win or self.panel
         left, top = p.winfo_rootx() - 10, p.winfo_rooty() - 40
         return core.rects_overlap(rect, (left, top, left + p.winfo_width() + 20, top + p.winfo_height() + 50))
 
     # -- picking --
 
+    def _stop_watch_for(self, what):
+        """Picking a new area or paste spot while watching stops the watch; the words to add to the
+        pick's status line say so."""
+        if not self.watching:
+            return ""
+        self.stop_watch(f"Stopped watching: you're picking a new {what}.")
+        return f" Watching stopped; start it again to use the new {what}."
+
     def pick_area(self):
+        note = self._stop_watch_for("area")
+
         def chosen(box, crop):
             clip = None
             if box:
@@ -658,26 +885,33 @@ class App:
                 if clip is not None:
                     self._remember(clip)
             if not box:
-                self._done("Cancelled.")
+                self._done(f"Cancelled.{note}")
             elif clip is None:  # the screen couldn't be frozen, so there is nothing to copy yet
-                self._done(f"Area picked, but not copied: {core.permission_off('screen')}")
+                self._done(f"Area picked, but not copied: {core.permission_off('screen')}{note}")
             else:
-                self._done("Area picked and copied.")
+                self._done(f"Area picked and copied.{note}")
         self.picking = True
         self._hide_panel_then(lambda: self.overlay("box", HINT_AREA, chosen))
 
     def pick_spot(self):
+        note = self._stop_watch_for("paste spot")
+
         def chosen(point, crop):
             if not point:
-                self._done("Cancelled.")
+                self._done(f"Cancelled.{note}")
                 return
-            self.root.after(200, lambda: self._save_spot(point))  # let the overlay vanish first
+            self.root.after(200, lambda: self._save_spot(point, note))  # let the overlay vanish first
         self.picking = True
         self._hide_panel_then(lambda: self.overlay("point", HINT_SPOT, chosen))
 
-    def _save_spot(self, point):
-        target = self.remember_spot(point)
-        self._done(f"Paste spot saved: {core.describe(target)}.")
+    def _save_spot(self, point, note=""):
+        try:
+            target = self.remember_spot(point)
+        except Exception:
+            log.error(traceback.format_exc())
+            self._done(WENT_WRONG)
+            return
+        self._done(f"Paste spot saved: {core.describe(target)}.{note}")
 
     def remember_spot(self, point):
         """Save point as the paste spot, with the window under it; returns that window."""
@@ -837,12 +1071,25 @@ class App:
             self._done(f"{said}.")
         self._hide_panel_then(read, rects=[box])
 
-    def paste(self, image=None, on_done=None, remember=True):
+    def paste(self, image=None, on_done=None, remember=True, session=None):
         """Copy the area (or send the given picture), click the paste spot, paste, and press Enter
-        when that's on. on_done(pasted) runs at the end, whichever way it ends. remember=False
-        keeps it out of the clip history (a clip pasted from the history is already there)."""
-        box = self.saved_box()
-        spot, target = self.saved_spot()
+        when that's on. on_done(pasted) runs at the end, whichever way it ends. remember=False keeps
+        it out of the clip history (a clip pasted from the history is already there). session is the
+        watch a send is for: it pastes only into that watch's own window (strict), skips Enter when
+        someone used the keyboard or mouse since it started, and gives the keyboard back after.
+
+        The order: the picture is copied and put on the clipboard (and in the history) first; then
+        the window is found and brought to the front; then the window under the spot is checked and
+        the click goes in at once, checked again right before it. Before each keystroke the window
+        must still have the keyboard, no key may be held and the clipboard must still be this
+        paste's; anything else stops it there and the status says what happened, never more."""
+        if session is not None:
+            box, spot, target = session.box, session.spot, session.target
+            (enter, delay), template = (session.enter, session.delay), session.message
+        else:
+            box = self.saved_box()
+            spot, target = self.saved_spot()
+            (enter, delay), template = self.options(), str(self.settings().get("message") or "")
         if (image is None and box is None) or spot is None or not target:
             self.show_panel("Pick an area and a paste spot first.")
             if on_done:
@@ -850,23 +1097,40 @@ class App:
             return
         self.busy = True
         self.trace = {}
-        enter, delay = self.options()
-        message = core.fill_message(str(self.settings().get("message") or ""), datetime.now())
-        job = SimpleNamespace(box=box, image=image, spot=spot, target=target, deadline=time.time() + 3,
-                              enter=enter, delay=delay, message=message, on_done=on_done, window=None, where="",
-                              point=None, back=None, mouse_back=False, pasted=False, text_put=False,
-                              remember=remember)
+        job = SimpleNamespace(box=box, image=image, spot=spot, target=target, session=session,
+                              strict=session is not None, enter=enter, delay=delay,
+                              message=core.fill_message(template, datetime.now()), on_done=on_done,
+                              remember=remember, deadline=time.time() + 3, started=time.monotonic(),
+                              window=None, where=core.describe(target), point=None, back=None, mouse_back=False,
+                              activated=False, pasted=False, text_put=False, seq=None, front_before=None,
+                              timers=[], ended=False, cancelled=False, complete=False)
+        self.job = job
+        if session is not None:
+            session.job = job
         rects = [(spot[0], spot[1], spot[0] + 1, spot[1] + 1)] + ([box] if image is None else [])
-        self._hide_panel_then(lambda: self._paste_when_keys_up(job), rects=rects)
+        self._hide_panel_then(lambda: self._paste_run(job, self._paste_when_keys_up), rects=rects)
+
+    def _paste_run(self, job, step):
+        """Run one step of the paste: nothing once it has ended; an error ends it with a plain status
+        (the log has the details), so the app is never left busy."""
+        if job.ended:
+            return
+        try:
+            step(job)
+        except Exception:
+            log.error(traceback.format_exc())
+            self._paste_end(job, WENT_WRONG, alert=True)
+
+    def _paste_later(self, job, ms, step):
+        """Run step(job) after ms, as _paste_run does; the timer is kept so the end cancels it."""
+        job.timers.append(self.root.after(int(ms), lambda: self._paste_run(job, step)))
 
     def _paste_when_keys_up(self, job):
         if plat.modifiers_down() or plat.buttons_down():  # the hotkey's own Ctrl and Alt are probably still held
             if time.time() < job.deadline:
-                self.root.after(30, lambda: self._paste_when_keys_up(job))
+                self._paste_later(job, 30, self._paste_when_keys_up)
             else:
                 self._paste_end(job, "Didn't paste: a key or mouse button stayed down.")
-            return
-        if not self._paste_window(job):
             return
         if not plat.permissions()["access"]:
             self._paste_end(job, f"Didn't paste: {core.permission_off('access')}", alert=True)
@@ -877,37 +1141,59 @@ class App:
             except core.PermissionNeeded as reason:
                 self._paste_end(job, f"Didn't paste: {reason}", alert=True)
                 return
-        plat.image_to_clipboard(job.image)
+            except OSError:
+                log.error(traceback.format_exc())
+                self._paste_end(job, "Didn't paste: the screen couldn't be copied just now.", alert=True)
+                return
+        try:
+            plat.image_to_clipboard(job.image)
+            job.seq = plat.clipboard_seq()
+        except OSError:
+            log.error(traceback.format_exc())
+            self._paste_end(job, "Didn't paste: the clipboard was busy. Try again.", alert=True)
+            return
         if job.remember:
             self._remember(job.image)
+        if not self._paste_window(job):
+            return
         job.back = plat.cursor()
         self.trace.update(back=job.back, click=job.point)
-        if not plat.click(*job.point):
-            self._paste_end(job, plat.ui["click_refused"], alert=True)
+        if not plat.click(*job.point, expect=job.window["id"]):
+            under = plat.window_at(*job.point)
+            if under is None or under["id"] != job.window["id"]:
+                self._paste_end(job, f"Didn't paste: {core.describe(under)} covered the paste spot in "
+                                     f"{job.where} just before the click.", alert=True)
+            else:
+                self._paste_end(job, plat.ui["click_refused"], alert=True)
             return
-        self.root.after(200, lambda: self._paste_step(job, "image"))
+        self._paste_later(job, CLICK_SETTLE_MS, lambda j: self._paste_step(j, "image"))
 
     def _paste_window(self, job):
-        """Find the paste spot's window wherever it went, bring it to the front, and work out the
-        point to click in it; or refuse and say why."""
+        """Find the paste spot's window wherever it went (strictly, for a watch send), bring it to
+        the front, follow the spot to where it is in it now, and check that the spot is on a monitor
+        and that the window is what's under it; or end the paste and say why."""
         mine = self.own_windows()
-        window = plat.find_window(job.target, exclude=mine)
+        window = plat.find_window(job.target, exclude=mine, strict=job.strict)
         if window is None:
-            self._paste_end(job, f"Didn't paste: no {core.describe(job.target)} window is open. "
-                                 "Open it, or pick the spot again.", alert=True)
+            self._paste_end(job, core.not_open_message(job.target), alert=True)
             return False
+        job.front_before = plat.foreground_window()
         if not plat.activate(window):
             self._paste_end(job, f"Didn't paste: {core.describe(window)} wouldn't come to the front.", alert=True)
             return False
-        window = plat.find_window(dict(job.target, id=window["id"]), exclude=mine) or window  # restored size
+        job.activated = True
+        window = plat.window_info(window["id"]) or window  # its size once restored
         point = core.follow_spot(job.spot, job.target.get("rect"), window.get("rect"))
+        if not core.on_monitors(point, plat.monitors()):
+            self._paste_end(job, f"Didn't paste: the paste spot in {core.describe(window)} is off the screen. "
+                                 "Move the window back, or pick the spot again.", alert=True)
+            return False
         under = plat.window_at(*point)
         if under is None or under["id"] != window["id"]:
             self._paste_end(job, f"Didn't paste: {core.describe(under)} covers the paste spot in "
                                  f"{core.describe(window)}.", alert=True)
             return False
         job.window, job.where, job.point = window, core.describe(window), point
-        self.save(spot={"x": point[0], "y": point[1]}, target=core.target_record(window))  # follow it from here
         return True
 
     def own_windows(self):
@@ -924,45 +1210,74 @@ class App:
                 return core.follow_spot(spot, target.get("rect"), window.get("rect")), window
         return spot, target
 
-    def _in_front(self, job, step):
-        """True when the paste's window still has the keyboard; otherwise end the paste and say so."""
+    def _keystroke_ok(self, job, step):
+        """Right before a keystroke of the paste: True when it may go; otherwise the paste ends here
+        and the status says what was done and why it stopped."""
         if self.test_hook is not None:
             self.test_hook(step)
-        if plat.foreground_window() == job.window["id"]:
+        with_message = " with the message" if job.message else ""
+        before = {"image": "Didn't paste: ",
+                  "message": f"Pasted the picture into {job.where}, but skipped the message and Enter: ",
+                  "enter": f"Pasted into {job.where}{with_message}, but skipped Enter: "}[step]
+        why = None
+        if job.cancelled:
+            why = "the watch was stopped."
+        elif plat.foreground_window() != job.window["id"]:
+            self._paste_end(job, {
+                "image": "The paste spot's window wasn't in front, so nothing was pasted.",
+                "message": f"Pasted the picture into {job.where}, but its window lost the front, "
+                           "so the message and Enter were skipped.",
+                "enter": f"Pasted into {job.where}{with_message}, but skipped Enter: another window took over.",
+            }[step], alert=step == "image")
+            return False
+        elif plat.modifiers_down():
+            why = "a key was held down."
+        elif plat.clipboard_seq() != job.seq:
+            why = "something else changed the clipboard."
+        elif step == "enter" and job.session is not None and core.person_touched(
+                self.idle(), time.monotonic(), job.started, plat.last_injected()):
+            why = "someone used the keyboard or mouse after the send started."
+        if why is None:
             return True
-        self._paste_end(job, {
-            "image": "The paste spot's window wasn't in front, so nothing was pasted.",
-            "message": f"Pasted the picture into {job.where}, but its window lost the front, "
-                       "so the message and Enter were skipped.",
-            "enter": f"Pasted into {job.where}, but skipped Enter: another window took over.",
-        }[step], alert=step == "image")
+        self._paste_end(job, before + why, alert=step == "image")
         return False
 
     def _paste_step(self, job, step):
-        """One keystroke of the paste: the picture, then the message, then Enter, each only while
-        the paste's window is still in front."""
-        if not self._in_front(job, step):
+        """One keystroke of the paste: the picture, then the message, then Enter, each only when
+        _keystroke_ok says so."""
+        if not self._keystroke_ok(job, step):
             return
+        if step == "message":
+            job.text_put = True  # the picture goes back on the clipboard however this ends
+            try:
+                plat.text_to_clipboard(job.message)
+                job.seq = plat.clipboard_seq()
+            except OSError:
+                log.error(traceback.format_exc())
+                self._paste_end(job, f"Pasted the picture into {job.where}, but the clipboard was busy, "
+                                     "so the message and Enter were skipped.")
+                return
+        pressed = plat.press_enter(job.window) if step == "enter" else plat.press_paste(job.window)
+        if not pressed:
+            refused = f"{plat.ui['os_name']} refused the key press."
+            self._paste_end(job, {
+                "image": f"Didn't paste: {refused}",
+                "message": f"Pasted the picture into {job.where}, but skipped the message and Enter: {refused}",
+                "enter": f"Pasted into {job.where}, but skipped Enter: {refused}",
+            }[step], alert=step == "image")
+            return
+        self.trace[{"image": "paste"}.get(step, step)] = time.time()
         if step == "image":
-            plat.press_paste()
             job.pasted = True
-            self.trace["paste"] = time.time()
             self._mouse_back(job)
-        elif step == "message":
-            plat.text_to_clipboard(job.message)
-            job.text_put = True
-            plat.press_paste()
-            self.trace["message"] = time.time()
-        elif step == "enter":
-            plat.press_enter()
-            self.trace["enter"] = time.time()
         if step == "image" and job.message:
-            self.root.after(MESSAGE_WAIT_MS, lambda: self._paste_step(job, "message"))
+            self._paste_later(job, MESSAGE_WAIT_MS, lambda j: self._paste_step(j, "message"))
         elif step != "enter" and job.enter:
-            self.root.after(int(job.delay * 1000), lambda: self._paste_step(job, "enter"))
+            self._paste_later(job, job.delay * 1000, lambda j: self._paste_step(j, "enter"))
         else:
             with_message = " with the message" if job.message else ""
             with_enter = " and pressed Enter" if step == "enter" else ""
+            job.complete = True
             self._paste_end(job, f"Pasted into {job.where}{with_message}{with_enter}.")
 
     def _mouse_back(self, job):
@@ -972,22 +1287,77 @@ class App:
             self.trace["restored"] = job.back
 
     def _paste_end(self, job, status, alert=False):
-        """The one way out of a paste: mouse back, picture back on the clipboard, busy cleared."""
-        self._mouse_back(job)
-        if job.text_put:  # give the target a moment to read the text before the picture goes back
-            job.text_put = False
-            self.root.after(MESSAGE_WAIT_MS, lambda: (plat.image_to_clipboard(job.image),
-                                                      self._paste_end(job, status, alert)))
+        """The one way out of a paste, however it ends: no more steps, the mouse back, then, once
+        the paste's window has had a moment with its last keystroke (and the message), the rest in
+        _paste_finish."""
+        if job.ended:
             return
-        if alert:
-            plat.beep()
-            self.reshow = True
-        reshown = self.reshow
-        self._done(status)
-        if reshown and job.pasted and plat.ui["hand_back"]:
-            plat.activate(job.window, timeout=0.5)  # showing the window again took the front from the paste's
+        job.ended = True
+        for timer in job.timers:
+            try:
+                self.root.after_cancel(timer)
+            except Exception:
+                pass
+        job.timers.clear()
+        try:
+            self._mouse_back(job)
+        except Exception:
+            log.error(traceback.format_exc())
+        if job.pasted or job.text_put:
+            # Windows hands a key to whichever window is in front when it gets to it, not when it
+            # was sent: showing a window or giving the keyboard back at once can take the last
+            # keystroke away from the paste's window. Wait, as for the clipboard.
+            self.root.after(MESSAGE_WAIT_MS, lambda: self._paste_finish(job, status, alert))
+        else:
+            self._paste_finish(job, status, alert)
+
+    def _paste_finish(self, job, status, alert):
+        """The picture back on the clipboard, busy cleared and the status set (whatever goes wrong
+        here), the keyboard back to the window that had it (a watch send), then on_done."""
+        try:
+            if job.text_put:
+                job.text_put = False
+                plat.image_to_clipboard(job.image)
+            if alert:
+                plat.beep()
+                self.reshow = True
+        except Exception:
+            log.error(traceback.format_exc())
+        finally:
+            if self.job is job:
+                self.job = None
+            if job.session is not None:
+                job.session.send_note = None if job.complete else status  # what a send didn't do, for the status line
+                if job.session.job is job:
+                    job.session.job = None
+            reshown = self.reshow
+            try:
+                self._done(status)
+            except Exception:
+                self.picking = self.busy = False
+                log.error(traceback.format_exc())
+        try:
+            if job.session is not None and job.activated:
+                self._give_back(job)
+            elif reshown and job.pasted and plat.ui["hand_back"]:
+                plat.activate(job.window, timeout=0.5)  # showing the window again took the front from the paste's
+        except Exception:
+            log.error(traceback.format_exc())
         if job.on_done:
-            job.on_done(job.pasted)
+            try:
+                job.on_done(job.pasted)
+            except Exception:
+                log.error(traceback.format_exc())
+
+    def _give_back(self, job):
+        """After a watch send, the keyboard goes back to the window that had it before (unless that
+        was the paste's own window, one of this app's, or it's gone)."""
+        before = job.front_before
+        if before is None or (job.window is not None and before == job.window["id"]) or before in self.own_windows():
+            return
+        window = plat.window_info(before)
+        if window is not None and plat.activate(window, timeout=0.5):
+            self.trace["gave_back"] = before
 
     def show_picks(self, seconds=4):
         """Outline the copy area and ring the paste spot, so the user can see what's picked."""
@@ -1127,18 +1497,38 @@ class App:
         self.save(enter=bool(self.enter_var.get()), delay=delay)
 
     def save_watch(self, *_):
+        """Save the watch numbers from their fields, kept to their ranges (at least a second between
+        looks, five between sends), and show the fields what was saved. A watch already on keeps
+        the numbers it started with."""
         watch = self.settings()["watch"]
         changed = dict(watch)
         for key, setting, scale in (("interval", "interval", 1), ("cooldown", "cooldown", 1),
-                                    ("percent", "threshold", 0.01)):
+                                    ("percent", "threshold", 0.01), ("max_sends", "max_sends", 1)):
             try:
                 changed[setting] = float(self.watch_vars[key].get()) * scale
             except ValueError:
                 pass
-        interval, cooldown, threshold = core.watch_numbers(changed)
-        changed.update(interval=interval, cooldown=cooldown, threshold=threshold)
+        interval, cooldown, threshold, max_sends = core.watch_numbers(changed)
+        changed.update(interval=interval, cooldown=cooldown, threshold=threshold, max_sends=max_sends)
         if changed != watch:
             self.save(watch=changed)
+        self._show_watch_numbers(changed)
+
+    def _show_watch_numbers(self, watch):
+        interval, cooldown, threshold, max_sends = core.watch_numbers(watch)
+        for key, value in (("interval", interval), ("cooldown", cooldown), ("percent", threshold * 100),
+                           ("max_sends", max_sends)):
+            shown = f"{value:g}"
+            if self.watch_vars[key].get() != shown:
+                self.watch_vars[key].set(shown)
+
+    @staticmethod
+    def _save_on_leave(field, save):
+        """A number field saves when it loses the keyboard, on Return, and on its arrows (the
+        Spinbox's command), never at each key: a half-typed number would be checked against its
+        range and rewritten under the typing."""
+        for event in ("<FocusOut>", "<Return>", "<KP_Enter>"):
+            field.bind(event, save)
 
     def save_message(self, *_):
         if self.message_var.get() != self.settings().get("message"):
@@ -1304,22 +1694,19 @@ class App:
         ttk.Checkbutton(f, text="Start when I sign in", variable=self.autostart_var,
                         command=self.toggle_autostart).grid(row=11, column=0, columnspan=3, sticky="w",
                                                             pady=(px(6), 0))
-        interval, cooldown, threshold = core.watch_numbers(self.settings()["watch"])
-        self.watch_vars["interval"].set(f"{interval:g}")
-        self.watch_vars["cooldown"].set(f"{cooldown:g}")
-        self.watch_vars["percent"].set(f"{threshold * 100:g}")
+        self._show_watch_numbers(self.settings()["watch"])
         ttk.Label(f, text="Watching the area", font=(plat.ui["font"], plat.ui["heading_size"], "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w")
         for row, (before, key, low, high, step, after) in enumerate((
-                ("Look at it every", "interval", 1, 3600, 1, "seconds"),
-                ("Wait at least", "cooldown", 0, 86400, 5, "seconds between sends"),
-                ("Send when", "percent", 0.1, 100, 0.5, "percent of it changes")), start=1):
+                ("Look at it every", "interval", core.WATCH_MIN_INTERVAL_S, 3600, 1, "seconds"),
+                ("Wait at least", "cooldown", core.WATCH_MIN_COOLDOWN_S, 86400, 5, "seconds between sends"),
+                ("Send when", "percent", 0.1, 100, 0.5, "percent of it changes"),
+                ("Stop after", "max_sends", 1, 100000, 10, "sends")), start=1):
             ttk.Label(f, text=before).grid(row=row, column=0, sticky="w", pady=px(2))
             spin = ttk.Spinbox(f, from_=low, to=high, increment=step, width=7, textvariable=self.watch_vars[key],
                                command=self.save_watch)
             spin.grid(row=row, column=1, sticky="w", padx=px(6))
-            for event in ("<FocusOut>", "<KeyRelease>"):
-                spin.bind(event, self.save_watch)
+            self._save_on_leave(spin, self.save_watch)
             ttk.Label(f, text=after).grid(row=row, column=2, sticky="w")
         self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
         ttk.Label(f, text=self.about_text, foreground="#666", wraplength=wrap).grid(

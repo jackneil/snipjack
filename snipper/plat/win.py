@@ -10,8 +10,32 @@ Screen
     set_app_id(app_id)            Name the process for the taskbar, so instances do not group together.
     system_dpi() -> int           Dots per inch of the main display (96 at 100 percent).
     virtual_screen() -> screen    (left, top, width, height) of all monitors together.
+    monitors() -> [rect]          Each display's rect in the app's coordinates, the main one first.
+                                  A box or a spot counts as on screen only when it is on one of
+                                  these (core.valid_box, core.on_monitors), never by the bounding box.
     primary_size() -> (w, h)      Size of the main monitor, for centering windows and hints.
-    grab(bbox=None) -> Image      A PIL image of rect bbox, or of the whole virtual screen.
+    grab(bbox=None) -> Image      A PIL image of rect bbox, or of the whole virtual screen. Raises
+                                  core.PermissionNeeded (the OS hasn't given the permission) or
+                                  OSError (it couldn't be copied just now: locked, a secure desktop,
+                                  a capture that failed or timed out), and nothing else.
+    screen_locked() -> bool       True while the screen is locked or isn't the user's desktop.
+                                  Windows: the input desktop isn't "Default", or can't be opened.
+                                  Mac: CGSessionCopyCurrentDictionary's CGSSessionScreenIsLocked.
+
+A person at the keyboard
+    idle_seconds() -> float       Seconds since the last key or mouse input anywhere, as the OS
+                                  counts it (Windows GetLastInputInfo; Mac
+                                  CGEventSourceSecondsSinceLastEventType(HIDSystemState, any input)).
+    last_injected() -> float|None time.monotonic() when this app's last synthetic event went in
+                                  (click, press_paste, press_enter), None before the first.
+                                  The app decides "a person touched the keyboard or mouse after T"
+                                  as idle_seconds() < now - max(T, last_injected()) - margin
+                                  (core.person_touched, margin core.IDLE_MARGIN_S = 0.1 s).
+                                  Measured on Windows (this PC, 2026-12-05): GetLastInputInfo counts
+                                  SendInput's mouse and key events (idle reads 0 to 16 ms right
+                                  after); SetCursorPos and ClipCursor don't move it; GetTickCount
+                                  steps by 15 to 16 ms. So every SendInput stamps last_injected,
+                                  and the margin covers one step on each reading with room.
 
 Clipboard
     image_to_clipboard(img)       Replace the clipboard with img, as a bitmap and as a PNG.
@@ -19,26 +43,59 @@ Clipboard
     clipboard_text() -> str|None  The clipboard's plain text, or None when it holds none.
     clipboard_image_size()        (width, height) of the clipboard's bitmap, or None.
     clear_clipboard()             Empty the clipboard.
+    clipboard_seq() -> int        A number that changes whenever anything puts something on the
+                                  clipboard (Windows GetClipboardSequenceNumber; Mac changeCount).
+                                  The paste re-reads it before each keystroke: a different number
+                                  means someone else's clipboard, so it stops.
+    All of these raise OSError when the clipboard can't be opened or written.
 
 Windows, keys and the mouse
-    window_at(x, y) -> dict|None  The top-level window under a point: {"exe", "cls", "title",
-                                  "rect", "id"}; exe is the program's file name, rect a rect or None.
-    find_window(target, exclude=()) -> dict|None
-                                  The window a paste should go to now, in window_at's shape: the
-                                  saved id when it's still alive and still the same exe and class;
-                                  else the visible top-level window of that exe and class, exact
-                                  title first, then the frontmost. Ids in exclude are never picked.
+    window_at(x, y) -> dict|None  The window a click at this point would reach: {"exe", "cls",
+                                  "title", "rect", "id"}; exe is the program's file name (Mac: the
+                                  app's name), rect a rect or None. Windows: the root of
+                                  WindowFromPoint, which skips hidden and click-through windows. Mac:
+                                  all on-screen windows top down; the first holding the point with
+                                  0 < layer < 20 from another app is returned as itself (so the
+                                  under-the-spot check refuses), and the Dock's layer-20 full-screen
+                                  window, the menu bar layers and this app's own overlays are skipped.
+    window_info(id) -> dict|None  window_at's shape for a window id, or None once it's gone.
+    find_window(target, exclude=(), strict=False) -> dict|None
+                                  The window a paste should go to now, in window_at's shape (see
+                                  core.choose_window; titles compare after core.normalize_title).
+                                  Not strict (a paste from the shortcut or the window): the saved id
+                                  while it's alive with the same exe and class, whatever its title;
+                                  else a visible window of that exe and class with the same title.
+                                  Strict (watching): only the saved id, alive, same exe, class and
+                                  title. Never another window of the same app. Ids in exclude are
+                                  never picked.
     activate(window) -> bool      Restore the window if minimized and bring it to the front; True
                                   once the OS says it's the foreground window (waits up to 1 s).
-    foreground_window() -> id     The window that has the keyboard now.
+    foreground_window() -> id|None
+                                  The window that really has the keyboard now; None when something
+                                  that isn't an ordinary app window has it (a launcher like
+                                  Spotlight, Raycast or Alfred, an alert or sheet over the window,
+                                  the lock screen). Windows: GetForegroundWindow, a top-level window.
+                                  Mac: the AX system-wide focused app's pid and its focused window
+                                  must match the top layer-0 window, else None.
     modifiers_down() -> bool      True while Ctrl, Alt, Shift, the Windows key or Enter is held.
     buttons_down() -> bool        True while a mouse button is held.
-    press_paste() -> bool         Send the paste keystroke (Ctrl+V) to whatever has focus, as one
-                                  uninterrupted burst. False when the OS refused it.
-    press_enter() -> bool         Send Enter the same way.
-    click(x, y) -> bool           Left-click at a point: the move and both button events go in as
+    press_paste(window=None) -> bool
+                                  Send the paste keystroke (Ctrl+V) as one uninterrupted burst.
+                                  False when the OS refused it; the app then stops the paste and
+                                  says so. Windows sends it to the foreground window and ignores
+                                  window. Mac: refused unless window (a window_at dict) holds the
+                                  keyboard (the AX focus check); posting to its pid
+                                  (CGEventPostToPid) sits behind an off-by-default switch until it is
+                                  proven against a real browser and an Electron app.
+    press_enter(window=None) -> bool
+                                  Send Enter the same way.
+    click(x, y, expect=None) -> bool
+                                  Left-click at a point: the move and both button events go in as
                                   one burst carrying the point, so a mouse the user moves meanwhile
-                                  can't pull the click elsewhere. False when the OS refused it.
+                                  can't pull the click elsewhere. With expect (a window id), right
+                                  before the click (Windows: after the cursor is pinned) the window
+                                  a click there reaches must be that window, else no click and
+                                  False. False too when the OS refused it.
     cursor() -> (x, y)            Where the mouse is.
     set_cursor(x, y)              Move the mouse without clicking.
     beep()                        The system's warning sound.
@@ -75,6 +132,10 @@ Hotkeys and the tray
     Tray.fake_click()             Deliver a left click on the icon (for the self-test).
 
 One copy at a time
+    default_instance() -> str     The copy a plain start is when --instance isn't given: "main",
+                                  except a Mac returns "dev" when the running bundle id isn't
+                                  snipper.BUNDLE_ID (a dev app or python -m snipper), so a dev copy
+                                  never shares the release's lock, socket, LaunchAgent or data folder.
     claim_instance(name) -> bool  Take the named lock; False when another copy holds it.
     signal_show(name) -> bool     Ask the copy that serves the named event to open its window.
     serve_show(name, on_show)     Call on_show() (on a helper thread) each time someone signals.
@@ -150,9 +211,12 @@ from PIL import Image, ImageGrab
 from .. import core
 
 __all__ = [
-    "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "grab",
+    "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
+    "screen_locked", "idle_seconds", "last_injected", "default_instance",
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
-    "window_at", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down", "press_paste", "press_enter", "click",
+    "clipboard_seq",
+    "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
+    "press_paste", "press_enter", "click",
     "cursor",
     "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
@@ -347,6 +411,14 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
 user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
 user32.DispatchMessageW.restype = LRESULT
+kernel32.GetTickCount.restype = wintypes.DWORD
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+user32.OpenInputDesktop.restype = wintypes.HANDLE
+user32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+user32.GetUserObjectInformationW.restype = wintypes.BOOL
+user32.CloseDesktop.argtypes = [wintypes.HANDLE]
 
 PNG_FORMAT = user32.RegisterClipboardFormatW("PNG")
 
@@ -397,8 +469,109 @@ def primary_size():
 
 
 def grab(bbox=None):
-    """A picture of rect bbox on the virtual screen, or of all of it."""
-    return ImageGrab.grab(bbox=tuple(bbox) if bbox else None, all_screens=True)
+    """A picture of rect bbox on the virtual screen, or of all of it. Raises OSError, and nothing
+    else, when the screen can't be copied (a locked screen, a secure desktop in front)."""
+    try:
+        return ImageGrab.grab(bbox=tuple(bbox) if bbox else None, all_screens=True)
+    except OSError:
+        raise
+    except Exception as error:
+        raise OSError(f"the screen couldn't be copied: {error}") from error
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+_MONITORENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                      wintypes.LPARAM)
+user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), _MONITORENUMPROC, wintypes.LPARAM]
+user32.EnumDisplayMonitors.restype = wintypes.BOOL
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+
+
+def monitors():
+    """Each monitor's (left, top, right, bottom) on the virtual screen, the main one first.
+
+    >>> found = monitors()
+    >>> len(found) >= 1 and all(right > left and bottom > top for left, top, right, bottom in found)
+    True
+    >>> found[0][:2]
+    (0, 0)
+    """
+    found = []
+
+    def each(monitor, _dc, _rect, _data):
+        info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+        if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            r = info.rcMonitor
+            found.append(((r.left, r.top, r.right, r.bottom), bool(info.dwFlags & 1)))  # MONITORINFOF_PRIMARY
+        return True
+    user32.EnumDisplayMonitors(None, None, _MONITORENUMPROC(each), 0)
+    return [rect for rect, _primary in sorted(found, key=lambda item: not item[1])]
+
+
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+user32.GetLastInputInfo.restype = wintypes.BOOL
+
+
+def idle_seconds():
+    """Seconds since the last key press or mouse input anywhere, as Windows counts it. Measured
+    here: Windows counts this app's own SendInput events too (a click, Ctrl+V, Enter), so see
+    last_injected; moving the cursor with SetCursorPos and pinning it with ClipCursor don't count.
+    Its clock (GetTickCount) moves in 15 to 16 ms steps.
+
+    >>> idle_seconds() >= 0
+    True
+    """
+    info = _LASTINPUTINFO(cbSize=ctypes.sizeof(_LASTINPUTINFO))
+    if not user32.GetLastInputInfo(ctypes.byref(info)):
+        return 0.0
+    return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+_injected = [None]  # time.monotonic() of the last SendInput that went in
+
+
+def last_injected():
+    """time.monotonic() when this app's last synthetic key or mouse event went in, or None
+    before the first. The app tells a person's input from its own with it (core.person_touched)."""
+    return _injected[0]
+
+
+def screen_locked():
+    """True while the screen is locked or another desktop has the keyboard (the sign-in screen,
+    a UAC prompt): the input desktop isn't the user's "Default" one, or can't even be opened.
+
+    >>> isinstance(screen_locked(), bool)
+    True
+    """
+    desktop = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+    if not desktop:
+        return True
+    try:
+        name = ctypes.create_unicode_buffer(256)
+        needed = wintypes.DWORD()
+        if not user32.GetUserObjectInformationW(desktop, 2, name, ctypes.sizeof(name), ctypes.byref(needed)):  # UOI_NAME
+            return True
+        return name.value.lower() != "default"
+    finally:
+        user32.CloseDesktop(desktop)
+
+
+def default_instance():
+    """The copy a plain start is: always "main" on Windows (a dev copy is named with --instance).
+
+    >>> default_instance()
+    'main'
+    """
+    return "main"
 
 
 # ---- windows, keys and the mouse ----
@@ -427,10 +600,25 @@ def _window_info(hwnd):
     return {"exe": exe, "cls": _class_name(hwnd), "title": title.value, "rect": box, "id": hwnd}
 
 
+def _root_at(x, y):
+    """The top-level window a click at this point would reach (WindowFromPoint skips hidden,
+    disabled and click-through windows, as a click does)."""
+    return user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2) or None  # GA_ROOT
+
+
 def window_at(x, y):
-    """The top-level window under a screen point: its app, class, title, rect and id."""
-    hwnd = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2)  # GA_ROOT
+    """The top-level window a click at this point would reach: its app, class, title, rect and id."""
+    hwnd = _root_at(x, y)
     return _window_info(hwnd) if hwnd else None
+
+
+def window_info(window_id):
+    """window_at's shape for a window id, or None once that window is gone.
+
+    >>> window_info(0) is None
+    True
+    """
+    return _window_info(window_id) if window_id and user32.IsWindow(window_id) else None
 
 
 def _cloaked(hwnd):
@@ -451,8 +639,8 @@ def _windows_of_class(cls):
     return [_window_info(hwnd) for hwnd in found]
 
 
-def find_window(target, exclude=()):
-    """The window a paste should go to now (see core.choose_window), or None.
+def find_window(target, exclude=(), strict=False):
+    """The window a paste should go to now (see core.choose_window, strict or not), or None.
 
     >>> find_window({"exe": "no-such-app.exe", "cls": "NoSuchClass", "title": "", "id": None}) is None
     True
@@ -463,7 +651,7 @@ def find_window(target, exclude=()):
     saved = target.get("id")
     if saved and user32.IsWindow(saved) and all(w["id"] != saved for w in windows):
         windows.insert(0, _window_info(saved))  # alive but hidden or minimized out of the list
-    return core.choose_window(windows, target, exclude=set(exclude))
+    return core.choose_window(windows, target, exclude=set(exclude), strict=strict)
 
 
 def activate(window, timeout=1.0):
@@ -527,7 +715,10 @@ def _send(*events):
     if not events:
         return True
     array = (INPUT * len(events))(*events)
-    return user32.SendInput(len(events), array, ctypes.sizeof(INPUT)) == len(events)
+    sent = user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
+    if sent:
+        _injected[0] = time.monotonic()  # after it went in: GetLastInputInfo has it from here on
+    return sent == len(events)
 
 
 def _key(vk, up=False):
@@ -538,22 +729,25 @@ def _press(*vks):
     return _send(*[_key(vk) for vk in vks], *[_key(vk, up=True) for vk in reversed(vks)])
 
 
-def press_paste():
-    """Send Ctrl+V to whatever has focus; False when the OS refused it."""
+def press_paste(window=None):
+    """Send Ctrl+V to whatever has the keyboard; False when Windows refused it. window is for the
+    Mac, which can aim the keys at one app; Windows sends them to the foreground window."""
     return _press(VK_CONTROL, VK_V)
 
 
-def press_enter():
-    """Send Enter to whatever has focus; False when the OS refused it."""
+def press_enter(window=None):
+    """Send Enter the same way; False when Windows refused it."""
     return _press(VK_RETURN)
 
 
-def click(x, y):
-    """Left-click at (x, y). One SendInput call carries three events (move, press, release), each
-    with the point, and the cursor is pinned to that pixel while they go in, so neither the user's
-    mouse nor another program moving the cursor can pull the click elsewhere. (One event with all
-    the flags together is not enough: a low-level mouse hook saw 3 of 10 such presses land where
-    another thread had just moved the cursor.)"""
+def click(x, y, expect=None):
+    """Left-click at (x, y); False when Windows refused it, or, with expect (a window id), when the
+    window a click there would reach isn't that window right before the click, which then isn't
+    made. One SendInput call carries three events (move, press, release), each with the point, and
+    the cursor is pinned to that pixel while they go in, so neither the user's mouse nor another
+    program moving the cursor can pull the click elsewhere. (One event with all the flags together
+    is not enough: a low-level mouse hook saw 3 of 10 such presses land where another thread had
+    just moved the cursor.)"""
     nx, ny = core.absolute_coords(x, y, virtual_screen())
     where = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
 
@@ -562,6 +756,8 @@ def click(x, y):
     pin = wintypes.RECT(x, y, x + 1, y + 1)
     user32.ClipCursor(ctypes.byref(pin))
     try:
+        if expect is not None and _root_at(x, y) != expect:
+            return False
         return _send(mouse(where), mouse(where | MOUSEEVENTF_LEFTDOWN), mouse(where | MOUSEEVENTF_LEFTUP))
     finally:
         user32.ClipCursor(None)
@@ -859,6 +1055,16 @@ def clipboard_image_size():
 def clear_clipboard():
     """Empty the clipboard."""
     _set_clipboard([])
+
+
+def clipboard_seq():
+    """A number that changes each time anything puts something on the clipboard
+    (GetClipboardSequenceNumber), so a paste can tell its own clipboard from someone else's.
+
+    >>> isinstance(clipboard_seq(), int)
+    True
+    """
+    return int(user32.GetClipboardSequenceNumber())
 
 
 # ---- hotkeys and the tray ----

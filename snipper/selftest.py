@@ -36,6 +36,18 @@ OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
 TIME_LIMIT_S = 300
 
 
+def long_idle():
+    """The self-test's stand-in for idle_seconds: no one has touched the keyboard or mouse for a
+    long time, so a person using this computer meanwhile never holds up a watch check. A check that
+    needs someone typing swaps in its own."""
+    return 1e6
+
+
+def typing():
+    """Someone pressed a key just now."""
+    return 0.0
+
+
 def keep_on_top(win):
     """Keep a test window over other apps' windows on Windows. Not on a Mac: there -topmost makes a
     floating window, and a paste never goes to one (window_at counts only ordinary windows), so the
@@ -229,6 +241,7 @@ class SelfTest:
         watchdog.start()
         app = self.app
         app.testing = True
+        app.idle = long_idle
         app.save(hotkeys=dict(app.settings()["hotkeys"], **TEST_HOTKEYS))
         app.ask_permission = lambda what: None  # the test never asks macOS for anything
         app.start_background()
@@ -246,12 +259,15 @@ class SelfTest:
                         print(traceback.format_exc(), flush=True)
                     finally:
                         app.test_hook = None
+                        app.idle = long_idle
         finally:
             self.clean_up(saved_text)
             watchdog.cancel()
         if hasattr(plat, "autostart_enabled") and plat.autostart_enabled(app.names["autostart"]):
             plat.autostart(False, app.names["autostart"])
             self.check("the self-test left no sign-in entry behind", False, app.names["autostart"])
+        if "fail" in self.results:
+            self.print_log_errors()
         passed, needs = self.results.count("pass"), self.results.count("needs")
         tail = f", {needs} need a permission that is off" if needs else ""
         print(f"{passed} of {len(self.results)} checks passed{tail}", flush=True)
@@ -276,6 +292,16 @@ class SelfTest:
                   f"{'' if posted else ' (the key was not posted)'}", flush=True)
         app.panel.withdraw()
         self.pump(0.3)
+
+    def print_log_errors(self, most=40):
+        """After a failed check, the errors this run logged, so a FAIL comes with its traceback."""
+        try:
+            lines = (self.app.folder / core.LOG_FILE).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        start = next((i for i, line in enumerate(lines) if "Traceback" in line), None)
+        if start is not None:
+            print("LOG " + "\nLOG ".join(lines[start:][-most:]), flush=True)
 
     def clean_up(self, saved_text):
         app = self.app
@@ -313,11 +339,13 @@ class SelfTest:
         pump(2, until=lambda: app.canvas is not None)
         pump(0.3)
         vx, vy = app.canvas_origin
-        app.canvas.event_generate("<ButtonPress-1>", x=200, y=150, sendevent=True)
-        app.canvas.event_generate("<Motion>", x=400, y=300, sendevent=True)
-        app.canvas.event_generate("<ButtonRelease-1>", x=520, y=390, sendevent=True)
+        # a box on the main monitor (its top-left is 0, 0): the overlay spans every monitor's
+        # bounding box, and a corner of that can be on no monitor at all
+        app.canvas.event_generate("<ButtonPress-1>", x=200 - vx, y=150 - vy, sendevent=True)
+        app.canvas.event_generate("<Motion>", x=400 - vx, y=300 - vy, sendevent=True)
+        app.canvas.event_generate("<ButtonRelease-1>", x=520 - vx, y=390 - vy, sendevent=True)
         pump(0.2)
-        expected = (200 + vx, 150 + vy, 520 + vx, 390 + vy)
+        expected = (200, 150, 520, 390)
         size = self.pixels(expected)
         check("dragging a box copies it", plat.clipboard_image_size() == size, plat.clipboard_image_size(),
               needs=screen)
@@ -537,6 +565,22 @@ class SelfTest:
               target.pastes and app.trace.get("click") == target.spot(),
               (target.pastes, app.trace.get("click"), target.spot(), app.status.get()), needs=both)
 
+        other = Target(self.root, "Jacked Magic Snipper self-test, another window", "700x280+460+560")
+        self.helpers.append(other.win)
+        pump(0.5)
+        gone = app.settings()["target"]
+        target.win.destroy()
+        self.target = None
+        pump(0.4)
+        other.text.focus_set()
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        check("a paste whose window is gone refuses, rather than paste into another window of that app",
+              not other.pastes and app.status.get() == core.not_open_message(gone),
+              (other.pastes, app.status.get()), needs=both)
+        other.win.destroy()
+
 
     def section_text(self):
         """Copy as text reads the words in the area onto the clipboard."""
@@ -598,73 +642,249 @@ class SelfTest:
         check("the message goes in after the picture, with the time filled in",
               len(pastes) == 2 and pastes[0][1] is None and pastes[1][1] in allowed
               and target.text.get("1.0", "end-1c") in allowed, (pastes, target.text.get("1.0", "end-1c")), needs=both)
+        sent = app.trace  # when the app sent each key: the target's own clock adds how long it took to handle each
         check("...then Enter, after the wait",
-              len(target.enters) == 1 and len(pastes) == 2 and target.enters[0] - pastes[1][0] >= 0.29,
-              (target.enters, pastes), needs=both)
+              len(target.enters) == 1 and len(pastes) == 2 and "enter" in sent and "message" in sent
+              and sent["enter"] - sent["message"] >= 0.29, (target.enters, pastes, sent), needs=both)
         check("...and the picture is back on the clipboard afterwards",
               plat.clipboard_image_size() == self.pixels(source.box()) and plat.clipboard_text() is None,
               (plat.clipboard_image_size(), plat.clipboard_text()), needs=both)
+
+        real_text_to_clipboard = plat.text_to_clipboard
+
+        def busy_clipboard(_text):
+            raise OSError("the clipboard stayed busy")
+        target.clear()
+        target.text.focus_set()
+        plat.text_to_clipboard = busy_clipboard
+        try:
+            app.hotkeys.fake("paste")
+            pump(0.3)
+            self.wait_idle(6)
+        finally:
+            plat.text_to_clipboard = real_text_to_clipboard
+        failed_status, failed_pastes = app.status.get(), list(target.pastes)
+        target.clear()
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle(6)
+        check("a clipboard that fails in the middle of a paste ends it in plain words, and the next paste works",
+              failed_status.startswith("Pasted the picture into ") and failed_status.endswith(
+                  "but the clipboard was busy, so the message and Enter were skipped.")
+              and len(failed_pastes) == 1 and not app.busy and len(target.pastes) == 2 and len(target.enters) == 1,
+              (failed_status, failed_pastes, app.busy, target.pastes), needs=both)
         app.message_var.set("")
         app.save_message()
         app.save(enter=False)
 
     def section_watch(self):
         """Watch sends once per change, never during the wait between sends, never for an unchanged
-        area, and stops by itself when the window it pastes into is gone."""
+        area, never while the window it pastes into covers the area or someone is typing; gives the
+        keyboard back after a send; takes on a rename its own send caused but stops at any other;
+        skips Enter when someone uses the keyboard after a send starts; stops after its most sends
+        and when the window it pastes into is gone; and its numbers have floors."""
         app, check, pump = self.app, self.check, self.pump
+        screen, both = ("screen",), ("screen", "access")
+        names = ("watching an unchanged area sends nothing",
+                 "...the tray icon gets a red dot and its tooltip says watching",
+                 "a change is sent once, after it holds for one more look",
+                 "...and the status line counts it",
+                 "a second change during the wait between sends isn't sent yet",
+                 "...and goes, once, when the wait is over",
+                 "...and the keyboard goes back to the window that had it before the send",
+                 "watch starts, then pauses, while the window it pastes into covers the area, and sends once it doesn't",
+                 "watch waits while someone is typing, then sends the change once",
+                 "a rename right after its own send (a chat naming itself) is taken on, and watching goes on",
+                 "Enter is skipped when someone uses the keyboard or mouse after the send starts",
+                 "watch stops when the window it pastes into changes title, and says to what",
+                 "watch stops by itself after its most sends, and says so",
+                 "when the window it pastes into is gone, watching stops and says so")
         source = self.ensure_source()
         target = self.ensure_target()
         source.show("Watch me", bg="white")
         self.to_front(source.win)
         pump(0.3)
         self.aim(box=source.box())
-        app.save(enter=False, message="", watch={"interval": 0.3, "cooldown": 30, "threshold": 0.02})
+        title = target.win.title()
+        saved_target = app.settings()["target"]
+        app.save(enter=False, message="", watch={"interval": 1, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
         now = [1000.0]
         app.clock = lambda: now[0]  # the wait between sends runs on this clock
         target.clear()
         target.text.focus_set()
-        try:
+        decoy = Decoy(self.root, f"300x200+{self.right_x(300)}+500")
+        self.helpers.append(decoy.win)
+        shades = iter(("#ffd6d6", "#d6ffd6", "#d6d6ff", "#fff0c0", "#e0c0ff", "#c0fff0", "#ffc0e0", "#f0f0a0",
+                       "#c0e0ff", "#ffe0c0"))
+
+        def change(text):
+            source.show(text, bg=next(shades))
+
+        def sends(count, seconds=6.0):
+            pump(seconds, until=lambda: app.watch_sent >= count and not app.busy)
+            pump(0.9)  # past the look that takes what the area shows after a send as its new starting point
+
+        def start():
             app.hotkeys.fake("watch")
             pump(1, until=lambda: app.watching)
-            pump(1.6)
-            started = app.watching
-            watch_icon, plain_icon = str(plat.make_icon(app.folder, watching=True)), str(app.icon)
-            dotted = app.tray is not None and app.tray.icon == watch_icon
-            screen, both = ("screen",), ("screen", "access")
-            check("watching an unchanged area sends nothing", app.watching and app.watch_sent == 0 and not target.pastes,
-                  (app.watching, app.watch_sent, target.pastes, app.status.get()), needs=screen)
-            check("...the tray icon gets a red dot and its tooltip says watching",
-                  dotted and "watching" in app.tray.tooltip, (app.tray.icon, app.tray.tooltip) if app.tray else None,
-                  needs=screen)
-            source.show("Changed once", bg="#ffd6d6")
-            pump(5 if started else 0.1, until=lambda: app.watch_sent >= 1)
-            pump(1.5 if started else 0.1)
-            check("a change is sent once, after it holds for one more look",
-                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes, app.status.get()),
-                  needs=both)
-            check("...and the status line counts it",
-                  app.status.get().startswith("Watching: 1 sent, last at "), app.status.get(), needs=both)
-            source.show("Changed twice", bg="#d6ffd6")
-            pump(1.8 if started else 0.1)
-            check("a second change during the wait between sends isn't sent yet",
-                  app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes), needs=both)
-            now[0] += 30
-            pump(5 if started else 0.1, until=lambda: app.watch_sent >= 2)
-            pump(1.2 if started else 0.1)
-            check("...and goes, once, when the wait is over",
-                  app.watch_sent == 2 and len(target.pastes) == 2, (app.watch_sent, target.pastes), needs=both)
-            saved_target = app.settings()["target"]
-            app.save(target=dict(saved_target, cls="SomeOtherApp", id=None))
-            pump(2 if started else 0.1, until=lambda: not app.watching)
-            check("when the window it pastes into is gone, watching stops and says so",
-                  started and not app.watching and app.status.get().startswith("Stopped watching: the ")
-                  and app.tray.icon == plain_icon, (app.watching, app.status.get()), needs=screen)
-            app.save(target=saved_target)
-        finally:
+            pump(1.4)  # its first look sets the starting point
+            return app.watching
+
+        def stop():
             if app.watching:
-                app.stop_watch("Stopped watching.")
+                app.hotkeys.fake("watch")
+                pump(1, until=lambda: not app.watching)
+
+        watch_icon, plain_icon = str(plat.make_icon(app.folder, watching=True)), str(app.icon)
+        try:
+            if not start():
+                for name in names:
+                    check(name, False, app.status.get(), needs=screen)
+                return
+            pump(1.2)
+            dotted = app.tray is not None and app.tray.icon == watch_icon
+            check(names[0], app.watching and app.watch_sent == 0 and not target.pastes,
+                  (app.watching, app.watch_sent, target.pastes, app.status.get()), needs=screen)
+            check(names[1], dotted and "watching" in app.tray.tooltip,
+                  (app.tray.icon, app.tray.tooltip) if app.tray else None, needs=screen)
+
+            change("Changed once")
+            sends(1)
+            pump(1.2)
+            check(names[2], app.watch_sent == 1 and len(target.pastes) == 1,
+                  (app.watch_sent, target.pastes, app.status.get()), needs=both)
+            check(names[3], app.status.get().startswith("Watching: 1 sent, last at "), app.status.get(), needs=both)
+
+            change("Changed twice")
+            pump(2.6)
+            check(names[4], app.watch_sent == 1 and len(target.pastes) == 1, (app.watch_sent, target.pastes),
+                  needs=both)
+            now[0] += 30
+            sends(2)
+            check(names[5], app.watch_sent == 2 and len(target.pastes) == 2, (app.watch_sent, target.pastes),
+                  needs=both)
+
+            decoy.win.focus_force()  # someone is working in another window when the next send goes
+            pump(0.3)
+            front = plat.foreground_window()
+            now[0] += 30
+            change("Changed while someone works elsewhere")
+            sends(3)
+            check(names[6], front == plat.tk_window_id(decoy.win) and app.trace.get("gave_back") == front
+                  and plat.foreground_window() == front and len(target.pastes) == 3,
+                  (front, app.trace.get("gave_back"), plat.foreground_window(), target.pastes), needs=both)
+
+            now[0] += 30
+            app.idle = typing
+            change("Changed while typing")
+            pump(3.2)
+            waiting, held = app.status.get(), app.watch_sent
+            app.idle = long_idle
+            sends(4)
+            check(names[8], held == 3 and waiting == "Waiting to send: someone is using the keyboard or mouse."
+                  and app.watch_sent == 4, (waiting, held, app.watch_sent), needs=both)
+
+            now[0] += 30
+            renamed = f"{title}, named by the send"
+            app.test_hook = lambda step: target.win.title(renamed) if step == "image" else None
+            change("Named by the send")
+            sends(5)
+            app.test_hook = None
+            pump(2.5)  # the looks after the send see the new title
+            check(names[9], app.watching and app.session is not None and app.session.target["title"] == renamed
+                  and app.watch_sent == 5, (app.watching, app.status.get(), app.watch_sent, target.win.title(),
+                                            app.session.target["title"] if app.session else None, app.busy,
+                                            app.job, app.picking, app.capture), needs=both)
+            stop()
+            target.win.title(title)
+
+            app.save(enter=True, delay=0.6)
+            target.clear()
+            start()
+
+            def someone_types(step):
+                if step == "image":
+                    app.idle = typing
+            app.test_hook = someone_types
+            change("Enter skipped")
+            sends(1)
+            pump(1.2)  # past the wait before Enter
+            app.test_hook = None
+            app.idle = long_idle
+            check(names[10], len(target.pastes) == 1 and not target.enters
+                  and "but skipped Enter: someone used the keyboard or mouse after the send started." in app.status.get(),
+                  (target.pastes, target.enters, app.status.get()), needs=both)
+            stop()
+            app.save(enter=False)
+
+            start()
+            other = f"{title}, another chat"
+            target.win.title(other)
+            pump(3, until=lambda: not app.watching)
+            said = f"Stopped watching: {core.window_words(dict(saved_target, title=title))} it pastes into changed to '{other}'."
+            check(names[11], not app.watching and app.status.get() == said, (app.watching, app.status.get(), said),
+                  needs=screen)
+            target.win.title(title)
+            stop()
+
+            app.save(watch=dict(app.settings()["watch"], max_sends=1))
+            start()
+            change("Only one")
+            pump(6, until=lambda: not app.watching)
+            check(names[12], not app.watching and app.watch_sent == 1
+                  and app.status.get() == "Stopped watching after 1 send. Start it again to keep going.",
+                  (app.watching, app.watch_sent, app.status.get()), needs=both)
+            app.save(watch=dict(app.settings()["watch"], max_sends=100))
+
+            start()
+            target.win.destroy()
+            self.target = None
+            pump(3, until=lambda: not app.watching)
+            check(names[13], not app.watching and app.status.get() == (
+                f"Stopped watching: {core.window_words(dict(saved_target, title=title))} it pastes into closed.")
+                  and app.tray.icon == plain_icon, (app.watching, app.status.get()), needs=screen)
+
+            # A window it pastes into that sits over the area (two maximized windows overlap fully on
+            # most laptops): watching starts anyway and pauses; while the area shows, it is watched;
+            # a change made while the window covers it again goes once it doesn't. The covering is
+            # done by stacking, not moving: Tk stops honoring wm geometry on a test window once the
+            # app has brought it to the front (the app itself never moves a window).
+            left, top, _right, _bottom = source.box()
+            target = self.target = Target(self.root, title, f"760x300+{left - 40}+{top - 40}")
+            pump(0.5)
+            self.aim(box=source.box())
+            started = start()
+            starting = app.status.get()
+            source.win.lift()
+            pump(2.4)
+            target.win.lift()
+            pump(0.6)
+            change("Changed under it")
+            pump(3.2)
+            paused, held = app.status.get(), app.watch_sent
+            under = [(plat.window_at(*point) or {}).get("title") for point in core.box_points(source.box())]
+            source.win.lift()
+            sends(1)
+            check(names[7], started and starting == paused == "Paused: the window it pastes into is covering the area."
+                  and held == 0 and app.watch_sent == 1 and len(target.pastes) == 1,
+                  (started, starting, paused, held, app.watch_sent, target.pastes, under), needs=both)
+            stop()
+            target.win.destroy()
+            self.target = None
+        finally:
+            stop()
+            app.test_hook = None
+            app.idle = long_idle
             app.clock = time.monotonic
             source.show("Magic Snipper 123", bg="white")
+            decoy.win.destroy()
+        app.watch_vars["interval"].set("0.2")
+        app.watch_vars["cooldown"].set("1")
+        app.save_watch()
+        saved = app.settings()["watch"]
+        check("the wait between sends can't be set under 5 seconds, nor the time between looks under 1",
+              saved["cooldown"] == 5.0 and saved["interval"] == 1.0
+              and (app.watch_vars["cooldown"].get(), app.watch_vars["interval"].get()) == ("5", "1"), saved)
 
     def section_history(self):
         """Every copy is kept, only the newest N stay, and the history window copies, pastes,

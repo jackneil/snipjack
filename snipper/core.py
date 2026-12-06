@@ -8,6 +8,9 @@ import json
 import os
 import re
 import sys
+import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import APP_NAME, BUNDLE_ID, REPO
@@ -86,6 +89,16 @@ def data_dir(platform=None, environ=None, home=None):
     if platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
     return home / ".local" / "share" / "jacked-magic-snipper"
+
+
+def instance_dir(base, name="main"):
+    """The data folder of one copy: the main copy's is base itself; any other copy (a dev or test
+    build) gets its own folder under base, so it never reads or writes the main copy's settings.
+
+    >>> instance_dir(Path("data"), "main").as_posix(), instance_dir(Path("data"), "dev").as_posix()
+    ('data', 'data/instances/dev')
+    """
+    return Path(base) if name == "main" else Path(base) / "instances" / name
 
 
 def instance_names(name="main"):
@@ -450,15 +463,17 @@ def default_settings():
     >>> s = default_settings()
     >>> list(s)
     ['version', 'box', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
-    >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["watch"], s["updates"]
-    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'interval': 5, 'cooldown': 30, 'threshold': 0.02}, {'check': True, 'last': None, 'latest': None})
+    >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["updates"]
+    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None})
+    >>> s["watch"]
+    {'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}
     >>> default_settings()["hotkeys"] is s["hotkeys"]
     False
     """
     return {"version": SETTINGS_VERSION, "box": None, "spot": None, "target": None, "enter": True,
             "delay": 1.0, "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
-            "watch": {"interval": 5, "cooldown": 30, "threshold": 0.02},
+            "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
             "updates": {"check": True, "last": None, "latest": None}, "autostart": False, "tray_promoted": False}
 
 
@@ -525,22 +540,70 @@ def migrate_v1(old):
     return new
 
 
-def normalize(raw):
-    """Settings v2 with every key present. A dict without a version is a v1 file and is
-    migrated. Unknown keys and partly filled nested maps survive.
+V2_ONLY_KEYS = ("version", "message", "hotkeys", "history", "watch", "updates", "autostart")
 
-    >>> s = normalize({"version": 2, "hotkeys": {"pick": "ctrl+shift+q"}, "watch": "junk", "future": [1]})
+
+def _flag(value, default):
+    """
+    >>> _flag(True, False), _flag(0, True), _flag("yes", False), _flag(None, True)
+    (True, False, False, True)
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
+    return default
+
+
+def _number_or_none(value):
+    """
+    >>> _number_or_none(3), _number_or_none(2.5), _number_or_none("3"), _number_or_none(True)
+    (3, 2.5, None, None)
+    """
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _target(value):
+    """A saved paste-spot window, or None when it isn't one.
+
+    >>> _target({"exe": "a.exe", "cls": "X", "title": None, "rect": [1, 2, 3, 4], "id": 7, "junk": 1})
+    {'exe': 'a.exe', 'cls': 'X', 'title': '', 'rect': [1, 2, 3, 4], 'id': 7}
+    >>> _target("junk"), _target({"exe": 1, "cls": "X"}), _target({"exe": "a.exe"})
+    (None, None, None)
+    """
+    if not isinstance(value, dict) or not isinstance(value.get("exe"), str) or not isinstance(value.get("cls"), str):
+        return None
+    saved_id = value.get("id")
+    return {"exe": value["exe"], "cls": value["cls"],
+            "title": value["title"] if isinstance(value.get("title"), str) else "",
+            "rect": _box_list(value.get("rect")),
+            "id": saved_id if isinstance(saved_id, int) and not isinstance(saved_id, bool) else None}
+
+
+def normalize(raw):
+    """Settings v2 with every key present and of the right type; a value of the wrong type gets
+    its default. A dict with none of the keys only v2 has is a v1 file and is migrated. Unknown
+    keys and partly filled nested maps survive.
+
+    >>> s = normalize({"version": 2, "hotkeys": {"pick": "ctrl+shift+q", "again": 5}, "watch": "junk", "future": [1]})
     >>> s["hotkeys"]["pick"], s["hotkeys"]["again"], s["watch"]["interval"], s["future"]
-    ('ctrl+shift+q', 'ctrl+alt+c', 5, [1])
+    ('ctrl+shift+q', 'ctrl+alt+c', 5.0, [1])
+    >>> s = normalize({"version": 2, "box": "junk", "spot": [5, 6], "target": [1], "enter": "no", "delay": "x",
+    ...                "message": 7, "history": {"on": 1, "keep": "x"}, "updates": {"last": "x", "latest": 3}})
+    >>> s["box"], s["spot"], s["target"], s["enter"], s["delay"], s["message"], s["history"]
+    (None, {'x': 5, 'y': 6}, None, True, 1.0, '', {'on': True, 'keep': 50})
+    >>> s["updates"]
+    {'check': True, 'last': None, 'latest': None}
     >>> normalize({"box": [1, 2, 3, 4], "spot": [5, 6]})["spot"]
     {'x': 5, 'y': 6}
+    >>> normalize({"box": [1, 2, 3, 4], "hotkeys": {"pick": "ctrl+shift+q"}})["hotkeys"]["pick"]  # no version, but v2
+    'ctrl+shift+q'
     >>> normalize("junk") == default_settings() == normalize({})
     True
     """
     if not isinstance(raw, dict):
         return default_settings()
-    version = raw.get("version")
-    if not isinstance(version, int) or version < SETTINGS_VERSION:
+    if not any(key in raw for key in V2_ONLY_KEYS):
         return migrate_v1(raw)
     out = default_settings()
     for key, value in raw.items():
@@ -549,45 +612,119 @@ def normalize(raw):
                 out[key] = {**out[key], **value}
         else:
             out[key] = value
+    out["version"] = SETTINGS_VERSION
+    out["box"] = _box_list(out["box"])
+    out["spot"] = _spot_dict(out["spot"])
+    out["target"] = _target(out["target"])
+    out["enter"] = _flag(out["enter"], True)
+    out["delay"] = clamp_delay(out["delay"])
+    out["message"] = out["message"] if isinstance(out["message"], str) else ""
+    out["hotkeys"] = {action: combo if isinstance(combo, str) else DEFAULT_HOTKEYS.get(action, "")
+                      for action, combo in out["hotkeys"].items()}
+    on, keep = history_options(out)
+    out["history"] = dict(out["history"], on=on, keep=keep)
+    interval, cooldown, threshold, max_sends = watch_numbers(out["watch"])
+    out["watch"] = dict(out["watch"], interval=interval, cooldown=cooldown, threshold=threshold, max_sends=max_sends)
+    updates = out["updates"]
+    out["updates"] = dict(updates, check=_flag(updates.get("check"), True), last=_number_or_none(updates.get("last")),
+                          latest=updates["latest"] if isinstance(updates.get("latest"), str) else None)
+    out["autostart"] = _flag(out["autostart"], False)
+    out["tray_promoted"] = _flag(out["tray_promoted"], False)
     return out
 
 
-def load_settings(path):
-    """Read settings v2 from path; a missing or broken file gives the defaults.
+BROKEN_SUFFIX = ".broken"
+
+
+def load_settings(path, on_broken=None):
+    """Read settings v2 from path; a missing file gives the defaults. A file that isn't settings
+    (cut short, not JSON, not a JSON object) is renamed to settings.json.broken, replacing an older
+    one, before anything can save over it, and on_broken(why) is called; then the defaults. A file
+    that can't be read right now (another program has it open) raises OSError, so nothing saves
+    defaults over good settings.
 
     >>> import tempfile
     >>> folder = Path(tempfile.mkdtemp())
     >>> load_settings(folder / "missing.json") == default_settings()
     True
-    >>> _ = (folder / "broken.json").write_text("{not json")
-    >>> load_settings(folder / "broken.json") == default_settings()
+    >>> _ = (folder / "settings.json").write_text('{"version": 2, "delay": 3')
+    >>> said = []
+    >>> load_settings(folder / "settings.json", said.append) == default_settings()
     True
+    >>> (folder / "settings.json").exists(), (folder / "settings.json.broken").read_text(), said
+    (False, '{"version": 2, "delay": 3', ['settings.json was not readable settings, so it was kept as settings.json.broken and the defaults are used'])
     """
+    path = Path(path)
+    text = None
+    for attempt in range(5):
+        try:
+            text = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return default_settings()
+        except OSError:
+            if attempt == 4:
+                raise
+            time.sleep(0.02)
     try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = {}
+        raw = json.loads(text)
+        if not isinstance(raw, dict):
+            raise ValueError("not a JSON object")
+    except ValueError:
+        broken = path.with_name(path.name + BROKEN_SUFFIX)
+        _replace(path, broken)
+        if on_broken is not None:
+            on_broken(f"{path.name} was not readable settings, so it was kept as {broken.name} and the defaults are used")
+        return default_settings()
     return normalize(raw)
 
 
+def _replace(source, dest, tries=10):
+    """os.replace, retried for a moment: on Windows it fails while another program (a virus
+    scanner, a backup) has dest open."""
+    for attempt in range(tries):
+        try:
+            os.replace(source, dest)
+            return
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(0.05)
+
+
 def save_settings(path, settings):
-    """Write settings v2 to path, making its folder if needed.
+    """Write settings v2 to path, making its folder if needed. The file is written whole or not at
+    all: a temporary file in the same folder is written, flushed to the disk and then renamed over
+    the old one. Temporary files left by a write that was cut short are removed.
 
     >>> import tempfile
     >>> path = Path(tempfile.mkdtemp()) / "deeper" / "settings.json"
+    >>> _ = path.parent.mkdir(); _ = (path.parent / "settings.json.x1y2.tmp").write_text('{"vers')
     >>> save_settings(path, {"version": 2, "mine": "kept"})
     >>> saved = json.loads(path.read_text())
-    >>> saved["mine"], saved["version"], saved["hotkeys"]["paste"]
-    ('kept', 2, 'ctrl+alt+v')
+    >>> saved["mine"], saved["version"], saved["hotkeys"]["paste"], sorted(p.name for p in path.parent.iterdir())
+    ('kept', 2, 'ctrl+alt+v', ['settings.json'])
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(normalize(settings), indent=1), encoding="utf-8")
+    data = json.dumps(normalize(settings), indent=1)
+    handle, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        _replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+    for left in path.parent.glob(path.name + ".*.tmp"):  # one writer per data folder: these are dead
+        left.unlink(missing_ok=True)
 
 
-def update_settings(path, **changes):
-    """Load, change the given keys, save; unknown keys already in the file are kept.
-    Returns the saved settings.
+def update_settings(path, on_broken=None, **changes):
+    """Load, change the given keys, save; unknown keys already in the file are kept. Returns the
+    saved settings. Raises OSError, and saves nothing, when the file can't be read just now.
 
     >>> import tempfile
     >>> path = Path(tempfile.mkdtemp()) / "settings.json"
@@ -597,10 +734,10 @@ def update_settings(path, **changes):
     >>> saved["mine"], saved["delay"], saved["spot"], saved["hotkeys"]["pick"], saved["hotkeys"]["watch"]
     ('kept', 0.4, {'x': 1, 'y': 2}, 'ctrl+shift+q', 'ctrl+alt+w')
     """
-    settings = load_settings(path)
+    settings = load_settings(path, on_broken=on_broken)
     settings.update(changes)
     save_settings(path, settings)
-    return settings
+    return normalize(settings)
 
 
 def import_settings(src, dest):
@@ -845,24 +982,35 @@ def cooldown_over(last_sent, now, cooldown):
     return last_sent is None or now - last_sent >= cooldown
 
 
-def watch_numbers(watch):
-    """(seconds between looks, seconds between sends, share of the area that must change) from
-    the watch settings, each kept to a sensible range.
+WATCH_MIN_INTERVAL_S = 1.0
+WATCH_MIN_COOLDOWN_S = 5.0
+WATCH_MAX_SENDS = 100
 
-    >>> watch_numbers({"interval": 5, "cooldown": 30, "threshold": 0.02})
-    (5.0, 30.0, 0.02)
-    >>> watch_numbers({"interval": "x", "cooldown": -4, "threshold": 7})
-    (5.0, 0.0, 1.0)
-    >>> watch_numbers({"interval": 0.01})
-    (0.2, 30.0, 0.02)
+
+def watch_numbers(watch):
+    """(seconds between looks, seconds between sends, share of the area that must change, sends
+    before it stops by itself) from the watch settings, each kept to a sensible range: at least
+    a second between looks and five between sends.
+
+    >>> watch_numbers({"interval": 5, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
+    (5.0, 30.0, 0.02, 100)
+    >>> watch_numbers({"interval": "x", "cooldown": -4, "threshold": 7, "max_sends": 0})
+    (5.0, 5.0, 1.0, 1)
+    >>> watch_numbers({"interval": 0.01, "cooldown": 1})
+    (1.0, 5.0, 0.02, 100)
+    >>> watch_numbers("junk")
+    (5.0, 30.0, 0.02, 100)
     """
+    watch = watch if isinstance(watch, dict) else {}
+
     def number(key, default, low, high):
         try:
-            return max(low, min(high, float(watch.get(key, default))))
+            value = float(watch.get(key, default))
         except (TypeError, ValueError):
             return default
-    return (number("interval", 5.0, 0.2, 3600.0), number("cooldown", 30.0, 0.0, 86400.0),
-            number("threshold", 0.02, 0.001, 1.0))
+        return max(low, min(high, value)) if value == value else default  # NaN is not a number here
+    return (number("interval", 5.0, WATCH_MIN_INTERVAL_S, 3600.0), number("cooldown", 30.0, WATCH_MIN_COOLDOWN_S, 86400.0),
+            number("threshold", 0.02, 0.001, 1.0), int(number("max_sends", WATCH_MAX_SENDS, 1, 100000)))
 
 
 def watch_status(sent, last_at):
@@ -880,49 +1028,75 @@ def watch_status(sent, last_at):
 # ---- clip history ----
 
 HISTORY_DIR = "history"
-_STEM_RE = re.compile(r"\d{8}-\d{6}-\d{3}(?:-\d+)?")
+_STEM_RE = re.compile(r"(\d{8}-\d{6}-\d{3})Z-(\d{4,9})")  # UTC time, then a counter
+_OLD_STEM_RE = re.compile(r"(\d{8}-\d{6}-\d{3})(?:-(\d{1,9}))?")  # before: local time, which DST reorders
 
 
-def history_stem(now):
-    """The file name (without .png) a clip taken at now gets.
+def history_stem(now, counter=0):
+    """The file name (without .png) a clip taken at now gets: the time in UTC (a naive now is taken
+    as UTC), so a clock change never reorders the history, then a counter for clips in the same
+    millisecond.
 
-    >>> from datetime import datetime
-    >>> history_stem(datetime(2026, 12, 5, 18, 1, 2, 345678))
-    '20261205-180102-345'
+    >>> history_stem(datetime(2026, 12, 5, 18, 1, 2, 345678, tzinfo=timezone.utc)), history_stem(datetime(2026, 12, 5), 2)
+    ('20261205-180102-345Z-0000', '20261205-000000-000Z-0002')
     """
-    return now.strftime("%Y%m%d-%H%M%S-") + f"{now.microsecond // 1000:03d}"
+    when = now.astimezone(timezone.utc) if now.tzinfo else now
+    return when.strftime("%Y%m%d-%H%M%S-") + f"{when.microsecond // 1000:03d}Z-{counter:04d}"
 
 
-def history_label(stem):
-    """When a clip was taken, for the history window.
+def _history_key(stem):
+    """(UTC time, counter) for a clip's name, or None when it isn't one. Names from before the
+    counter were local time; they are read as such.
 
-    >>> history_label("20261205-180102-345"), history_label("20260301-090000-000-2")
+    >>> _history_key("20261205-180102-345Z-0003")
+    (datetime.datetime(2026, 12, 5, 18, 1, 2, 345000, tzinfo=datetime.timezone.utc), 3)
+    >>> _history_key("notes"), _history_key("../settings")
+    (None, None)
+    """
+    match = _STEM_RE.fullmatch(stem)
+    if match:
+        when = datetime.strptime(match.group(1), "%Y%m%d-%H%M%S-%f").replace(tzinfo=timezone.utc)
+        return when, int(match.group(2))
+    match = _OLD_STEM_RE.fullmatch(stem)
+    if match:
+        when = datetime.strptime(match.group(1), "%Y%m%d-%H%M%S-%f").astimezone(timezone.utc)
+        return when, int(match.group(2) or 0)
+    return None
+
+
+def history_label(stem, tz=None):
+    """When a clip was taken, in local time (or tz), for the history window.
+
+    >>> history_label("20261205-180102-345Z-0000", tz=timezone.utc), history_label("20260301-090000-000Z-0002", tz=timezone.utc)
     ('Dec 5, 18:01:02', 'Mar 1, 09:00:00')
     """
-    from datetime import datetime
-    when = datetime.strptime(stem[:15], "%Y%m%d-%H%M%S")
+    key = _history_key(stem)
+    if key is None:
+        return stem
+    when = key[0].astimezone(tz)
     return f"{when:%b} {when.day}, {when:%H:%M:%S}"
 
 
 def list_history(folder):
-    """The clips in a history folder, newest first. Only files named the way this app names
-    them count, so nothing else in the folder is ever touched.
+    """The clips in a history folder, newest first by their UTC time and counter. Only files named
+    the way this app names them count, so nothing else in the folder is ever touched.
 
     >>> import tempfile
     >>> folder = Path(tempfile.mkdtemp())
-    >>> for name in ("20261205-180102-345.png", "20261205-180102-345.txt", "20261205-180103-001.png",
-    ...              "20261205-180103-001-2.png", "notes.png", "20261205-180104-000.txt"):
+    >>> for name in ("20261205-180102-345Z-0000.png", "20261205-180102-345Z-0000.txt", "20261205-180103-001Z-0000.png",
+    ...              "20261205-180103-001Z-0010.png", "20261205-180103-001Z-0009.png", "notes.png", "20261205-180104-000Z-0000.txt"):
     ...     _ = (folder / name).write_bytes(b"x")
     >>> list_history(folder)
-    ['20261205-180103-001-2', '20261205-180103-001', '20261205-180102-345']
+    ['20261205-180103-001Z-0010', '20261205-180103-001Z-0009', '20261205-180103-001Z-0000', '20261205-180102-345Z-0000']
     >>> list_history(folder / "missing")
     []
     """
     try:
-        names = [p.stem for p in Path(folder).iterdir() if p.suffix == ".png" and _STEM_RE.fullmatch(p.stem)]
+        found = [(key, p.stem) for p in Path(folder).iterdir()
+                 if p.suffix == ".png" and (key := _history_key(p.stem)) is not None]
     except OSError:
         return []
-    return sorted(names, reverse=True)
+    return [stem for _key, stem in sorted(found, reverse=True)]
 
 
 def delete_history(folder, stem):
@@ -930,13 +1104,13 @@ def delete_history(folder, stem):
 
     >>> import tempfile
     >>> folder = Path(tempfile.mkdtemp())
-    >>> _ = (folder / "20261205-180102-345.png").write_bytes(b"x")
-    >>> delete_history(folder, "20261205-180102-345"), list_history(folder)
+    >>> _ = (folder / "20261205-180102-345Z-0000.png").write_bytes(b"x")
+    >>> delete_history(folder, "20261205-180102-345Z-0000"), list_history(folder)
     (True, [])
     >>> delete_history(folder, "../settings")
     False
     """
-    if not _STEM_RE.fullmatch(stem):
+    if _history_key(stem) is None:
         return False
     for suffix in (".png", ".txt"):
         (Path(folder) / f"{stem}{suffix}").unlink(missing_ok=True)
@@ -961,7 +1135,6 @@ def save_history(folder, image, text=None, now=None, keep=50):
     the newest keep. Returns its name.
 
     >>> import tempfile
-    >>> from datetime import datetime
     >>> from PIL import Image
     >>> folder = Path(tempfile.mkdtemp())
     >>> names = [save_history(folder, Image.new("RGB", (4, 4)), now=datetime(2026, 12, 5, 18, 0, s), keep=3)
@@ -969,17 +1142,17 @@ def save_history(folder, image, text=None, now=None, keep=50):
     >>> list_history(folder) == names[:1:-1]
     True
     >>> save_history(folder, Image.new("RGB", (4, 4)), "words", now=datetime(2026, 12, 5, 18, 0, 4), keep=3)
-    '20261205-180004-000-2'
-    >>> (folder / "20261205-180004-000-2.txt").read_text(), len(list_history(folder))
-    ('words', 3)
+    '20261205-180004-000Z-0001'
+    >>> (folder / "20261205-180004-000Z-0001.txt").read_text(), len(list_history(folder)), list_history(folder)[0]
+    ('words', 3, '20261205-180004-000Z-0001')
     """
-    from datetime import datetime
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    stem = base = history_stem(now or datetime.now())
-    count = 2
+    when, count = now or datetime.now(timezone.utc), 0
+    stem = history_stem(when, count)
     while (folder / f"{stem}.png").exists():
-        stem, count = f"{base}-{count}", count + 1
+        count += 1
+        stem = history_stem(when, count)
     dpi = image.info.get("dpi")  # a Retina grab says 144, so the clip copies back at its size on screen
     image.save(folder / f"{stem}.png", "PNG", **({"dpi": dpi} if dpi else {}))
     if text and text.strip():
@@ -1131,49 +1304,55 @@ def update_due(last, now, every=86400):
 
 # ---- boxes and spots ----
 
-def on_screen(rect, screen):
-    """True when any part of rect (left, top, right, bottom) lies on the screen
-    (left, top, width, height).
+def valid_box(value, monitors):
+    """The saved copy area as a tuple, or None when it is missing, malformed, empty, or not all on
+    the monitors (each a (left, top, right, bottom) rect): its corners and center must each be on
+    one, so a box partly off every monitor is refused.
 
-    >>> screen = (-1920, 0, 3840, 1080)
-    >>> on_screen((10, 10, 20, 20), screen), on_screen((-1930, 5, -1921, 9), screen), on_screen((1920, 0, 2000, 9), screen)
-    (True, False, False)
-    """
-    vx, vy, vw, vh = screen
-    left, top, right, bottom = rect
-    return left < vx + vw and right > vx and top < vy + vh and bottom > vy
-
-
-def valid_box(value, screen):
-    """The saved copy area as a tuple, or None when it is missing, malformed or off every screen.
-
-    >>> screen = (0, 0, 1920, 1080)
-    >>> valid_box([10, 20, 330, 260], screen), valid_box(["10", 20.7, 330, 260], screen)
+    >>> monitors = [(0, 0, 1920, 1080)]
+    >>> valid_box([10, 20, 330, 260], monitors), valid_box(["10", 20.7, 330, 260], monitors)
     ((10, 20, 330, 260), (10, 20, 330, 260))
-    >>> valid_box([5000, 5000, 5100, 5100], screen), valid_box(None, screen), valid_box([1, 2, 3], screen)
+    >>> valid_box([5000, 5000, 5100, 5100], monitors), valid_box([1800, 10, 2000, 50], monitors)
+    (None, None)
+    >>> valid_box(None, monitors), valid_box([1, 2, 3], monitors), valid_box([10, 10, 10, 50], monitors)
     (None, None, None)
     """
     try:
         box = tuple(int(v) for v in value)
     except (TypeError, ValueError):
         return None
-    return box if len(box) == 4 and on_screen(box, screen) else None
+    if len(box) != 4 or box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    return box if box_on_monitors(box, monitors) else None
 
 
-def valid_spot(value, screen):
-    """The saved paste spot as (x, y), or None when it is missing, malformed or off every screen.
+def valid_spot(value, monitors):
+    """The saved paste spot as (x, y), or None when it is missing, malformed or on no monitor.
+    Only for a spot with no window to follow: one that has a window is followed first and the
+    point it lands on is checked (on_monitors).
 
-    >>> screen = (0, 0, 1920, 1080)
-    >>> valid_spot({"x": 500, "y": 600}, screen), valid_spot([500, 600], screen)
+    >>> monitors = [(0, 0, 1920, 1080)]
+    >>> valid_spot({"x": 500, "y": 600}, monitors), valid_spot([500, 600], monitors)
     ((500, 600), (500, 600))
-    >>> valid_spot({"x": 5000, "y": 600}, screen), valid_spot({"x": 1}, screen), valid_spot(None, screen)
+    >>> valid_spot({"x": 5000, "y": 600}, monitors), valid_spot({"x": 1}, monitors), valid_spot(None, monitors)
     (None, None, None)
     """
     spot = _spot_dict(value)
     if spot is None:
         return None
     x, y = spot["x"], spot["y"]
-    return (x, y) if on_screen((x, y, x + 1, y + 1), screen) else None
+    return (x, y) if on_monitors((x, y), monitors) else None
+
+
+def saved_point(value):
+    """A saved paste spot as (x, y), or None when it is missing or malformed (where it is on the
+    screen is checked once it has been followed).
+
+    >>> saved_point({"x": 5000, "y": 600}), saved_point([1, 2]), saved_point("junk")
+    ((5000, 600), (1, 2), None)
+    """
+    spot = _spot_dict(value)
+    return None if spot is None else (spot["x"], spot["y"])
 
 
 def drag_box(start, end, origin=(0, 0), min_size=3):
@@ -1207,65 +1386,214 @@ def absolute_coords(x, y, screen):
     return ((x - vx) * 65536 + vw - 1) // vw, ((y - vy) * 65536 + vh - 1) // vh
 
 
-def spot_offset(point, rect):
-    """Where a point sits in a window, measured from the window's top-left corner.
+def anchor_spot(spot, rect):
+    """Where a paste spot sits in its window, for following the window later: for each axis, the
+    edge it is nearer to and how far it is from that edge. A text box near the bottom of a chat
+    window stays near the bottom when the window grows. Taken from the spot and the window's rect
+    as they were when the spot was picked (settings keep both, and a paste never changes them).
 
-    >>> spot_offset((350, 420), (300, 400, 1060, 700))
-    (50, 20)
+    >>> anchor_spot((350, 420), (300, 400, 1060, 700))
+    (('left', 50), ('top', 20))
+    >>> anchor_spot((1000, 680), (300, 400, 1060, 700))
+    (('right', 60), ('bottom', 20))
     """
-    return point[0] - rect[0], point[1] - rect[1]
-
-
-def spot_from_offset(rect, offset):
-    """The screen point at offset from a window's top-left corner.
-
-    >>> spot_from_offset((-500, 100, 0, 400), (50, 20))
-    (-450, 120)
-    """
-    return rect[0] + offset[0], rect[1] + offset[1]
+    left, top, right, bottom = rect
+    x, y = spot
+    across = ("left", x - left) if x - left <= right - x else ("right", right - x)
+    down = ("top", y - top) if y - top <= bottom - y else ("bottom", bottom - y)
+    return across, down
 
 
 def follow_spot(spot, old_rect, new_rect):
-    """Where the paste spot is now: the same offset from the window's top-left corner as when it
-    was picked. Without the old rect (settings from the old tool) or the new one, it stays put.
+    """Where the paste spot is now: on each axis, the same distance from the window's nearer edge
+    as when it was picked (see anchor_spot). Without the old rect (settings from the old tool) or
+    the new one, it stays put.
 
     >>> follow_spot((350, 420), [300, 400, 1060, 700], [500, 100, 1300, 440])
     (550, 120)
+    >>> follow_spot((1000, 680), [300, 400, 1060, 700], [300, 400, 1260, 900])  # it grew: still near the bottom right
+    (1200, 880)
     >>> follow_spot((350, 420), None, [500, 100, 1300, 440]), follow_spot((350, 420), [300, 400, 1060, 700], None)
     ((350, 420), (350, 420))
     """
     if not old_rect or not new_rect:
         return tuple(spot)
-    return spot_from_offset(new_rect, spot_offset(spot, old_rect))
+    (across, dx), (down, dy) = anchor_spot(spot, old_rect)
+    left, top, right, bottom = new_rect
+    return (left + dx if across == "left" else right - dx), (top + dy if down == "top" else bottom - dy)
 
 
-def choose_window(windows, target, exclude=()):
-    """The window a paste should go to, from windows listed front to back: the saved one when it
-    is still there and still the same app and class; otherwise the frontmost window of that app
-    and class, an exact title first. None when there is none.
+def box_points(box):
+    """The points of a box that have to be on a monitor: its four corners and its center.
+
+    >>> box_points((0, 0, 100, 50))
+    [(0, 0), (99, 0), (0, 49), (99, 49), (50, 25)]
+    """
+    left, top, right, bottom = box
+    return [(left, top), (right - 1, top), (left, bottom - 1), (right - 1, bottom - 1),
+            ((left + right) // 2, (top + bottom) // 2)]
+
+
+def on_monitors(point, monitors):
+    """True when a point is on one of the monitors, each a (left, top, right, bottom) rect.
+
+    >>> monitors = [(0, 0, 1920, 1080), (1920, 0, 3840, 1440)]
+    >>> on_monitors((100, 100), monitors), on_monitors((2000, 1200), monitors), on_monitors((100, 1200), monitors)
+    (True, True, False)
+    """
+    x, y = point
+    return any(left <= x < right and top <= y < bottom for left, top, right, bottom in monitors)
+
+
+def box_on_monitors(box, monitors):
+    """True when a box's corners and center are all on monitors (it may span two of them).
+
+    >>> monitors = [(0, 0, 1920, 1080), (1920, 0, 3840, 1440)]
+    >>> box_on_monitors((1800, 100, 2100, 300), monitors)  # across the two
+    True
+    >>> box_on_monitors((1800, 1000, 2100, 1200), monitors)  # its bottom-left corner is under the first monitor
+    False
+    """
+    return all(on_monitors(point, monitors) for point in box_points(box))
+
+
+def choose_window(windows, target, exclude=(), strict=False):
+    """The window a paste should go to, from windows listed front to back, or None. Titles are
+    compared after normalize_title. It never falls back to some other window of the same app.
+
+    Not strict (a paste from the shortcut or the window): the saved window while it's alive with
+    the same app and class, whatever its title (a browser window's title is its current tab);
+    else a window of that app and class with the same title, as when the window was closed and
+    opened again. Strict (watching): only the saved window, alive, with the same app, class and
+    title.
 
     >>> wins = [{"id": 1, "exe": "a.exe", "cls": "X", "title": "Other"},
-    ...         {"id": 2, "exe": "a.exe", "cls": "X", "title": "Chat"},
+    ...         {"id": 2, "exe": "a.exe", "cls": "X", "title": "(2) Chat"},
     ...         {"id": 3, "exe": "b.exe", "cls": "X", "title": "Chat"}]
     >>> choose_window(wins, {"id": 2, "exe": "a.exe", "cls": "X", "title": "Renamed"})["id"]
     2
+    >>> choose_window(wins, {"id": 2, "exe": "a.exe", "cls": "X", "title": "Renamed"}, strict=True) is None
+    True
+    >>> choose_window(wins, {"id": 2, "exe": "a.exe", "cls": "X", "title": "Chat"}, strict=True)["id"]
+    2
     >>> choose_window(wins, {"id": 3, "exe": "a.exe", "cls": "X", "title": "Chat"})["id"]
     2
-    >>> choose_window(wins, {"id": 9, "exe": "a.exe", "cls": "X", "title": "Gone"})["id"]
-    1
-    >>> choose_window(wins, {"exe": "a.exe", "cls": "X", "title": "Chat"}, exclude={2})["id"]
-    1
+    >>> choose_window(wins, {"id": 9, "exe": "a.exe", "cls": "X", "title": "Gone"}) is None
+    True
+    >>> choose_window(wins, {"exe": "a.exe", "cls": "X", "title": "Chat"}, exclude={2}) is None
+    True
     >>> choose_window(wins, {"id": 9, "exe": "c.exe", "cls": "X"}) is None
     True
     """
     if not target:
         return None
     kind = [w for w in windows if same_window_kind(w, target) and w["id"] not in exclude]
-    for pick in ([w for w in kind if w["id"] == target.get("id")],
-                 [w for w in kind if w["title"] == target.get("title")], kind):
-        if pick:
-            return pick[0]
-    return None
+    saved = target.get("id")
+    alive = [w for w in kind if saved is not None and w["id"] == saved]
+    title = normalize_title(target.get("title"))
+    if strict:
+        return next((w for w in alive if normalize_title(w.get("title")) == title), None)
+    if alive:
+        return alive[0]
+    return next((w for w in kind if normalize_title(w.get("title")) == title), None)
+
+
+_UNREAD_LEAD = re.compile(r"^\s*(?:[●•*]\s+|\(\d{1,4}\+?\)\s*|\[\d{1,4}\+?\]\s*)+")
+_UNREAD_TAIL = re.compile(r"(?:\s*\(\d{1,4}\+?\)|\s*\[\d{1,4}\+?\])+\s*$")
+
+
+def normalize_title(title):
+    """A window title without the parts an app changes on its own: unread counts like "(3) ",
+    " (12)" or "[2]", and a leading "● " or "* " (an unsaved or a new-message mark).
+
+    >>> normalize_title("(3) Slack | general")
+    'Slack | general'
+    >>> normalize_title("Inbox (12)"), normalize_title("[2] Chat"), normalize_title("● notes.txt - Editor")
+    ('Inbox', 'Chat', 'notes.txt - Editor')
+    >>> normalize_title("* untitled"), normalize_title("(99+) Team chat"), normalize_title("  Plain  "), normalize_title(None)
+    ('untitled', 'Team chat', 'Plain', '')
+    >>> normalize_title("2*3 = 6"), normalize_title("Version (beta)")
+    ('2*3 = 6', 'Version (beta)')
+    """
+    text = str(title or "")
+    return _UNREAD_TAIL.sub("", _UNREAD_LEAD.sub("", text)).strip()
+
+
+def app_name(target):
+    """The paste spot's app, as a person would name it.
+
+    >>> app_name({"exe": "slack.exe"}), app_name({"exe": "Google Chrome"}), app_name(None)
+    ('Slack', 'Google Chrome', 'the app')
+    """
+    if not target or not target.get("exe"):
+        return "the app"
+    name = Path(target["exe"]).stem if str(target["exe"]).lower().endswith(".exe") else str(target["exe"])
+    return name[:1].upper() + name[1:]
+
+
+def window_words(target):
+    """The paste spot's window in words, for the status line.
+
+    >>> window_words({"exe": "slack.exe", "title": "(3) general"})
+    "the Slack window 'general'"
+    >>> window_words({"exe": "notepad.exe", "title": ""}), window_words(None)
+    ('the Notepad window', 'the window')
+    """
+    if not target:
+        return "the window"
+    title = normalize_title(target.get("title"))
+    shown = f" '{title[:40]}{'…' if len(title) > 40 else ''}'" if title else ""
+    return f"the {app_name(target)} window{shown}"
+
+
+def not_open_message(target):
+    """What a paste says when its window can't be found.
+
+    >>> not_open_message({"exe": "slack.exe", "title": "general"})
+    "Didn't paste: the Slack window 'general' it pastes into isn't open. Pick the paste spot again."
+    """
+    return f"Didn't paste: {window_words(target)} it pastes into isn't open. Pick the paste spot again."
+
+
+# ---- a person at the keyboard ----
+
+IDLE_MARGIN_S = 0.1  # the OS idle clock moves in 15 to 16 ms steps on Windows (measured), plus room
+
+
+def person_touched(idle, now, since, injected=None, margin=IDLE_MARGIN_S):
+    """True when a person pressed a key or moved the mouse after time since. idle is the OS's
+    seconds since the last input of any kind, which counts this app's own synthetic input too
+    (measured on Windows: SendInput resets it; moving or pinning the cursor doesn't), so only input
+    after both since and the app's last synthetic event (injected) can be the person's. now, since
+    and injected are on one clock (time.monotonic); injected is None before the first.
+
+    >>> person_touched(idle=10.0, now=100.0, since=95.0)
+    False
+    >>> person_touched(idle=2.0, now=100.0, since=95.0)
+    True
+    >>> person_touched(idle=0.0, now=100.0, since=95.0, injected=99.98)  # only our own click
+    False
+    >>> person_touched(idle=0.5, now=100.0, since=95.0, injected=98.0)  # input after our click
+    True
+    >>> person_touched(idle=4.95, now=100.0, since=95.0)  # within the margin
+    False
+    """
+    after = since if injected is None else max(since, injected)
+    return idle < now - after - margin
+
+
+def person_idle(idle, now, seconds, injected=None, margin=IDLE_MARGIN_S):
+    """True when no person has touched the keyboard or mouse for at least seconds (see
+    person_touched).
+
+    >>> person_idle(idle=5.0, now=100.0, seconds=3)
+    True
+    >>> person_idle(idle=1.0, now=100.0, seconds=3)
+    False
+    >>> person_idle(idle=1.0, now=100.0, seconds=3, injected=99.0)  # that second is our own send
+    True
+    """
+    return not person_touched(idle, now, now - seconds, injected, margin)
 
 
 def target_record(window):
