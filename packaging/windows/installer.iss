@@ -135,7 +135,10 @@ end;
 
 // ...then, once the new copy is in, take away the old exe, its shortcuts and its sign-in entry.
 // Nothing else in the folder is touched.
+// (Inno reads any line that starts with "[" as a new section, even here, so no line below may.)
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Moved: Boolean;
 begin
   if (CurStep <> ssPostInstall) or (OldExe = '') then
     exit;
@@ -145,8 +148,8 @@ begin
   if OldAutostart then
   begin
     RegDeleteValue(HKCU, RunKey, '{#OldAppName}');
-    Log(Format('moved the sign-in entry: %d',
-      [Ord(RegWriteStringValue(HKCU, RunKey, '{#RunValueName}', '"' + ExpandConstant('{app}\{#AppExe}') + '" --hidden'))]));
+    Moved := RegWriteStringValue(HKCU, RunKey, '{#RunValueName}', '"' + ExpandConstant('{app}\{#AppExe}') + '" --hidden');
+    Log(Format('moved the sign-in entry: %d', [Ord(Moved)]));
   end;
 end;
 
