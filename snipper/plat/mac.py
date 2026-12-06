@@ -258,17 +258,21 @@ def keysym_for(keysym, keycode, chars=None):
     Otherwise (Option makes letters into symbols, Shift makes digits into signs, and a layout can
     put a sign where a digit is) what the key types in the current layout with nothing held
     (chars, {code: text}), and failing that the key's ANSI name, which is where combo_codes puts a
-    digit the layout doesn't type. The virtual key code is in the top byte of Tk's keycode.
+    letter or digit the layout doesn't type. When the layout types that name on another key, the
+    ANSI name would register that other key, so Tk's keysym comes back and the key is refused. The
+    virtual key code is in the top byte of Tk's keycode.
 
     >>> keysym_for("a", 97), keysym_for("aring", 0), keysym_for("trademark", (0x02 << 24) | 0x2122)
     ('a', 'a', 'd')
     >>> keysym_for("F3", 0x63 << 24), keysym_for("Alt_L", 0x3A << 24), keysym_for("odiaeresis", 0x29 << 24)
     ('F3', 'Alt_L', 'odiaeresis')
-    >>> azerty = {0x0C: "a", 0x00: "q", 0x12: "&", 0x1D: "\\xe0"}
+    >>> azerty = {0x0C: "a", 0x00: "q", 0x12: "&", 0x1D: "\\xe0", 0x2E: ",", 0x29: "m"}
     >>> keysym_for("ae", 0x0C << 24, azerty), keysym_for("ampersand", 0x12 << 24, azerty)
     ('a', '1')
     >>> keysym_for("agrave", 0x1D << 24, azerty), combo_codes("ctrl+alt+0", key_codes(azerty))
     ('0', (6144, 29))
+    >>> keysym_for("comma", 0x2E << 24, azerty), keysym_for("apostrophe", 0x0C << 24, {0x0C: "'", 0x07: "q"})
+    ('comma', 'apostrophe')
     """
     if core.modifier_for_keysym(keysym) or core.key_for_keysym(keysym):
         return keysym
@@ -276,7 +280,8 @@ def keysym_for(keysym, keycode, chars=None):
     typed = (chars or {}).get(code)
     if typed and core.key_for_keysym(typed):
         return typed
-    return _KEYSYMS.get(code, keysym)
+    ansi = _KEYSYMS.get(code, keysym)
+    return keysym if ansi in key_codes(chars or {}) else ansi
 
 
 def key_equivalent(shown):
