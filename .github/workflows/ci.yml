@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install the app with its platform's dependencies
+        run: python -m pip install -r requirements.txt -e ".[dev]"
+
+      # The Windows layer's ocr doctest reads text with Windows' own reader, which needs an
+      # OCR language. Add English if the image lacks it; if that can't be done, the doctest
+      # fails and says so rather than being skipped.
+      - name: Make sure Windows can read text
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            $cap = Get-WindowsCapability -Online -Name "Language.OCR~~~en-US*" | Select-Object -First 1
+            if (-not $cap) { Write-Output "::warning::No English OCR capability is offered on this image"; exit 0 }
+            Write-Output "$($cap.Name): $($cap.State)"
+            if ($cap.State -ne "Installed") {
+              Add-WindowsCapability -Online -Name $cap.Name | Out-Null
+              Write-Output "Added $($cap.Name)"
+            }
+          } catch {
+            Write-Output "::warning::Couldn't check or add the English OCR capability: $_"
+          }
+
+      - name: Run the tests
+        run: python -m pytest tests -q -rs
+
+  build-windows:
+    name: Windows build
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Build the app, its zip and the installer (not signed)
+        shell: pwsh
+        run: ./scripts/build_windows.ps1 -Python python -NoSign
+
+      - name: The built app starts
+        shell: pwsh
+        run: |
+          & "dist/Jacked Magic Snipper/Jacked Magic Snipper.exe" --help | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jacked-magic-snipper-windows
+          path: |
+            dist/JackedMagicSnipper-Setup.exe
+            dist/JackedMagicSnipper-windows.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
