@@ -96,8 +96,8 @@ Starting at sign-in
     autostart_enabled(name) -> bool
                                   True when the entry called name is there.
 
-Self-test helpers (a platform may leave these out; the self-test then skips the checks that
-need them)
+Self-test helpers (a platform may leave these out; the self-test then fails the checks that
+need them and says the helper is missing, so a gap never passes quietly)
     watch_clicks()                A `with` block whose .presses lists the screen point of every
                                   synthetic left-button press (not the person's own) as the OS
                                   processed it. Tk's own events are no witness here: Tk can credit a
