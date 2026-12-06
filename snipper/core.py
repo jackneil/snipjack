@@ -898,41 +898,51 @@ def copied_text_message(text):
 # ---- watching the area ----
 
 def thumbnail(img, width=64):
-    """A small grayscale copy of a picture, for spotting changes: (size, bytes).
+    """A small color copy of a picture, for spotting changes: (size, RGB bytes, 3 per pixel).
+    Color, not gray: two colors of the same brightness (a blue badge turning red) are the same
+    gray, and a change between them must still count.
 
     >>> from PIL import Image
     >>> size, data = thumbnail(Image.new("RGB", (640, 320), "white"))
-    >>> size, len(data), data[0]
-    ((64, 32), 2048, 255)
+    >>> size, len(data), tuple(data[:3])
+    ((64, 32), 6144, (255, 255, 255))
+    >>> thumbnail(Image.new("RGBA", (10, 10), (1, 2, 3, 0)))[1][:3]
+    b'\\x01\\x02\\x03'
     """
     from PIL import Image
     height = max(1, round(img.height * width / img.width))
-    small = img.convert("L").resize((width, height), Image.Resampling.BOX)
+    small = img.convert("RGB").resize((width, height), Image.Resampling.BOX)
     return small.size, small.tobytes()
 
 
 def changed_fraction(a, b, level=16):
-    """The share of pixels that moved by more than level gray steps between two thumbnails
-    (all of them when the sizes differ).
+    """The share of pixels where any color channel moved by more than level steps between two
+    thumbnails (all of them when the sizes differ).
 
-    >>> changed_fraction(((2, 1), bytes([0, 100])), ((2, 1), bytes([10, 200])))
+    >>> changed_fraction(((2, 1), bytes([0, 0, 0, 100, 100, 100])), ((2, 1), bytes([10, 10, 10, 200, 100, 100])))
     0.5
-    >>> changed_fraction(((2, 1), bytes([0, 0])), ((1, 2), bytes([0, 0])))
+    >>> changed_fraction(((1, 1), bytes([100, 100, 100])), ((1, 1), bytes([100, 117, 100])))  # green alone
+    1.0
+    >>> changed_fraction(((2, 1), bytes(6)), ((1, 2), bytes(6)))
     1.0
     """
     if a[0] != b[0]:
         return 1.0
-    moved = sum(1 for x, y in zip(a[1], b[1]) if abs(x - y) > level)
-    return moved / max(1, len(a[1]))
+    x, y = a[1], b[1]
+    moved = sum(1 for i in range(0, len(x) - 2, 3)
+                if abs(x[i] - y[i]) > level or abs(x[i + 1] - y[i + 1]) > level or abs(x[i + 2] - y[i + 2]) > level)
+    return moved / max(1, len(x) // 3)
 
 
 class ChangeDetector:
     """Decides when a watched area has changed enough, and for long enough, to send. The first
     picture only sets the starting point. A picture that differs from the last one sent by more
-    than threshold (the share of pixels moved by over level gray steps) counts only once the next
-    picture matches it, so a send never catches something half drawn.
+    than threshold (the share of pixels where a color channel moved by over level steps) counts
+    only once the next picture matches it, so a send never catches something half drawn.
 
-    >>> white, black, gray = (((4, 4), bytes([v] * 16)) for v in (255, 0, 128))
+    >>> from PIL import Image
+    >>> white, black, gray, blue, red = (thumbnail(Image.new("RGB", (8, 8), c))
+    ...                                  for c in ("#ffffff", "#000000", "#808080", "#1a5fb4", "#e01b4c"))
     >>> d = ChangeDetector(threshold=0.02)
     >>> d.feed(white), d.feed(white)
     (False, False)
@@ -944,6 +954,15 @@ class ChangeDetector:
     >>> d.feed(gray), d.feed(black), d.feed(black)
     (False, False, False)
     >>> d.feed(gray), d.feed(white), d.feed(white)
+    (False, False, True)
+
+    Blue to red at nearly the same brightness (gray 84 and 91, 7 steps apart) is a change:
+
+    >>> gray_of = lambda color: Image.new("RGB", (1, 1), color).convert("L").getpixel((0, 0))
+    >>> gray_of("#1a5fb4"), gray_of("#e01b4c")
+    (84, 91)
+    >>> d = ChangeDetector(threshold=0.02)
+    >>> d.feed(blue), d.feed(red), d.feed(red)
     (False, False, True)
     """
 
