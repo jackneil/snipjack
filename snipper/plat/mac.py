@@ -11,9 +11,26 @@ Accessibility. Everything that could make macOS ask checks first with a prefligh
 and refuses (core.PermissionNeeded, or False) when the answer is no. Only request_permission asks.
 
 Tk owns NSApplication (its own subclass makes it), so nothing here touches NSApplication before
-tk.Tk() has run; what __main__ calls before that (claim_instance, signal_show, make_icon) uses no
-AppKit at all. PyObjC and the Carbon hotkey module are imported where they're used, so importing
-this module (and its doctests) needs no window server.
+tk.Tk() has run; what __main__ calls before that (default_instance, claim_instance, signal_show,
+make_icon) uses no AppKit at all (default_instance reads NSBundle, which is Foundation). PyObjC and
+the Carbon hotkey module are imported where they're used, so importing this module (and its
+doctests) needs no window server.
+
+Who has the keyboard: foreground_window() asks Accessibility which app and which of its windows
+have the keyboard, and answers only when that is also the top ordinary window; a launcher
+(Spotlight, Raycast, Alfred), an alert or a sheet makes it None. Without Accessibility it falls back
+to the top ordinary window, since nothing that clicks or presses keys works without it anyway.
+
+Keyboard layouts: letters and digits are found by the character the current layout types
+(UCKeyTranslate), not by their ANSI position, for the hotkeys, Command+V and the Change window;
+the hotkeys are registered again when the input source changes. F keys, arrows and the like keep
+their codes, which every layout shares.
+
+idle_seconds() and last_injected(): NOT MEASURED YET (the MacBook was off limits for this round).
+To measure on the Mac, run tests/debugging/mac_probes.py idle: it says whether an event this app
+posts resets CGEventSourceSecondsSinceLastEventType(HIDSystemState) and the counter's resolution.
+Until then the app's rule (a person touched input after time T when idle_seconds() < now -
+max(T, last_injected()) - margin) holds either way, because last_injected() covers our own events.
 
 The Change window's keys: Option turns letters into symbols (Option+A types a), so a key Tk
 names that way is read back from its virtual key code instead; see event_keysym.
@@ -28,7 +45,9 @@ import os
 import plistlib
 import re
 import socket
+import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -37,17 +56,18 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .. import BUNDLE_ID, core
+from .. import APP_NAME, BUNDLE_ID, core
 
 __all__ = [
-    "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "grab",
+    "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
+    "clipboard_seq",
     "window_at", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down", "press_paste",
-    "press_enter", "click", "cursor",
+    "press_enter", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
     "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
-    "claim_instance", "signal_show", "serve_show",
-    "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled",
+    "default_instance", "claim_instance", "signal_show", "serve_show",
+    "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
     "remember_front", "return_front",
@@ -71,7 +91,6 @@ FLASH_LEVEL = 25  # the status window level: over normal windows, never key
 GLYPH_FILE, WATCH_GLYPH_FILE = "snipper-menubar.png", "snipper-menubar-watch.png"
 SETTINGS_PAGES = {"screen": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
                   "access": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"}
-OPTION_STATE = 0x10  # Tk's Mod2, the Option key, in an event's state
 
 # Carbon virtual key codes (the ANSI layout's positions) and modifier flags
 _KEY_CODES = {
@@ -95,9 +114,18 @@ _KEYSYMS = {code: (_TK_NAMES.get(key) or (key.upper() if key[0] == "f" and len(k
             for key, code in _KEY_CODES.items()}
 _KEYSYMS.update({0x34: "Return", 0x4C: "Return", 0x38: "Shift_L", 0x3C: "Shift_R", 0x3B: "Control_L",
                  0x3E: "Control_R", 0x3A: "Alt_L", 0x3D: "Alt_R", 0x37: "Meta_L", 0x36: "Meta_R"})
-_MENU_KEYS = {"enter": "\r", "tab": "\t", "space": " ", "esc": "\x1b", "delete": "", "home": "",
-              "end": "", "pageup": "", "pagedown": "", "left": "", "right": "",
-              "up": "", "down": ""}
+# what an NSMenuItem shows for a named key (AppKit's NS...FunctionKey characters)
+_MENU_KEYS = {"enter": "\r", "tab": "\t", "space": " ", "esc": "\x1b", "delete": "\uf728", "insert": "\uf727",
+              "home": "\uf729", "end": "\uf72b", "pageup": "\uf72c", "pagedown": "\uf72d", "left": "\uf702",
+              "right": "\uf703", "up": "\uf700", "down": "\uf701"}
+_KEYPAD_CODES = frozenset({0x41, 0x43, 0x45, 0x47, 0x4B, 0x4C, 0x4E, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+                           0x58, 0x59, 0x5B, 0x5C})
+_LAYOUT_KEYS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")  # the keys a layout can move
+_HOTKEY_EXCLUSIVE = 1  # kEventHotKeyExclusive (1 << 0): no other app may register the same hotkey
+_HOTKEY_TAKEN = -9878  # eventHotKeyExistsErr
+# Post the paste keys to the target app's process (CGEventPostToPid) instead of the HID stream.
+# Off: unproven. Turn it on only after it pastes into a real browser and an Electron app on a Mac.
+POST_TO_PID = False
 
 
 # ---- pure helpers ----
@@ -178,11 +206,34 @@ def bounds_rect(bounds):
             top + int(round(float(bounds.get("Height", 0))))]
 
 
-def combo_codes(combo):
-    """(Carbon modifier flags, virtual key code) for a combo string.
+def key_codes(chars):
+    """{letter or digit: key code} from what a keyboard layout types on each key ({code: text}, as
+    _layout_tables reads it). The keypad doesn't count: a digit the main keys don't type keeps its
+    ANSI position, the key the Change window names it by (see keysym_for).
+
+    >>> azerty = {0x00: "q", 0x0C: "a", 0x06: "w", 0x0D: "z", 0x1D: "\\xe0", 0x52: "0", 0x31: " "}
+    >>> key_codes(azerty)
+    {'q': 0, 'w': 6, 'a': 12, 'z': 13}
+    >>> key_codes({0x52: "0", 0x1D: "0", 0x09: "V", 0x24: "\\r"})
+    {'v': 9, '0': 29}
+    """
+    found = {}
+    for code in sorted(chars):
+        text = (chars[code] or "").lower()
+        if code not in _KEYPAD_CODES and len(text) == 1 and text in _LAYOUT_KEYS and text not in found:
+            found[text] = code
+    return found
+
+
+def combo_codes(combo, keys=None):
+    """(Carbon modifier flags, virtual key code) for a combo string. keys ({letter or digit: code},
+    see key_codes) places letters and digits by the current keyboard layout; a letter or digit the
+    layout doesn't type keeps its ANSI position.
 
     >>> combo_codes("ctrl+alt+a")
     (6144, 0)
+    >>> combo_codes("ctrl+alt+a", {"a": 0x0C, "q": 0x00}), combo_codes("ctrl+alt+1", {"a": 0x0C})
+    ((6144, 12), (6144, 18))
     >>> combo_codes("ctrl+alt+shift+f9")
     (6656, 101)
     >>> combo_codes("cmd+pageup"), combo_codes("ctrl+7")
@@ -193,39 +244,51 @@ def combo_codes(combo):
     ValueError: 'ctrl+f24' uses a key a Mac keyboard doesn't have
     """
     mods, key = core.parse_hotkey(combo)
-    if key not in _KEY_CODES:
+    code = (keys or {}).get(key, _KEY_CODES.get(key))
+    if code is None:
         raise ValueError(f"{combo!r} uses a key a Mac keyboard doesn't have")
     flags = 0
     for mod in mods:
         flags |= _CARBON_MODS[mod]
-    return flags, _KEY_CODES[key]
+    return flags, code
 
 
-def keysym_for(keysym, keycode, state):
-    """The keysym a key press in the Change window stands for: Tk's own when the app can use it;
-    while Option is held (it makes letters into symbols), the key's own name from the virtual key
-    code Tk keeps in the top byte of the keycode.
+def keysym_for(keysym, keycode, chars=None):
+    """The keysym a key press in the Change window stands for: Tk's own when the app can use it.
+    Otherwise (Option makes letters into symbols, Shift makes digits into signs, and a layout can
+    put a sign where a digit is) what the key types in the current layout with nothing held
+    (chars, {code: text}), and failing that the key's ANSI name, which is where combo_codes puts a
+    digit the layout doesn't type. The virtual key code is in the top byte of Tk's keycode.
 
-    >>> keysym_for("a", 97, 0), keysym_for("aring", 0, OPTION_STATE), keysym_for("aring", 0, 0)
-    ('a', 'a', 'aring')
-    >>> keysym_for("trademark", (0x02 << 24) | 0x2122, OPTION_STATE | 0x4)
-    'd'
-    >>> keysym_for("F3", 0x63 << 24, OPTION_STATE), keysym_for("Alt_L", 0x3A << 24, OPTION_STATE)
-    ('F3', 'Alt_L')
+    >>> keysym_for("a", 97), keysym_for("aring", 0), keysym_for("trademark", (0x02 << 24) | 0x2122)
+    ('a', 'a', 'd')
+    >>> keysym_for("F3", 0x63 << 24), keysym_for("Alt_L", 0x3A << 24), keysym_for("odiaeresis", 0x29 << 24)
+    ('F3', 'Alt_L', 'odiaeresis')
+    >>> azerty = {0x0C: "a", 0x00: "q", 0x12: "&", 0x1D: "\\xe0"}
+    >>> keysym_for("ae", 0x0C << 24, azerty), keysym_for("ampersand", 0x12 << 24, azerty)
+    ('a', '1')
+    >>> keysym_for("agrave", 0x1D << 24, azerty), combo_codes("ctrl+alt+0", key_codes(azerty))
+    ('0', (6144, 29))
     """
-    if not state & OPTION_STATE or core.modifier_for_keysym(keysym) or core.key_for_keysym(keysym):
+    if core.modifier_for_keysym(keysym) or core.key_for_keysym(keysym):
         return keysym
-    return _KEYSYMS.get((keycode >> 24) & 0xFF, keysym)
+    code = (keycode >> 24) & 0xFF
+    typed = (chars or {}).get(code)
+    if typed and core.key_for_keysym(typed):
+        return typed
+    return _KEYSYMS.get(code, keysym)
 
 
 def key_equivalent(shown):
     """A menu row's shortcut as AppKit draws it: (key equivalent, modifier mask), or None when
-    shown isn't a shortcut.
+    shown isn't a shortcut or names a key a menu can't show.
 
     >>> key_equivalent("Control+Option+V") == ("v", (1 << 18) | (1 << 19))
     True
     >>> key_equivalent("Control+Option+Shift+F3")[0] == "\\uf706", key_equivalent("Off")
     (True, None)
+    >>> key_equivalent("Ctrl+Alt+Insert")[0] == "\\uf727", key_equivalent("Ctrl+Alt+F24")[0] == "\\uf71b"
+    (True, True)
     """
     try:
         mods, key = core.parse_hotkey(shown)
@@ -235,8 +298,10 @@ def key_equivalent(shown):
         char = key
     elif key in _MENU_KEYS:
         char = _MENU_KEYS[key]
-    else:
+    elif re.fullmatch(r"f([1-9]|[1-2][0-9]|3[0-5])", key):
         char = chr(0xF703 + int(key[1:]))  # NSF1FunctionKey is 0xF704
+    else:
+        return None
     mask = 0
     for mod in mods:
         mask |= _EVENT_FLAGS[mod]
@@ -262,6 +327,132 @@ def _slug(name):
     ('jacked-magic-snipper-main-show', 'a-b-c')
     """
     return re.sub(r"[^A-Za-z0-9_.-]", "-", name.split("\\")[-1])[:80]
+
+
+def runtime_name(name, kind):
+    r"""The file name of an instance's lock (kind "lock") or show socket ("sock") for its OS name
+    (core.instance_names' mutex or show_event). Short, since a socket's path can't pass 104 bytes.
+
+    >>> runtime_name("Local\\jacked-magic-snipper-main", "lock")
+    'main.lock'
+    >>> runtime_name("Local\\jacked-magic-snipper-main-show", "sock")
+    'main-show.sock'
+    >>> runtime_name("Local\\something-else", "lock")
+    'something-else.lock'
+    """
+    slug = _slug(name)
+    prefix = "jacked-magic-snipper-"
+    return f"{slug[len(prefix):] if slug.startswith(prefix) else slug}.{kind}"
+
+
+def screen_rects(screens):
+    """(left, top, right, bottom) of each screen given as (left, top, width, height, scale).
+
+    >>> screen_rects([(0, 0, 1800, 1169, 2.0), (-1920, -1080, 1920, 1080, 1.0)])
+    [(0, 0, 1800, 1169), (-1920, -1080, 0, 0)]
+    """
+    return [(left, top, left + width, top + height) for left, top, width, height, *_ in screens]
+
+
+def _shown(entry, top_layer):
+    """Whether a CGWindowList entry is a window a click can land on, at layer 0 to top_layer: not
+    see-through, and at least 20 points each way."""
+    layer = int(entry.get("kCGWindowLayer", 0))
+    if not 0 <= layer <= top_layer or float(entry.get("kCGWindowAlpha", 1.0)) <= 0:
+        return False
+    rect = bounds_rect(entry.get("kCGWindowBounds") or {})
+    return rect[2] - rect[0] >= 20 and rect[3] - rect[1] >= 20
+
+
+def hit_window(entries, x, y):
+    """The CGWindowList entry a click at (x, y) would reach, from entries in the window server's
+    order (top first), or None. That's the first one there that is an ordinary window (layer 0)
+    or floats above them (layers 1 to 19: panels, pickers, always-on-top windows, which a paste
+    must never click through), skipping the Dock's full-screen layer (20), the menu bar and its
+    icons, status windows and this app's overlays (above 20), and see-through or tiny windows.
+
+    >>> def window(number, layer, x, y, w, h, alpha=1.0):
+    ...     return {"kCGWindowNumber": number, "kCGWindowLayer": layer, "kCGWindowAlpha": alpha,
+    ...             "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h}}
+    >>> entries = [window(1, 1000, 0, 0, 1800, 1169), window(2, 25, 0, 0, 1800, 24), window(3, 20, 0, 0, 1800, 1169),
+    ...            window(4, 3, 500, 500, 200, 100), window(5, 0, 0, 0, 1800, 1169, alpha=0.0),
+    ...            window(6, 0, 100, 100, 900, 700)]
+    >>> [hit_window(entries, *point)["kCGWindowNumber"] for point in ((550, 550), (150, 150), (950, 750))]
+    [4, 6, 6]
+    >>> hit_window(entries, 1500, 1000) is None
+    True
+    """
+    for entry in entries:
+        if _shown(entry, 19):
+            left, top, right, bottom = bounds_rect(entry.get("kCGWindowBounds") or {})
+            if left <= x < right and top <= y < bottom:
+                return entry
+    return None
+
+
+def session_locked(info):
+    """Whether a CGSessionCopyCurrentDictionary answer says nobody can see this session's screen:
+    it's locked, another user's session is on the screen, or there's no window server session.
+
+    >>> session_locked({"CGSSessionScreenIsLocked": True, "kCGSSessionOnConsoleKey": True})
+    True
+    >>> session_locked({"kCGSSessionOnConsoleKey": True}), session_locked({"kCGSSessionOnConsoleKey": False})
+    (False, True)
+    >>> session_locked(None)
+    True
+    """
+    if not info:
+        return True
+    on_console = info.get("kCGSSessionOnConsoleKey")
+    return bool(info.get("CGSSessionScreenIsLocked")) or (on_console is not None and not bool(on_console))
+
+
+def instance_for_bundle(bundle_id):
+    """The instance a copy runs as when none is named: "main" only for the release app; a dev
+    build or python -m snipper is "dev", so it never shares the release's lock, socket, sign-in
+    entry or data folder.
+
+    >>> instance_for_bundle(BUNDLE_ID), instance_for_bundle(BUNDLE_ID + ".dev"), instance_for_bundle(None)
+    ('main', 'dev', 'dev')
+    """
+    return "main" if bundle_id == BUNDLE_ID else "dev"
+
+
+def blocked_location(path):
+    """Why the copy at path (its program) can't be started at sign-in, or None. A copy still on
+    its disk image (/Volumes/...) is gone once that's ejected, and one macOS moved to a hidden
+    folder because it was opened where it was downloaded (App Translocation) moves again.
+
+    >>> blocked_location("/Applications/Jacked Magic Snipper.app/Contents/MacOS/Jacked Magic Snipper") is None
+    True
+    >>> blocked_location("/Volumes/Jacked Magic Snipper/Jacked Magic Snipper.app/Contents/MacOS/Jacked Magic Snipper")
+    'Move Jacked Magic Snipper to Applications first.'
+    >>> blocked_location("/private/var/folders/ab/cd/T/AppTranslocation/0A1B/d/Snipper.app/Contents/MacOS/x")
+    'Move Jacked Magic Snipper to Applications first.'
+    """
+    path = str(path)
+    if path.startswith("/Volumes/") or "/AppTranslocation/" in path:
+        return f"Move {APP_NAME} to Applications first."
+    return None
+
+
+def pick_languages(preferred, supported):
+    """The text reader's languages on a macOS that can't detect them itself (12): each of the
+    person's languages it can read, by exact tag or else by language, in their order; English when
+    none.
+
+    >>> pick_languages(["fr-CA", "en-GB", "xx"], ["en-US", "fr-FR", "de-DE"])
+    ['fr-FR', 'en-US']
+    >>> pick_languages(["de-DE"], ["en-US", "de-DE"]), pick_languages(["ja-JP"], ["en-US", "fr-FR"])
+    (['de-DE'], ['en-US'])
+    """
+    picked = []
+    for tag in preferred:
+        match = tag if tag in supported else next(
+            (s for s in supported if s.split("-")[0] == tag.split("-")[0]), None)
+        if match and match not in picked:
+            picked.append(match)
+    return picked or ["en-US"]
 
 
 def menu_glyph(watching=False, size=36):
@@ -344,19 +535,34 @@ def pixel_size(rect):
     return pixels(rect, screen_for(rect, _screens())[4])
 
 
+def monitors():
+    """(left, top, right, bottom) of each display in points, the one with the menu bar first."""
+    return screen_rects(_screens())
+
+
 _last_grab = {}  # the last picture grab made, with screencapture's own PNG of it for the clipboard
 
 
 def _png_bytes(img):
+    """img as PNG bytes that keep its dpi and its color profile (a Mac's screen pictures carry the
+    display's, and without it the colors shift when the PNG is pasted).
+
+    >>> img = Image.new("RGB", (4, 4))
+    >>> img.info.update(dpi=(144, 144), icc_profile=b"a display's profile")
+    >>> again = Image.open(io.BytesIO(_png_bytes(img)))
+    >>> again.info["icc_profile"], [round(v) for v in again.info["dpi"]]
+    (b"a display's profile", [144, 144])
+    """
     buffer = io.BytesIO()
-    dpi = img.info.get("dpi")
-    img.save(buffer, "PNG", **({"dpi": dpi} if dpi else {}))
+    options = {key: img.info[key] for key in ("dpi", "icc_profile") if img.info.get(key)}
+    img.save(buffer, "PNG", **options)
     return buffer.getvalue()
 
 
 def grab(bbox=None):
     """A picture of rect bbox (in points), or of all displays, in pixels, saying its dpi. Raises
-    core.PermissionNeeded("screen") without Screen Recording (screencapture would ask)."""
+    only core.PermissionNeeded("screen") without Screen Recording (screencapture would ask), and
+    OSError when screencapture fails, hangs or gives no picture."""
     import Quartz
     if not Quartz.CGPreflightScreenCaptureAccess():
         raise core.PermissionNeeded("screen")
@@ -371,12 +577,17 @@ def grab(bbox=None):
         done = subprocess.run(["/usr/sbin/screencapture", "-x", "-t", "png", "-R", f"{left},{top},{width},{height}",
                                path], capture_output=True, timeout=30)
         data = Path(path).read_bytes()
+    except subprocess.TimeoutExpired as error:
+        raise OSError("screencapture didn't finish in 30 seconds") from error
     finally:
         Path(path).unlink(missing_ok=True)
     if done.returncode != 0 or not data:
         raise OSError(f"screencapture failed ({done.returncode}): {done.stderr.decode(errors='replace')[:200]}")
-    img = Image.open(io.BytesIO(data))
-    img.load()
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except Exception as error:  # Pillow raises SyntaxError or ValueError for some broken files
+        raise OSError(f"screencapture's picture can't be read: {error}") from error
     scale = img.width / width if width else 1.0
     said = img.info.get("dpi")
     if not said or abs(float(said[0]) - 72 * scale) > 1:
@@ -448,6 +659,12 @@ def clear_clipboard():
     NSPasteboard.generalPasteboard().clearContents()
 
 
+def clipboard_seq():
+    """A number that changes every time anything changes the clipboard (its changeCount)."""
+    from AppKit import NSPasteboard
+    return int(NSPasteboard.generalPasteboard().changeCount())
+
+
 # ---- windows ----
 
 _bundle_ids = {}
@@ -470,31 +687,26 @@ def _window_list(on_screen=True):
 
 
 def _info(entry):
-    """window_at's shape (plus the owner's pid) for a CGWindowList entry, or None when it isn't an
-    ordinary window: another layer (the Dock, the menu bar, panels), see-through, or tiny."""
-    if int(entry.get("kCGWindowLayer", 0)) != 0 or float(entry.get("kCGWindowAlpha", 1.0)) <= 0:
-        return None
-    rect = bounds_rect(entry.get("kCGWindowBounds") or {})
-    if rect[2] - rect[0] < 20 or rect[3] - rect[1] < 20:
-        return None
+    """window_at's shape (plus the owner's pid and the window's layer) for a CGWindowList entry."""
     pid = int(entry.get("kCGWindowOwnerPID", 0))
     owner = str(entry.get("kCGWindowOwnerName") or "")
     return {"exe": owner, "cls": _bundle_id(pid) or owner, "title": str(entry.get("kCGWindowName") or ""),
-            "rect": rect, "id": int(entry.get("kCGWindowNumber", 0)), "pid": pid}
+            "rect": bounds_rect(entry.get("kCGWindowBounds") or {}), "id": int(entry.get("kCGWindowNumber", 0)),
+            "pid": pid, "layer": int(entry.get("kCGWindowLayer", 0))}
 
 
 def _windows(on_screen=True):
-    return [info for info in map(_info, _window_list(on_screen)) if info]
+    """The ordinary windows (layer 0), top first: the ones a paste can go to."""
+    return [_info(entry) for entry in _window_list(on_screen) if _shown(entry, 0)]
 
 
 def window_at(x, y):
-    """The window under a point (the top ordinary window there): its app, bundle id as class, title
-    (empty for other apps' windows without Screen Recording), rect and id."""
-    for info in _windows():
-        left, top, right, bottom = info["rect"]
-        if left <= x < right and top <= y < bottom:
-            return info
-    return None
+    """The window a click at this point would reach (see hit_window): its app, bundle id as class,
+    title (empty for other apps' windows without Screen Recording), rect, id, pid and layer. A
+    window floating over the ordinary ones comes back as itself, with its layer (1 to 19), so a
+    check of the window under the paste spot refuses it; nothing pastes into one."""
+    entry = hit_window(_window_list(), x, y)
+    return None if entry is None else _info(entry)
 
 
 def find_window(target, exclude=()):
@@ -515,16 +727,25 @@ def find_window(target, exclude=()):
 
 
 def _front_window():
-    """The top ordinary window on the screen: the one that has the keyboard, near enough (the
-    window server's own order, which needs no event processing in this app to be current)."""
+    """The top ordinary window on the screen, in the window server's own order (which needs no
+    event processing in this app to be current)."""
     windows = _windows()
     return windows[0] if windows else None
 
 
 def foreground_window():
-    """The id of the window in front."""
+    """The id of the window that really has the keyboard now, or None when something that isn't
+    an ordinary app window has it: a launcher (Spotlight, Raycast, Alfred), an alert or a sheet
+    over the window, the lock screen. Accessibility names the app and the window with the
+    keyboard, and that has to be the top ordinary window too. Without Accessibility it is the top
+    ordinary window, since nothing that clicks or presses keys works without it anyway."""
     front = _front_window()
-    return front["id"] if front else None
+    if front is None:
+        return None
+    if not _ax_trusted():
+        return front["id"]
+    focus = _ax_focus()
+    return front["id"] if focus == (front["pid"], front["id"]) else None
 
 
 def _nswindow_numbered(number):
@@ -542,20 +763,58 @@ def _ax_trusted():
         return bool(lib.AXIsProcessTrusted())
 
 
-def _ax_window(pid, number):
-    """The Accessibility element of another app's window with that window number, or None."""
+_AX_TIMEOUT = 0.5  # seconds an Accessibility question to another app may take before it counts as no answer
+
+
+def _ax_number(element):
+    """The window number of an Accessibility window element, or None (a private but long-standing
+    call: there's no public way from one to the other)."""
     import objc
-    import ApplicationServices as AX
-    app = AX.AXUIElementCreateApplication(pid)
-    error, windows = AX.AXUIElementCopyAttributeValue(app, AX.kAXWindowsAttribute, None)
-    if error or not windows:
-        return app, None
     lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
     get_window = lib._AXUIElementGetWindow
     get_window.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    found = ctypes.c_uint32(0)
+    if get_window(ctypes.c_void_p(objc.pyobjc_id(element)), ctypes.byref(found)) != 0:
+        return None
+    return int(found.value)
+
+
+def _ax_focus():
+    """(pid, window number) of the app and window that have the keyboard, as Accessibility tells
+    it; the number is None when that app has no focused window, and the whole is None when
+    Accessibility can't say. For this app itself it asks AppKit (its key window) instead, since an
+    Accessibility question to its own main thread would wait on itself."""
+    import ApplicationServices as AX
+    system = AX.AXUIElementCreateSystemWide()
+    AX.AXUIElementSetMessagingTimeout(system, _AX_TIMEOUT)
+    error, app = AX.AXUIElementCopyAttributeValue(system, AX.kAXFocusedApplicationAttribute, None)
+    if error or app is None:
+        return None
+    error, pid = AX.AXUIElementGetPid(app, None)
+    if error:
+        return None
+    pid = int(pid)
+    if pid == os.getpid():
+        from AppKit import NSApplication
+        key = NSApplication.sharedApplication().keyWindow()
+        return pid, (int(key.windowNumber()) if key is not None else None)
+    AX.AXUIElementSetMessagingTimeout(app, _AX_TIMEOUT)
+    error, window = AX.AXUIElementCopyAttributeValue(app, AX.kAXFocusedWindowAttribute, None)
+    if error or window is None:
+        return pid, None
+    return pid, _ax_number(window)
+
+
+def _ax_window(pid, number):
+    """The Accessibility element of another app's window with that window number, or None."""
+    import ApplicationServices as AX
+    app = AX.AXUIElementCreateApplication(pid)
+    AX.AXUIElementSetMessagingTimeout(app, _AX_TIMEOUT)
+    error, windows = AX.AXUIElementCopyAttributeValue(app, AX.kAXWindowsAttribute, None)
+    if error or not windows:
+        return app, None
     for window in windows:
-        found = ctypes.c_uint32(0)
-        if get_window(ctypes.c_void_p(objc.pyobjc_id(window)), ctypes.byref(found)) == 0 and found.value == number:
+        if _ax_number(window) == number:
             return app, window
     return app, None
 
@@ -625,7 +884,119 @@ def own_window_class():
     return _bundle_id(os.getpid()) or str(NSRunningApplication.currentApplication().localizedName() or "")
 
 
+# ---- the keyboard layout ----
+
+_layout = {}  # the current layout's tables (see _layout_tables); emptied when the input source changes
+_LAYOUT_NOTE = "com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"
+
+
+def _read_layout():
+    """{"plain": {code: text}, "command": {code: text}}: what each key of the current keyboard
+    layout types with nothing held, and with Command held (a "Dvorak - QWERTY Command" layout types
+    QWERTY then); {} when the layout has no key table."""
+    carbon = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Carbon.framework/Carbon")
+    cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    carbon.TISCopyCurrentKeyboardLayoutInputSource.restype = ctypes.c_void_p
+    carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
+    carbon.TISGetInputSourceProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    carbon.LMGetKbdType.restype = ctypes.c_uint8
+    carbon.UCKeyTranslate.restype = ctypes.c_int32
+    carbon.UCKeyTranslate.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32,
+                                      ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                      ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_uint16)]
+    cf.CFDataGetBytePtr.restype = ctypes.c_void_p
+    cf.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    source = carbon.TISCopyCurrentKeyboardLayoutInputSource()
+    if not source:
+        return {}
+    try:
+        data = carbon.TISGetInputSourceProperty(
+            source, ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData"))
+        if not data:
+            return {}
+        table, kind = cf.CFDataGetBytePtr(data), carbon.LMGetKbdType()
+        tables = {}
+        for name, mods in (("plain", 0), ("command", 0x0100 >> 8)):  # cmdKey, as UCKeyTranslate takes it
+            typed = {}
+            for code in range(128):
+                dead, length, chars = ctypes.c_uint32(0), ctypes.c_ulong(0), (ctypes.c_uint16 * 4)()
+                # kUCKeyActionDisplay, kUCKeyTranslateNoDeadKeysMask
+                if carbon.UCKeyTranslate(table, code, 3, mods, kind, 1, ctypes.byref(dead), 4, ctypes.byref(length),
+                                         chars) == 0 and length.value:
+                    typed[code] = "".join(map(chr, chars[:length.value]))
+            tables[name] = typed
+        return tables
+    finally:
+        cf.CFRelease(source)
+
+
+def _layout_tables():
+    """The current layout's tables: "plain" and "command" ({code: text}) and their "keys" and
+    "command_keys" ({letter or digit: code}, see key_codes). Read on the main thread only (macOS
+    asserts there for the input source calls) and kept until the layout changes; empty tables, which
+    mean the ANSI positions, when it can't be read."""
+    if not _layout and threading.current_thread() is threading.main_thread():
+        try:
+            tables = _read_layout()
+        except Exception:
+            log.error("couldn't read the keyboard layout, so letters keep their ANSI keys: " + traceback.format_exc())
+            tables = {}
+        plain, command = tables.get("plain", {}), tables.get("command", {})
+        _layout.update(plain=plain, command=command, keys=key_codes(plain), command_keys=key_codes(command))
+    return _layout
+
+
+def _layout_keys():
+    return _layout_tables().get("keys") or {}
+
+
+_watch_class = []
+
+
+def _watcher(callback):
+    """An object a notification can call back: the notification center holds it weakly."""
+    if not _watch_class:
+        from Foundation import NSObject
+
+        class SnipperLayoutWatch(NSObject):
+            def changed_(self, note):
+                try:
+                    self.callback()
+                except Exception:
+                    log.error(traceback.format_exc())
+        _watch_class.append(SnipperLayoutWatch)
+    watcher = _watch_class[0].alloc().init()
+    watcher.callback = callback
+    return watcher
+
+
 # ---- keys and the mouse ----
+
+_injected = [0.0]  # time.monotonic() just after this app last posted a key or mouse event
+
+
+def last_injected():
+    """time.monotonic() just after this app last posted a key or mouse event; 0.0 before the first."""
+    return _injected[0]
+
+
+def idle_seconds():
+    """Seconds since the last keyboard or mouse input, as the window server's HID state counts it
+    (CGEventSourceSecondsSinceLastEventType). Whether that counts the events this app posts isn't
+    measured yet; see the module docstring."""
+    import Quartz
+    return float(Quartz.CGEventSourceSecondsSinceLastEventType(
+        Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGAnyInputEventType))
+
+
+def screen_locked():
+    """True while nobody can see this session's screen: it's locked, or another user's session
+    is on the screen (see session_locked)."""
+    import Quartz
+    info = Quartz.CGSessionCopyCurrentDictionary()
+    return session_locked(dict(info) if info is not None else None)
+
 
 def modifiers_down():
     """True while Control, Option, Shift, Command or Return is held."""
@@ -643,10 +1014,18 @@ def buttons_down():
     return int(NSEvent.pressedMouseButtons()) != 0
 
 
-def _post(events):
+def _post(events, pid=None):
+    """Post events into the window server's input stream, or with pid straight to that process
+    (CGEventPostToPid), and note the time for last_injected."""
     import Quartz
-    for event in events:
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+    try:
+        for event in events:
+            if pid:
+                Quartz.CGEventPostToPid(pid, event)
+            else:
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+    finally:
+        _injected[0] = time.monotonic()
 
 
 def _keys(code, flags):
@@ -661,46 +1040,58 @@ def _keys(code, flags):
     return events
 
 
-def _press(code, flags=0):
-    """Send one key to the app in front. Refused (False) without Accessibility (macOS would drop it)
-    or when no window is in front to take it."""
-    if not _ax_trusted() or _front_window() is None:
+def _press(code, flags, window):
+    """Send one key to the window that has the keyboard. Refused (False) without Accessibility
+    (macOS would drop it), when nothing ordinary has the keyboard (see foreground_window), or, given
+    window (a window_at or find_window dict, or an id), when that window doesn't have it."""
+    if not _ax_trusted():
         return False
-    _post(_keys(code, flags))
+    want = window.get("id") if isinstance(window, dict) else window
+    front = foreground_window()
+    if front is None or (want is not None and front != want):
+        return False
+    pid = window.get("pid") if POST_TO_PID and isinstance(window, dict) else None
+    _post(_keys(code, flags), pid=pid)
     return True
 
 
-def press_paste():
-    """Send Command+V to whatever has focus; False when that was refused."""
-    return _press(_KEY_CODES["v"], _EVENT_FLAGS["cmd"])
+def press_paste(window=None):
+    """Send Command+V (the key that types v with Command held, in the current layout) to the window
+    that has the keyboard, only when that's window (see _press); False when refused."""
+    code = _layout_tables().get("command_keys", {}).get("v", _KEY_CODES["v"])
+    return _press(code, _EVENT_FLAGS["cmd"], window)
 
 
-def press_enter():
-    """Send Return to whatever has focus; False when that was refused."""
-    return _press(_KEY_CODES["enter"])
+def press_enter(window=None):
+    """Send Return to the window that has the keyboard, only when that's window (see _press);
+    False when refused."""
+    return _press(_KEY_CODES["enter"], 0, window)
 
 
-def click(x, y):
-    """Left-click at (x, y). Refused (False) without Accessibility, or when the window under the
-    point isn't the app in front's. The move, the press and the release each carry the point, and
-    the person's mouse is cut off from the cursor while they go in, so nothing can pull the click
-    elsewhere."""
+def click(x, y, expect=None):
+    """Left-click at (x, y). Refused (False) without Accessibility, when the window under the point
+    isn't the app in front's, or, given expect (a window id), when the window under the point isn't
+    that one; that's checked with the person's mouse already cut off from the cursor, right before
+    the click. The move, the press and the release each carry the point, so nothing can pull the
+    click elsewhere."""
     import Quartz
     if not _ax_trusted():
         return False
-    under, front = window_at(x, y), _front_window()
-    if under is None or front is None or under["pid"] != front["pid"]:
-        return False
-    source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
-    point = Quartz.CGPointMake(x, y)
-    events = []
-    for kind in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
-        event = Quartz.CGEventCreateMouseEvent(source, kind, point, Quartz.kCGMouseButtonLeft)
-        if kind != Quartz.kCGEventMouseMoved:
-            Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)
-        events.append(event)
     Quartz.CGAssociateMouseAndMouseCursorPosition(False)
     try:
+        under, front = window_at(x, y), _front_window()
+        if under is None or front is None or under["pid"] != front["pid"]:
+            return False
+        if expect is not None and under["id"] != expect:
+            return False
+        source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+        point = Quartz.CGPointMake(x, y)
+        events = []
+        for kind in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+            event = Quartz.CGEventCreateMouseEvent(source, kind, point, Quartz.kCGMouseButtonLeft)
+            if kind != Quartz.kCGEventMouseMoved:
+                Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)
+            events.append(event)
         _post(events)
     finally:
         Quartz.CGAssociateMouseAndMouseCursorPosition(True)
@@ -789,6 +1180,21 @@ def open_folder(path):
 _ocr_lock = threading.Lock()  # one reader at a time: the warm-up and a real read must not both prepare it
 
 
+def _set_languages(request):
+    """Let the text reader find the language itself (macOS 13 and later), or else give it the
+    person's own languages that it can read (it reads only English when told nothing)."""
+    try:
+        if request.respondsToSelector_("setAutomaticallyDetectsLanguage:"):
+            request.setAutomaticallyDetectsLanguage_(True)
+            return
+        from Foundation import NSLocale
+        supported, _error = request.supportedRecognitionLanguagesAndReturnError_(None)
+        preferred = [str(tag) for tag in NSLocale.preferredLanguages()]
+        request.setRecognitionLanguages_(pick_languages(preferred, [str(tag) for tag in supported or []]))
+    except Exception:
+        log.info("the text reader keeps its default language: " + traceback.format_exc().strip().splitlines()[-1])
+
+
 def _read_png(png):
     import objc
     import Vision
@@ -799,6 +1205,7 @@ def _read_png(png):
         request = Vision.VNRecognizeTextRequest.alloc().init()
         request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
         request.setUsesLanguageCorrection_(True)
+        _set_languages(request)
         ok, error = handler.performRequests_error_([request], None)
         if not ok:
             raise core.OcrUnavailable(f"the macOS text reader failed: {error}")
@@ -960,11 +1367,15 @@ class Hotkeys:
         self.tray = None
         self._held = {}  # action -> (hotkey ref, handler id)
         self._combos = {}
+        self._codes = {}  # action -> (Carbon modifiers, key code) it's registered with
+        self._layout_watch = None
 
-    def _register(self, action, combo):
-        """Register combo for action; a plain reason when that can't be done."""
+    def _register(self, action, combo, keys=None):
+        """Register combo for action, its letter or digit on the key that types it in the current
+        layout (keys, see key_codes), exclusively, so no other app can take it while this one
+        holds it; a plain reason when that can't be done."""
         try:
-            mods, code = combo_codes(combo)
+            mods, code = combo_codes(combo, _layout_keys() if keys is None else keys)
         except ValueError:
             return f'"{combo}" is not a shortcut this app can use.'
         import quickmachotkey as q
@@ -972,13 +1383,46 @@ class Hotkeys:
         q.registrationCounter += 1
         hid = q.registrationCounter
         q.hotKeyHandlers[hid] = lambda: self._pressed(action)
-        status, ref = RegisterEventHotKey(code, mods, (q._QMHK, hid), GetEventDispatcherTarget(), 0, None)
+        status, ref = RegisterEventHotKey(code, mods, (q._QMHK, hid), GetEventDispatcherTarget(), _HOTKEY_EXCLUSIVE,
+                                          None)
+        if status not in (0, _HOTKEY_TAKEN):  # not refused for being taken: try once without exclusive
+            log.warning(f"an exclusive hotkey for {combo} was refused ({status}); registering it plainly")
+            status, ref = RegisterEventHotKey(code, mods, (q._QMHK, hid), GetEventDispatcherTarget(), 0, None)
         if status != 0 or ref is None:  # -9878: someone holds it already
             q.hotKeyHandlers.pop(hid, None)
             return core.taken_message([combo])
         self._held[action] = (ref, hid)
         self._combos[action] = combo
+        self._codes[action] = (mods, code)
         return None
+
+    def watch_layout(self):
+        """Register the hotkeys again whenever the keyboard's input source changes (see relayout)."""
+        from Foundation import NSDistributedNotificationCenter
+        self._layout_watch = _watcher(self.relayout)
+        NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_suspensionBehavior_(
+            self._layout_watch, "changed:", _LAYOUT_NOTE, None, 4)  # 4: deliver even while this app is inactive
+
+    def relayout(self):
+        """The input source changed: read the layout again and move each hotkey whose letter or digit
+        sits on another key now, the new key first; when it can't be had, the old one stays and the
+        log says why."""
+        _layout.clear()
+        keys = _layout_keys()
+        for action, combo in list(self._combos.items()):
+            try:
+                codes = combo_codes(combo, keys)
+            except ValueError:
+                continue
+            if codes == self._codes.get(action):
+                continue
+            old = self._held.get(action)
+            problem = self._register(action, combo, keys)
+            if problem:
+                log.warning(f"the keyboard layout changed, and {combo} stays on its old key: {problem}")
+                continue
+            if old is not None:
+                self._release(old)
 
     def _release(self, held):
         import quickmachotkey as q
@@ -1001,6 +1445,7 @@ class Hotkeys:
             if old is not None:
                 self._release(self._held.pop(action))
                 self._combos.pop(action, None)
+                self._codes.pop(action, None)
             return None
         if old is not None and self._combos.get(action) == combo:
             return None
@@ -1024,6 +1469,11 @@ class Hotkeys:
             except Exception:
                 log.error(traceback.format_exc())
         self._held.clear()
+        self._codes.clear()
+        if self._layout_watch is not None:
+            from Foundation import NSDistributedNotificationCenter
+            NSDistributedNotificationCenter.defaultCenter().removeObserver_(self._layout_watch)
+            self._layout_watch = None
         if self.tray is not None:
             self.tray.remove()
 
@@ -1034,6 +1484,10 @@ def start_hotkeys(bindings, on_action, tray=None, timeout=5.0):
     for action, combo in bindings:
         if hotkeys._register(action, combo):
             hotkeys.failed.append(combo)
+    try:
+        hotkeys.watch_layout()
+    except Exception:
+        log.error("hotkeys won't follow a change of keyboard layout: " + traceback.format_exc())
     if tray:
         try:
             hotkeys.tray = Tray(on_action, **tray)
@@ -1045,52 +1499,103 @@ def start_hotkeys(bindings, on_action, tray=None, timeout=5.0):
 # ---- one copy at a time ----
 
 _held_locks = []  # the lock files this process holds, open for as long as it lives
+_SOCKET_PATH_MAX = 103  # bytes: sun_path holds 104, with the closing zero
 
 
-def _runtime_dir():
-    return Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+def default_instance():
+    """The instance a copy runs as when --instance isn't given (see instance_for_bundle): "main"
+    only for the release app, by the bundle id it's running as."""
+    from Foundation import NSBundle
+    found = NSBundle.mainBundle().bundleIdentifier()
+    return instance_for_bundle(str(found) if found else None)
 
 
-def claim_instance(name):
-    r"""Take the named lock (a locked file in the user's temporary folder); False when another
-    copy already holds it.
+def _runtime_dir(folder=None):
+    """Where the instance locks and show sockets live: the app's own data folder (core.data_dir,
+    whatever --data-dir says, so two copies of one instance always meet), which only this user can
+    write. Not TMPDIR, which falls back to the shared /tmp when it isn't set."""
+    folder = Path(folder) if folder is not None else core.data_dir()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return folder
 
-    >>> import os
-    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}"
-    >>> claim_instance(name), claim_instance(name)
+
+def _private(folder):
+    """Whether folder is a real folder (not a link) that this user owns and nobody else can write."""
+    try:
+        info = os.lstat(folder)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
+
+
+def claim_instance(name, folder=None):
+    r"""Take the named lock (a locked file in the data folder, or folder); False when another copy
+    already holds it. A lock that can't be opened at all (say the name is a link: it's opened
+    without following one) is logged and this copy runs without it.
+
+    >>> import os, tempfile
+    >>> folder, name = tempfile.mkdtemp(), f"Local\\jacked-magic-snipper-doctest-{os.getpid()}"
+    >>> claim_instance(name, folder), claim_instance(name, folder)
+    (True, False)
+    >>> os.symlink(os.path.join(folder, "elsewhere"), os.path.join(folder, "linked.lock"))
+    >>> claim_instance("Local\\jacked-magic-snipper-linked", folder), os.path.exists(os.path.join(folder, "elsewhere"))
     (True, False)
     """
-    fd = os.open(_runtime_dir() / f"{_slug(name)}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(_runtime_dir(folder) / runtime_name(name, "lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        log.error("couldn't open the instance lock, so this copy runs without one: " + traceback.format_exc())
+        return True
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         os.close(fd)
         return False
+    except OSError:
+        os.close(fd)
+        log.error("couldn't lock the instance lock, so this copy runs without one: " + traceback.format_exc())
+        return True
     _held_locks.append(fd)
     return True
 
 
-def _socket_path(name):
-    return str(_runtime_dir() / f"{_slug(name)}.sock")
+def _socket_path(name, folder=None):
+    """The show socket's path: in the data folder, or, when that path is too long for a socket (a
+    very long user name), in TMPDIR if that is a private folder; None when neither will do."""
+    path = str(_runtime_dir(folder) / runtime_name(name, "sock"))
+    if len(os.fsencode(path)) <= _SOCKET_PATH_MAX:
+        return path
+    spare = os.environ.get("TMPDIR")
+    if spare and _private(spare):
+        path = os.path.join(spare, runtime_name(name, "sock"))
+        if len(os.fsencode(path)) <= _SOCKET_PATH_MAX:
+            return path
+    log.error(f"no folder for the show socket: {path} is too long")
+    return None
 
 
-def signal_show(name):
+def signal_show(name, folder=None):
     r"""Ask the copy serving the named socket to open its window; False when none serves it.
 
-    >>> import os, threading
-    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}-show"
-    >>> signal_show(name)
+    >>> import os, tempfile, threading
+    >>> folder, name = tempfile.mkdtemp(), f"Local\\jacked-magic-snipper-doctest-{os.getpid()}-show"
+    >>> signal_show(name, folder)
     False
     >>> shown = threading.Event()
-    >>> serve_show(name, shown.set)
+    >>> serve_show(name, shown.set, folder)
     True
-    >>> signal_show(name), shown.wait(2)
-    (True, True)
+    >>> signal_show(name, folder), shown.wait(2), serve_show(name, shown.set, folder)
+    (True, True, False)
+    >>> oct(os.stat(os.path.join(folder, "doctest-%d-show.sock" % os.getpid())).st_mode & 0o777)
+    '0o600'
     """
+    path = _socket_path(name, folder)
+    if path is None:
+        return False
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(2)
     try:
-        client.connect(_socket_path(name))
+        client.connect(path)
         client.sendall(b"show")
         return True
     except OSError:
@@ -1099,23 +1604,44 @@ def signal_show(name):
         client.close()
 
 
-def serve_show(name, on_show):
-    """Listen on the named socket and call on_show() (on a helper thread) each time someone signals.
-    False when another copy serves it already."""
-    path = _socket_path(name)
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        probe.connect(path)  # says nothing: a live server only shows its window for b"show"
-        probe.close()
+def serve_show(name, on_show, folder=None):
+    """Listen on the named socket (only this user can reach it) and call on_show() (on a helper
+    thread) each time someone signals. False when another copy serves it already, or when the path
+    holds something that isn't a socket, which is left alone."""
+    path = _socket_path(name, folder)
+    if path is None:
         return False
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        found = None
     except OSError:
-        probe.close()
-    Path(path).unlink(missing_ok=True)  # left by a copy that didn't get to clean up
+        log.error(traceback.format_exc())
+        return False
+    if found is not None:
+        if not stat.S_ISSOCK(found.st_mode):
+            log.error(f"{path} isn't a socket, so this copy can't be asked to show its window")
+            return False
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.connect(path)  # says nothing: a live server only shows its window for b"show"
+            return False
+        except OSError:
+            pass
+        finally:
+            probe.close()
+        try:
+            os.unlink(path)  # left by a copy that didn't get to clean up
+        except OSError:
+            log.error(traceback.format_exc())
+            return False
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         server.bind(path)
+        os.chmod(path, 0o600)
         server.listen(4)
     except OSError:
+        log.error(traceback.format_exc())
         server.close()
         return False
 
@@ -1171,12 +1697,24 @@ def _agent_path(name):
     return Path.home() / "Library" / "LaunchAgents" / f"{launch_agent_label(name)}.plist"
 
 
+def autostart_blocked():
+    """Why this copy can't be set to start at sign-in, in plain words, or None (see
+    blocked_location): the app has to be moved to Applications first."""
+    return blocked_location(sys.executable)
+
+
 def autostart(enabled, name, args=None):
     """Start the app at sign-in or stop doing so: a LaunchAgent named for name (see
-    launch_agent_label) that runs args. macOS loads it at the next sign-in. True when that took."""
+    launch_agent_label) that runs args. macOS loads it at the next sign-in. True when that took.
+    Refused (False, with the reason in the log) for a program that won't be there at the next
+    sign-in (see blocked_location)."""
     path = _agent_path(name)
     try:
         if enabled:
+            reason = blocked_location(args[0])
+            if reason:
+                log.error(f"not starting {args[0]} at sign-in: {reason}")
+                return False
             path.parent.mkdir(parents=True, exist_ok=True)
             agent = {"Label": launch_agent_label(name), "ProgramArguments": [str(a) for a in args],
                      "RunAtLoad": True, "ProcessType": "Interactive", "LimitLoadToSessionType": "Aqua"}
@@ -1190,24 +1728,62 @@ def autostart(enabled, name, args=None):
     return autostart_enabled(name) == bool(enabled)
 
 
+def agent_runs(path):
+    """True when the LaunchAgent at path is there and the program it starts still is too.
+
+    >>> import os, plistlib, sys, tempfile
+    >>> folder = tempfile.mkdtemp()
+    >>> here, gone = os.path.join(folder, "here.plist"), os.path.join(folder, "gone.plist")
+    >>> with open(here, "wb") as f: plistlib.dump({"ProgramArguments": [sys.executable, "--hidden"]}, f)
+    >>> with open(gone, "wb") as f: plistlib.dump({"ProgramArguments": [os.path.join(folder, "moved.app")]}, f)
+    >>> agent_runs(here), agent_runs(gone), agent_runs(os.path.join(folder, "none.plist"))
+    (True, False, False)
+    """
+    try:
+        with open(path, "rb") as f:
+            program = (plistlib.load(f).get("ProgramArguments") or [None])[0]
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return False
+    return isinstance(program, str) and os.path.exists(program)
+
+
 def autostart_enabled(name):
-    """True when the LaunchAgent for name is there.
+    """True when the LaunchAgent for name is there and still starts a program that exists (one
+    left behind by a copy that was moved or deleted counts as off).
 
     >>> autostart_enabled("Jacked Magic Snipper (no such copy)")
     False
     """
-    return _agent_path(name).exists()
+    return agent_runs(_agent_path(name))
 
 
 # ---- what the app's windows need to know ----
 
+_APPLE_EVENTS = {  # Tk's handlers for these Apple Events would run a script or open a file: they only log here
+    "::tk::mac::DoScriptText": "run a script", "::tk::mac::DoScriptFile": "run a script file",
+    "::tk::mac::OpenDocument": "open a document", "::tk::mac::PrintDocument": "print a document",
+    "::tk::mac::LaunchURL": "open a link",
+}
+
+
+def _ignore_apple_event(what):
+    def handler(*args):
+        log.warning(f"ignored an Apple Event asking this app to {what} ({len(args)} argument(s))")
+        return ""
+    return handler
+
+
 def tk_started(root, on_quit=None, on_reopen=None):
     """Tk is up: in its first idle moment make this a menu bar app (no Dock icon, no menu bar of its
     own; Tk sets the ordinary policy as it starts), route macOS's quit (also Quit and Reopen after a
-    permission changes) and reopen requests, and start preparing the text reader."""
+    permission changes) and reopen requests, and start preparing the text reader. Apple Events that
+    ask Tk to run a script (it would run any Tcl another app sends) or open, print or launch
+    something are only logged."""
     def accessory():
         from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
         NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    for command, what in _APPLE_EVENTS.items():
+        root.createcommand(command, _ignore_apple_event(what))
     root.after(0, accessory)
     if on_quit is not None:
         root.createcommand("::tk::mac::Quit", on_quit)
@@ -1278,8 +1854,8 @@ def overlay_shown(top, screen, kind):
 
 
 def event_keysym(event):
-    """The keysym a key press stands for (see keysym_for)."""
-    return keysym_for(event.keysym, int(event.keycode), int(event.state))
+    """The keysym a key press stands for (see keysym_for), read with the current keyboard layout."""
+    return keysym_for(event.keysym, int(event.keycode), _layout_tables().get("plain"))
 
 
 def _front_app_object():
@@ -1324,7 +1900,7 @@ def press_combo(combo, fn=True):
         return False
     mods, key = core.parse_hotkey(combo)
     flags = sum(_EVENT_FLAGS[m] for m in mods) | (_FN_FLAG if fn and key.startswith("f") and len(key) > 1 else 0)
-    _post(_keys(_KEY_CODES[key], flags))
+    _post(_keys(combo_codes(combo, _layout_keys())[1], flags))
     return True
 
 
