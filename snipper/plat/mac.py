@@ -27,8 +27,9 @@ the hotkeys are registered again when the input source changes. F keys, arrows a
 their codes, which every layout shares.
 
 idle_seconds() and last_injected(): NOT MEASURED YET (the MacBook was off limits for this round).
-To measure on the Mac, run tests/debugging/mac_probes.py idle: it says whether an event this app
-posts resets CGEventSourceSecondsSinceLastEventType(HIDSystemState) and the counter's resolution.
+To measure on the Mac, launch the signed app with `--probe idle` (packaging/mac/probes.py): it says
+whether an event this app posts resets CGEventSourceSecondsSinceLastEventType(HIDSystemState), and
+the counter's resolution.
 Until then the app's rule (a person touched input after time T when idle_seconds() < now -
 max(T, last_injected()) - margin) holds either way, because last_injected() covers our own events.
 
