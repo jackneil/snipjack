@@ -209,7 +209,10 @@ class SelfTest:
                           or top + y + h > self.root.winfo_screenheight())  # the picture is black there
             if not widget.winfo_viewable() or w < 4 or h < 4 or off_screen:
                 continue
-            box = tuple(round(v * scale) for v in (x + 1, y + 1, x + w - 1, y + h - 1))
+            # a box's border is its outermost pixel (all an empty text box shows), so it's kept; words
+            # lose a pixel all round, so no neighbor's edge gets in
+            inset = 1 if isinstance(widget, tk.Label) else 0
+            box = tuple(round(v * scale) for v in (x + inset, y + inset, x + w - inset, y + h - inset))
             if picture.crop(box).getcolors(1) is not None:  # None: more than one color
                 flat.append(f"{widget.winfo_class()} {str(widget.cget('text'))[:30]!r}"
                             if isinstance(widget, (tk.Label, ttk.Checkbutton)) else widget.winfo_class())
