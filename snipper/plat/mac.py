@@ -71,7 +71,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1281,6 +1281,58 @@ def unflash(handle):
     if handle is not None:
         handle.orderOut_(None)
         handle.close()
+
+
+def toast(text):
+    """A note in the top right corner of the display with the menu bar, just under the menu bar,
+    the way a notification shows: the app's name over the text, wrapped to fit, on the system's
+    own frosted panel (light or dark, as the Mac is set). It never takes focus or clicks, and it
+    shows over a full-screen app too. Returns it, as the handle."""
+    from AppKit import (NSBackingStoreBuffered, NSColor, NSFont, NSMakeRect, NSPanel, NSScreen, NSTextField,
+                        NSVisualEffectView, NSWindowCollectionBehaviorCanJoinAllSpaces,
+                        NSWindowCollectionBehaviorFullScreenAuxiliary, NSWindowStyleMaskBorderless,
+                        NSWindowStyleMaskNonactivatingPanel)
+    pad, gap, width = 14, 3, 340
+    title = NSTextField.labelWithString_(APP_NAME)
+    title.setFont_(NSFont.boldSystemFontOfSize_(13))
+    body = NSTextField.wrappingLabelWithString_(text)
+    body.setFont_(NSFont.systemFontOfSize_(13))
+    body.setPreferredMaxLayoutWidth_(width - 2 * pad)
+    title_h, body_h = title.fittingSize().height, body.fittingSize().height
+    height = pad + title_h + gap + body_h + pad
+    room = NSScreen.screens()[0].visibleFrame()  # below the menu bar, beside the Dock
+    x = room.origin.x + room.size.width - width - 12
+    y = room.origin.y + room.size.height - height - 12
+    panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        NSMakeRect(x, y, width, height), NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+        NSBackingStoreBuffered, False)
+    panel.setReleasedWhenClosed_(False)
+    panel.setLevel_(FLASH_LEVEL)
+    panel.setIgnoresMouseEvents_(True)
+    panel.setOpaque_(False)
+    panel.setBackgroundColor_(NSColor.clearColor())
+    panel.setHasShadow_(True)
+    panel.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
+                                 | NSWindowCollectionBehaviorFullScreenAuxiliary)
+    frosted = NSVisualEffectView.alloc().initWithFrame_(NSMakeRect(0, 0, width, height))
+    frosted.setMaterial_(6)  # NSVisualEffectMaterialPopover
+    frosted.setBlendingMode_(0)  # behind the window
+    frosted.setState_(1)  # active, even though the app isn't
+    frosted.setWantsLayer_(True)
+    frosted.layer().setCornerRadius_(12)
+    frosted.layer().setMasksToBounds_(True)
+    title.setFrame_(NSMakeRect(pad, height - pad - title_h, width - 2 * pad, title_h))
+    body.setFrame_(NSMakeRect(pad, pad, width - 2 * pad, body_h))
+    frosted.addSubview_(title)
+    frosted.addSubview_(body)
+    panel.setContentView_(frosted)
+    panel.orderFrontRegardless()
+    return panel
+
+
+def untoast(handle):
+    """Take a toast down."""
+    unflash(handle)
 
 
 def alert(text, title):

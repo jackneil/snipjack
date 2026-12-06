@@ -240,7 +240,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "alert", "ocr", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -402,6 +402,14 @@ gdi32 = ctypes.WinDLL("gdi32")
 gdi32.CreateFontW.argtypes = [ctypes.c_int] * 5 + [wintypes.DWORD] * 8 + [wintypes.LPCWSTR]
 gdi32.CreateFontW.restype = wintypes.HFONT
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.SelectObject.restype = wintypes.HGDIOBJ
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+user32.DrawTextW.argtypes = [wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT]
+user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT]
+user32.SystemParametersInfoW.restype = wintypes.BOOL
 dwmapi = ctypes.WinDLL("dwmapi")
 dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
 dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
@@ -873,6 +881,7 @@ def beep():
 
 
 _flash_fonts = {}  # flash tile -> the font it shows its words in
+_toast_fonts = {}  # toast -> the fonts of its name and its words
 
 
 def flash(rect, text=None):
@@ -911,6 +920,72 @@ def unflash(handle):
         user32.DestroyWindow(handle)
         font = _flash_fonts.pop(handle, None)
         if font:
+            gdi32.DeleteObject(font)
+
+
+def _text_height(dc, font, text, width, flags):
+    """How tall text comes out in font, drawn width pixels wide with DrawTextW's flags."""
+    gdi32.SelectObject(dc, font)
+    rect = wintypes.RECT(0, 0, width, 0)
+    user32.DrawTextW(dc, text, -1, ctypes.byref(rect), flags | 0x400 | 0x800)  # DT_CALCRECT | DT_NOPREFIX
+    return rect.bottom
+
+
+def toast(text):
+    """A note in the bottom right corner of the main monitor, just above the taskbar, the way a
+    notification shows: the app's name over the text, wrapped to fit. It never takes focus and
+    lets clicks through. Returns its handle or None.
+
+    >>> handle = toast("Checking for a newer version of SnipJack...")
+    >>> bool(handle) and user32.IsWindowVisible(handle) == 1
+    True
+    >>> untoast(handle)
+    >>> user32.IsWindow(handle)
+    0
+    """
+    dpi = system_dpi()
+    scale = dpi / 96
+    pad, gap, width = int(14 * scale), int(4 * scale), int(340 * scale)
+    title_font = gdi32.CreateFontW(-int(10 * dpi / 72), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+    body_font = gdi32.CreateFontW(-int(10 * dpi / 72), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+    dc = user32.GetDC(None)
+    old = gdi32.SelectObject(dc, body_font)
+    try:
+        title_h = _text_height(dc, title_font, APP_NAME, width - 2 * pad, 0x20)  # DT_SINGLELINE
+        body_h = _text_height(dc, body_font, text, width - 2 * pad, 0x10)  # DT_WORDBREAK
+    finally:
+        gdi32.SelectObject(dc, old)
+        user32.ReleaseDC(None, dc)
+    height = pad + title_h + gap + body_h + pad
+    area = wintypes.RECT()
+    if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
+        area.right, area.bottom = primary_size()
+    margin = int(12 * scale)
+    ex_style = 0x08000000 | 0x80 | 0x20 | 0x8 | 0x80000  # noactivate, tool, click-through, topmost, layered
+    # the dialog class paints the same face color its labels ask it for, so the card is one color
+    hwnd = user32.CreateWindowExW(ex_style, "#32770", None, 0x80000000 | 0x800000 | 0x02000000,  # popup, border,
+                                  area.right - width - margin, area.bottom - height - margin,  # clip children
+                                  width, height, None, None, None, None)
+    if not hwnd:
+        gdi32.DeleteObject(title_font)
+        gdi32.DeleteObject(body_font)
+        return None
+    for words, font, top, tall in ((APP_NAME, title_font, pad, title_h), (text, body_font, pad + title_h + gap, body_h)):
+        label = user32.CreateWindowExW(0, "STATIC", words, 0x40000000 | 0x10000000 | 0x80,  # child, visible, no &
+                                       pad, top, width - 2 * pad, tall, hwnd, None, None, None)
+        if label:
+            user32.SendMessageW(label, 0x0030, font, 0)  # WM_SETFONT
+    _toast_fonts[hwnd] = (title_font, body_font)
+    user32.SetLayeredWindowAttributes(hwnd, 0, 245, 0x2)  # LWA_ALPHA
+    user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+    return hwnd
+
+
+def untoast(handle):
+    """Take a toast down."""
+    if handle:
+        user32.DestroyWindow(handle)
+        for font in _toast_fonts.pop(handle, ()):
             gdi32.DeleteObject(font)
 
 

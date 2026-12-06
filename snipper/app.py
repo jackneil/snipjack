@@ -2,6 +2,7 @@
 its guards. It reaches the OS only through plat, and keeps its pure logic in core."""
 import logging
 import queue
+import shutil
 import ssl
 import sys
 import threading
@@ -36,6 +37,8 @@ CLICK_SETTLE_MS = 200  # after the click on the paste spot, before Ctrl+V
 WITHDRAW_SETTLE_MS = 150  # after hiding a window, before copying or clicking what it covered
 FLASH_SETTLE_MS = 80  # after taking a flash down, the same
 IDLE_BEFORE_SEND_S = 3.0  # a watch send waits until no one has touched the keyboard or mouse this long
+CHECKING_AT_LEAST_S = 1.0  # "Checking..." stays up this long: GitHub answers faster than it can be read
+NOTE_LONGEST_S = 20.0  # a note by the menu that waits for news (Checking, Downloading) goes by itself after this
 # A web chat can title a new conversation after the first message, which renames its window. Measured
 # here (Chrome, a local test page that renames itself 3 s after a paste): the window title follows the
 # page 0.25 to 0.86 s later, 3.25 to 3.86 s after Ctrl+V. A rename seen this long after a watch send ends
@@ -105,7 +108,14 @@ class App:
         self.update_note = None  # "checking", "failed" or "installing", for the menu (core.version_rows)
         self.update_asked = False  # someone chose Check for updates: the answer gets said
         self.update_checking = False  # a question to GitHub is out
+        self.check_from_menu = False  # the Check for updates under way was chosen in the menu: its answer gets a note
+        self.check_started = 0.0  # when it was chosen (time.monotonic)
+        self.check_round = 0  # one more each time it's chosen; a held answer of an older round isn't said
+        self.update_from_menu = False  # the Update under way was chosen in the menu
+        self.note = None  # the note by the menu on screen now (plat.toast), if any
+        self.notes_said = []  # every note's words, for the self-test
         self.restart_for_update = root.quit  # the self-test swaps this out: it never quits mid-test
+        self.check_text = tk.StringVar(master=root, value="")  # Settings' line under Check for updates
         self.update_text = tk.StringVar(master=root, value="")
         self.update_row = None
         self.updates_var = tk.BooleanVar(master=root)
@@ -234,16 +244,67 @@ class App:
         self._ask_github()
         return True
 
-    def check_now(self):
+    def check_now(self, from_menu=False):
         """Check for updates, chosen in the menu or in Settings: ask GitHub now, whatever the daily
-        look is set to, and say what it found, no newer version and no answer included."""
+        look is set to, and say that it's checking and then what it found, no newer version and no
+        answer included. Chosen in the menu, it says so in a note by the menu and leaves the window
+        as it is; in Settings, on the line under its button."""
         if self.update_note == "installing":
             return
-        self.update_asked = True
+        self.update_asked, self.check_from_menu = True, from_menu
+        self.check_started, self.check_round = time.monotonic(), self.check_round + 1
         if not self.update_checking:
             self._ask_github()
         self.update_note = "checking"
         self._show_update()
+        checking = core.check_words("checking", __version__)
+        self.check_text.set(checking)
+        self.tell(checking, from_menu, seconds=None)
+
+    def tell(self, text, from_menu, seconds=8.0):
+        """News of a version check or an update, said where it was asked for: chosen in the menu,
+        in a note by the menu for a few seconds (seconds=None: until the next news, or
+        NOTE_LONGEST_S); chosen in the window, on its status line. The status line gets it either
+        way, for whenever the window is opened next."""
+        self.status.set(text)
+        if from_menu:
+            self._show_note(text, seconds)
+
+    def _show_note(self, text, seconds):
+        self._clear_note()
+        self.notes_said.append(text)
+        try:
+            note = plat.toast(text)
+        except Exception:  # the news is on the status line all the same
+            log.error(traceback.format_exc())
+            return
+        self.note = note
+        if note:
+            self.root.after(int((seconds or NOTE_LONGEST_S) * 1000), lambda: self._clear_note(note))
+
+    def _clear_note(self, note=None):
+        """Take the note by the menu down (only if it's still note, when that's given)."""
+        if self.note is not None and (note is None or note == self.note):
+            current, self.note = self.note, None
+            plat.untoast(current)
+
+    def _say_checked(self, found, newer=None):
+        """Say what a Check for updates found, once "Checking..." has been up long enough to read
+        (unless it was chosen again meanwhile: that round says its own answer)."""
+        round_, from_menu = self.check_round, self.check_from_menu
+
+        def say():
+            if self.check_round != round_:
+                return
+            self.check_text.set(core.check_words(found, __version__, newer, where="window"))
+            self.tell(core.check_words(found, __version__, newer, where="menu" if from_menu else "window"),
+                      from_menu, seconds=5.0 if found == "newest" else 10.0)
+
+        wait = CHECKING_AT_LEAST_S - (time.monotonic() - self.check_started)
+        if wait > 0:
+            self.root.after(int(wait * 1000), say)
+        else:
+            say()
 
     def _ask_github(self):
         self.save(updates=dict(self.settings()["updates"], last=time.time()))
@@ -267,6 +328,8 @@ class App:
         asked, self.update_asked = self.update_asked, False
         if self.update_note == "installing":  # Update was clicked meanwhile: its install carries on, as it is
             log.info(f"update check answered during an install: {found!r}")
+            if asked:  # its "Checking..." is over: the install says what it's doing
+                self.check_text.set("")
             return
         if found == "failed" or found is None:
             if found is None:
@@ -274,15 +337,15 @@ class App:
             self.update_note = "failed" if asked else None
             self._show_update()
             if asked:
-                self.show_panel(f"Couldn't reach GitHub to look for a newer version. The details are in {core.LOG_FILE}.")
+                self._say_checked("failed")
             return
         newer = found if core.is_newer(found[0], __version__) else None
         self.update, self.update_note = newer, None
         self.save(updates=dict(self.settings()["updates"], latest=newer[0] if newer else None))
+        log.info(f"update check: {newer[0] + ' is out' if newer else __version__ + ' is the newest version'}")
         self._show_update()
         if asked:
-            self.show_panel(f"Version {newer[0]} is out. Update installs it and starts {APP_NAME} again." if newer
-                            else f"{APP_NAME} {__version__} is the newest version.")
+            self._say_checked("newer" if newer else "newest", newer[0] if newer else None)
 
     def restore_update(self):
         """As the app starts: say how an update it installed went, and show a newer version found
@@ -293,11 +356,15 @@ class App:
             self.save(updates=dict(updates, installing=None))
             if core.version_key(installing) == core.version_key(__version__):
                 log.info(f"updated to {__version__}")
-                self.status.set(f"Updated to {APP_NAME} {__version__}.")
+                shutil.rmtree(self.folder / "updates", ignore_errors=True)  # the download is spent; a failed one stays
+                said = f"Updated to {APP_NAME} {__version__}."
             else:
                 log.info(f"the update to {installing} didn't finish; still {__version__}")
-                self.status.set(f"The update to {installing} didn't finish, so this is still {__version__}. "
-                                f"What happened is in the updates folder, beside {core.LOG_FILE}.")
+                said = (f"The update to {installing} didn't finish, so this is still {__version__}. "
+                        f"What happened is in the updates folder, beside {core.LOG_FILE}.")
+            self.status.set(said)
+            # in a note by the menu, once the app is up: the window may never open after an update
+            self.root.after(1000, lambda: self._show_note(said, 10.0))
         latest = updates.get("latest")
         if latest and core.is_newer(latest, __version__) and core.version_key(latest):
             self.update = (str(latest), f"{core.RELEASES_PAGE}/latest")
@@ -313,11 +380,12 @@ class App:
             self.tray.set_menu(self.tray_rows())
         self._refresh_panel()
 
-    def get_update(self):
+    def get_update(self, from_menu=False):
         """Update: install the newer version and start it. The download is checked (update.fetch,
         plat.prepare_update) on a helper thread, then Setup (Windows) or a swap of the app (Mac)
         takes over once this copy quits. A copy that can't update itself (plat.update_target says
-        why) opens the release page instead, and so does any step that fails."""
+        why) opens the release page instead, and so does any step that fails. Chosen in the menu,
+        it says how it's going in a note by the menu, never by opening the window."""
         if not self.update or self.update_note == "installing":
             return
         version, page = self.update
@@ -325,12 +393,12 @@ class App:
         if target is None:
             log.info(f"not updating itself ({why}): opening {page}")
             self.open_url(page)
-            self.show_panel(f"This copy can't update itself: {why.rstrip('.')}. "
-                            "The release page is open in your browser instead.")
+            self.tell(f"This copy can't update itself: {why.rstrip('.')}. "
+                      "The release page is open in your browser instead.", from_menu, seconds=12.0)
             return
-        self.update_note = "installing"
+        self.update_note, self.update_from_menu = "installing", from_menu
         self._show_update()
-        self.show_panel(f"Downloading {APP_NAME} {version}...")
+        self.tell(f"Downloading {APP_NAME} {version}...", from_menu, seconds=None)
         work = self.folder / "updates" / version
         threading.Thread(target=self._prepare_update, args=(version, work, target), name="snipper-update",
                          daemon=True).start()
@@ -372,7 +440,8 @@ class App:
         self._show_update()
         page = self.update[1] if self.update else f"{core.RELEASES_PAGE}/latest"
         self.open_url(page)
-        self.show_panel(f"Couldn't install {version}: {problem}. The release page is open in your browser instead.")
+        self.tell(f"Couldn't install {version}: {problem}. The release page is open in your browser instead.",
+                  self.update_from_menu, seconds=15.0)
 
     def check_updates_daily(self):
         """Look again every hour; check_updates itself keeps it to once a day. The next look is
@@ -1050,8 +1119,8 @@ class App:
         if action == "quit":
             self.root.quit()
             return
-        if action in ("get_update", "check_updates"):
-            (self.get_update if action == "get_update" else self.check_now)()
+        if action in ("get_update", "check_updates"):  # from the menu: the window stays as it is
+            (self.get_update if action == "get_update" else self.check_now)(from_menu=True)
             return
         if action == "watch" and self.capture is None:  # stopping must work even mid-send
             try:
@@ -2103,6 +2172,7 @@ class App:
                         "until you click Update: then it gets the new version from its GitHub release, checks "
                         "it (on a Mac, Apple's signature too), installs it and starts it.").pack(anchor="w")
         ui.Button(this, look, text="Check for updates", command=self.check_now).pack(anchor="w", pady=(px(6), 0))
+        look.words(this, textvariable=self.check_text, wrap=wrap).pack(anchor="w", pady=(px(4), 0))
         self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
         look.rule(f).grid(row=9, column=0, sticky="we", pady=(px(16), px(8)))
         look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=10, column=0, sticky="w")

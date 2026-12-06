@@ -559,6 +559,30 @@ def version_rows(version, newer=None, note=None, checked=None):
     return [first, *([(line, None)] if line else []), ("Check for updates", None if busy else "check_updates")]
 
 
+def check_words(found, version, newer=None, where="menu"):
+    """What Check for updates says, in a note by the menu or on the line under its button in
+    Settings (where: "menu" or "window"). found: "checking" while it asks, then "newest", "newer"
+    (with the newer version) or "failed".
+
+    >>> check_words("checking", "1.1.1")
+    'Checking for a newer version of SnipJack...'
+    >>> check_words("newest", "1.1.1")
+    "You're up to date: SnipJack 1.1.1 is the newest version."
+    >>> check_words("newer", "1.1.1", "1.2.0")
+    'SnipJack 1.2.0 is out. To install it, choose "Update to 1.2.0" in the SnipJack menu.'
+    >>> check_words("newer", "1.1.1", "1.2.0", where="window")
+    'SnipJack 1.2.0 is out. To install it, click Update below.'
+    >>> check_words("failed", "1.1.1")
+    "Couldn't reach GitHub to look for a newer version. Try again in a minute."
+    """
+    if found == "newer":
+        how = f'choose "Update to {newer}" in the {APP_NAME} menu' if where == "menu" else "click Update below"
+        return f"{APP_NAME} {newer} is out. To install it, {how}."
+    return {"checking": f"Checking for a newer version of {APP_NAME}...",
+            "newest": f"You're up to date: {APP_NAME} {version} is the newest version.",
+            "failed": "Couldn't reach GitHub to look for a newer version. Try again in a minute."}[found]
+
+
 # ---- settings v2 ----
 
 def default_settings():
