@@ -221,7 +221,7 @@ class App:
         return True
 
     def _fetch_latest(self, url):
-        request = urllib.request.Request(url, headers={"User-Agent": f"jacked-magic-snipper/{__version__}",
+        request = urllib.request.Request(url, headers={"User-Agent": f"snipjack/{__version__}",
                                                        "Accept": "application/vnd.github+json"})
         try:
             with urllib.request.urlopen(request, timeout=5, context=tls_context()) as answer:

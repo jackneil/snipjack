@@ -172,7 +172,7 @@ Starting at sign-in
                                   True when the entry called name is there.
     autostart_blocked() -> str | None
                                   Why sign-in start can't be turned on from where this copy runs
-                                  (Mac: "Move Jacked Magic Snipper to Applications first." from a
+                                  (Mac: "Move SnipJack to Applications first." from a
                                   disk image or AppTranslocation path), or None. Windows: None.
 
 What the app's windows need to know (Windows keeps its old behavior: one overlay over all
@@ -1361,7 +1361,7 @@ def claim_instance(name):
     r"""Take the named lock for this process; False when another copy already holds it.
 
     >>> import os
-    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}"
+    >>> name = f"Local\\snipjack-doctest-{os.getpid()}"
     >>> claim_instance(name), claim_instance(name)
     (True, False)
     """
@@ -1374,7 +1374,7 @@ def signal_show(name):
     r"""Ask the copy serving the named event to open its window; False when none serves it.
 
     >>> import os, threading
-    >>> name = f"Local\\jacked-magic-snipper-doctest-{os.getpid()}-show"
+    >>> name = f"Local\\snipjack-doctest-{os.getpid()}-show"
     >>> signal_show(name)
     False
     >>> shown = threading.Event()
@@ -1458,7 +1458,7 @@ def autostart(enabled, name, args=None):
 def autostart_enabled(name):
     """True when the value called name is under the current user's Run key.
 
-    >>> autostart_enabled("Jacked Magic Snipper (no such copy)")
+    >>> autostart_enabled("SnipJack (no such copy)")
     False
     """
     import winreg

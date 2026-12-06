@@ -101,7 +101,7 @@ class Decoy:
 
     def __init__(self, root, geometry):
         self.win = tk.Toplevel(root)
-        self.win.title("Jacked Magic Snipper self-test decoy")
+        self.win.title("SnipJack self-test decoy")
         keep_on_top(self.win)
         self.win.geometry(geometry)
         self.clicks = []
@@ -119,7 +119,7 @@ class Source:
 
     def __init__(self, root, geometry):
         self.win = tk.Toplevel(root)
-        self.win.title("Jacked Magic Snipper self-test source")
+        self.win.title("SnipJack self-test source")
         keep_on_top(self.win)
         self.win.geometry(geometry)
         self.label = tk.Label(self.win, text="Magic Snipper 123", font=(plat.ui["font"], 30), bg="white", fg="black")
@@ -184,7 +184,7 @@ class SelfTest:
 
     def ensure_target(self):
         if self.target is None:
-            self.target = Target(self.root, "Jacked Magic Snipper self-test target", "760x300+300+500")
+            self.target = Target(self.root, "SnipJack self-test target", "760x300+300+500")
             self.pump(0.5)
         return self.target
 
@@ -411,7 +411,7 @@ class SelfTest:
         pump(0.5)
         check("a different window under the spot gets nothing", not target.pastes, target.pastes)
         check("...and the window says why", app.status.get().startswith("Didn't paste"), app.status.get())
-        check("the Jacked Magic Snipper window opens", app.panel is not None and app.panel.state() == "normal")
+        check("the SnipJack window opens", app.panel is not None and app.panel.state() == "normal")
         check("the tray icon shows", app.tray is not None and app.tray.added)
         if app.tray is not None and app.panel is not None:
             app.panel.withdraw()
@@ -547,7 +547,7 @@ class SelfTest:
         # same window whatever its title says now (only a watch insists on the title)
         target.clear()
         picked_title = target.win.title()
-        target.win.title("Another tab - Jacked Magic Snipper self-test")
+        target.win.title("Another tab - SnipJack self-test")
         pump(0.4)
         app.hotkeys.fake("paste")
         pump(0.3)
@@ -570,7 +570,7 @@ class SelfTest:
               needs=both)
 
         target.win.destroy()
-        self.target = target = Target(self.root, "Jacked Magic Snipper self-test target", "700x280+420+620")
+        self.target = target = Target(self.root, "SnipJack self-test target", "700x280+420+620")
         pump(0.6)
         target.text.focus_set()
         app.hotkeys.fake("paste")
@@ -580,7 +580,7 @@ class SelfTest:
               target.pastes and app.trace.get("click") == target.spot(),
               (target.pastes, app.trace.get("click"), target.spot(), app.status.get()), needs=both)
 
-        other = Target(self.root, "Jacked Magic Snipper self-test, another window", "700x280+460+560")
+        other = Target(self.root, "SnipJack self-test, another window", "700x280+460+560")
         self.helpers.append(other.win)
         pump(0.5)
         gone = app.settings()["target"]
@@ -1137,7 +1137,7 @@ class SelfTest:
                   asked and app.update_text.get() == "Version 9.9.9 is out" and app.update_row.winfo_ismapped(),
                   (asked, app.update_text.get(), hits))
             check("...the request names the app and its version, the way the GitHub API asks",
-                  hits[:1] == [{"agent": f"jacked-magic-snipper/{__version__}",
+                  hits[:1] == [{"agent": f"snipjack/{__version__}",
                                 "accept": "application/vnd.github+json"}], hits)
             tray_rows = [row[2] for row in app.tray.items if row[1] and "9.9.9" in row[1]] if app.tray else []
             check("...the tray menu offers it too", tray_rows == ["get_update"], tray_rows)
@@ -1146,7 +1146,7 @@ class SelfTest:
             app.tray.on_action("get_update") if app.tray else None
             pump(0.3)
             check("...and Get it opens the release page on GitHub, not the address the answer gave",
-                  opened == ["https://github.com/jackneil/jacked-magic-snipper/releases/tag/v9.9.9"] * 2, opened)
+                  opened == ["https://github.com/jackneil/snipjack/releases/tag/v9.9.9"] * 2, opened)
             again = app.check_updates()
             pump(0.5)
             check("it asks at most once a day", not again and len(hits) == 1, (again, len(hits)))

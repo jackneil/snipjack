@@ -335,8 +335,8 @@ def launch_agent_label(name):
     """The LaunchAgent label for the autostart entry called name: the bundle id, and the copy's
     name after it for a copy that isn't the main one.
 
-    >>> launch_agent_label("Jacked Magic Snipper"), launch_agent_label("Jacked Magic Snipper (selftest)")
-    ('com.jackmd.jackedmagicsnipper', 'com.jackmd.jackedmagicsnipper.selftest')
+    >>> launch_agent_label("SnipJack"), launch_agent_label("SnipJack (selftest)")
+    ('com.jackmd.snipjack', 'com.jackmd.snipjack.selftest')
     """
     found = re.search(r"\(([^)]*)\)\s*$", name)
     suffix = _slug(found.group(1)).lower() if found else ""
@@ -346,8 +346,8 @@ def launch_agent_label(name):
 def _slug(name):
     """A lock or event name made safe for a file name.
 
-    >>> _slug("Local\\\\jacked-magic-snipper-main-show"), _slug("a b/c")
-    ('jacked-magic-snipper-main-show', 'a-b-c')
+    >>> _slug("Local\\\\snipjack-main-show"), _slug("a b/c")
+    ('snipjack-main-show', 'a-b-c')
     """
     return re.sub(r"[^A-Za-z0-9_.-]", "-", name.split("\\")[-1])[:80]
 
@@ -356,15 +356,15 @@ def runtime_name(name, kind):
     r"""The file name of an instance's lock (kind "lock") or show socket ("sock") for its OS name
     (core.instance_names' mutex or show_event). Short, since a socket's path can't pass 104 bytes.
 
-    >>> runtime_name("Local\\jacked-magic-snipper-main", "lock")
+    >>> runtime_name("Local\\snipjack-main", "lock")
     'main.lock'
-    >>> runtime_name("Local\\jacked-magic-snipper-main-show", "sock")
+    >>> runtime_name("Local\\snipjack-main-show", "sock")
     'main-show.sock'
     >>> runtime_name("Local\\something-else", "lock")
     'something-else.lock'
     """
     slug = _slug(name)
-    prefix = "jacked-magic-snipper-"
+    prefix = "snipjack-"
     return f"{slug[len(prefix):] if slug.startswith(prefix) else slug}.{kind}"
 
 
@@ -446,12 +446,12 @@ def blocked_location(path):
     its disk image (/Volumes/...) is gone once that's ejected, and one macOS moved to a hidden
     folder because it was opened where it was downloaded (App Translocation) moves again.
 
-    >>> blocked_location("/Applications/Jacked Magic Snipper.app/Contents/MacOS/Jacked Magic Snipper") is None
+    >>> blocked_location("/Applications/SnipJack.app/Contents/MacOS/SnipJack") is None
     True
-    >>> blocked_location("/Volumes/Jacked Magic Snipper/Jacked Magic Snipper.app/Contents/MacOS/Jacked Magic Snipper")
-    'Move Jacked Magic Snipper to Applications first.'
+    >>> blocked_location("/Volumes/SnipJack/SnipJack.app/Contents/MacOS/SnipJack")
+    'Move SnipJack to Applications first.'
     >>> blocked_location("/private/var/folders/ab/cd/T/AppTranslocation/0A1B/d/Snipper.app/Contents/MacOS/x")
-    'Move Jacked Magic Snipper to Applications first.'
+    'Move SnipJack to Applications first.'
     """
     path = str(path)
     if path.startswith("/Volumes/") or "/AppTranslocation/" in path:
@@ -1417,7 +1417,7 @@ class Tray:
         label is drawn the Mac way, on the right."""
         from AppKit import NSMenu, NSMenuItem
         items, cid = [], 0
-        built = NSMenu.alloc().initWithTitle_("Jacked Magic Snipper")
+        built = NSMenu.alloc().initWithTitle_("SnipJack")
         built.setAutoenablesItems_(False)
         for row in menu:
             if row is None:
@@ -1640,11 +1640,11 @@ def claim_instance(name, folder=None):
     without following one) is logged and this copy runs without it.
 
     >>> import os, tempfile
-    >>> folder, name = tempfile.mkdtemp(), f"Local\\jacked-magic-snipper-doctest-{os.getpid()}"
+    >>> folder, name = tempfile.mkdtemp(), f"Local\\snipjack-doctest-{os.getpid()}"
     >>> claim_instance(name, folder), claim_instance(name, folder)
     (True, False)
     >>> os.symlink(os.path.join(folder, "elsewhere"), os.path.join(folder, "linked.lock"))
-    >>> claim_instance("Local\\jacked-magic-snipper-linked", folder), os.path.exists(os.path.join(folder, "elsewhere"))
+    >>> claim_instance("Local\\snipjack-linked", folder), os.path.exists(os.path.join(folder, "elsewhere"))
     (True, False)
     """
     try:
@@ -1684,7 +1684,7 @@ def signal_show(name, folder=None):
     r"""Ask the copy serving the named socket to open its window; False when none serves it.
 
     >>> import os, tempfile, threading
-    >>> folder, name = tempfile.mkdtemp(), f"Local\\jacked-magic-snipper-doctest-{os.getpid()}-show"
+    >>> folder, name = tempfile.mkdtemp(), f"Local\\snipjack-doctest-{os.getpid()}-show"
     >>> signal_show(name, folder)
     False
     >>> shown = threading.Event()
@@ -1857,7 +1857,7 @@ def autostart_enabled(name):
     """True when the LaunchAgent for name is there and still starts a program that exists (one
     left behind by a copy that was moved or deleted counts as off).
 
-    >>> autostart_enabled("Jacked Magic Snipper (no such copy)")
+    >>> autostart_enabled("SnipJack (no such copy)")
     False
     """
     return agent_runs(_agent_path(name))

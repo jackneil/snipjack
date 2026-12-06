@@ -1,4 +1,4 @@
-"""Start Jacked Magic Snipper: python -m snipper [--hidden] [--selftest [OUT] [--shot PATH]]
+"""Start SnipJack: python -m snipper [--hidden] [--selftest [OUT] [--shot PATH]]
 [--import-settings PATH] [--instance NAME] [--data-dir PATH] [--smoke [OUT]]."""
 import argparse
 import logging
@@ -131,6 +131,8 @@ def run(args, folder):
 
     names = core.instance_names(args.instance)
     _open_log(folder)
+    if getattr(args, "moved", None):
+        log.info(args.moved)
     plat.set_dpi_aware()
     plat.set_app_id(names["app_id"])
     icon = plat.make_icon(folder)
@@ -234,6 +236,7 @@ def main(argv=None):
     elif args.selftest:
         folder, made_temp = Path(tempfile.mkdtemp(prefix="snipper-selftest-")), True
     else:
+        args.moved = core.move_old_data(core.data_dir())  # the folder of the name before 1.1.0, once
         folder = core.instance_dir(core.data_dir(), args.instance)
     out, saved = None, (sys.stdout, sys.stderr)
     if isinstance(args.selftest, str):  # results to a file, for a Mac app's self-test

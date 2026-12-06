@@ -3,7 +3,7 @@ app itself starts. It runs inside the signed app, so it has the app's own Screen
 Accessibility, and nobody has to grant a terminal anything. Launched with `open`, a Developer ID
 build of the release id inherits both:
 
-    open -n -g "/Applications/Jacked Magic Snipper.app" --args --probe focus 30
+    open -n -g "/Applications/SnipJack.app" --args --probe focus 30
 
 Each probe writes probe-NAME.txt in the app's data folder (~/Library/Application Support/Jacked
 Magic Snipper), line by line, ending with PROBE_DONE. Nothing it writes holds a window title or

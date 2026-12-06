@@ -1,4 +1,4 @@
-; Inno Setup 6 script for the Jacked Magic Snipper installer.
+; Inno Setup 6 script for the SnipJack installer.
 ;
 ; Build it with scripts\build_windows.ps1. That script passes the names below with /D, taken
 ; from the app itself (packaging\windows\names.py), so the Run value, the mutex and the data
@@ -15,9 +15,9 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=Jack Neil
-AppPublisherURL=https://github.com/jackneil/jacked-magic-snipper
-AppSupportURL=https://github.com/jackneil/jacked-magic-snipper/issues
-AppUpdatesURL=https://github.com/jackneil/jacked-magic-snipper/releases
+AppPublisherURL=https://github.com/jackneil/snipjack
+AppSupportURL=https://github.com/jackneil/snipjack/issues
+AppUpdatesURL=https://github.com/jackneil/snipjack/releases
 AppCopyright=Copyright (c) 2026 Jack Neil
 VersionInfoVersion={#AppNumVersion}
 VersionInfoCompany=Jack Neil
@@ -25,13 +25,16 @@ VersionInfoDescription={#AppName} Setup
 VersionInfoProductName={#AppName}
 ; for this user only, so it never asks for an administrator
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\{#AppName}
+; the folder the copy already installed is in, unless that's the default folder of the app's
+; name before 1.1.0 (Jacked Magic Snipper): then the default folder of the new name (InstallDir)
+DefaultDirName={code:InstallDir}
+UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
 SetupIconFile={#IconFile}
-OutputBaseFilename=JackedMagicSnipper-Setup
+OutputBaseFilename=SnipJack-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -75,23 +78,89 @@ Filename: "{app}\{#AppExe}"; Description: "Open {#AppName}"; Flags: nowait posti
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{427ACE25-0200-484C-8570-202660086BDC}_is1';
+  // the app's name before 1.1.0: its folder, exe, sign-in entry and shortcuts
+  OldAppName = 'Jacked Magic Snipper';
 
-// Windows won't delete a running exe, and the uninstaller (unlike Setup) doesn't use the
-// Restart Manager, so close any copy started from this folder first. Only processes whose
-// file is this exe are touched; a copy run from anywhere else is left alone.
-function InitializeUninstall(): Boolean;
 var
-  Exe, Script: String;
+  OldDir: String;         // the folder of a copy installed under the old name, or ''
+  OldAutostart: Boolean;  // that copy started when its user signed in
+
+// Stop every process started from exactly this exe file. A copy run from anywhere else is
+// left alone.
+procedure StopExe(Exe: String);
+var
+  Script: String;
   Code: Integer;
 begin
-  Result := True;
-  Exe := ExpandConstant('{app}\{#AppExe}');
   StringChangeEx(Exe, '''', '''''', True);
   Script := '$p = @(Get-Process | Where-Object { $_.Path -eq ''' + Exe + ''' }); ' +
             'if ($p.Count) { $p | Stop-Process -Force; $p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }';
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
        '-NoProfile -NonInteractive -Command "' + Script + '"',
        '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// The folder of the copy already installed, '' on a first install.
+function PreviousDir(): String;
+begin
+  if not RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', Result) then
+    Result := '';
+  Result := RemoveBackslash(Result);
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  OldDir := PreviousDir();
+  if CompareText(ExtractFileName(OldDir), OldAppName) <> 0 then
+    OldDir := '';
+  Result := True;
+end;
+
+function InstallDir(Param: String): String;
+begin
+  Result := PreviousDir();
+  if (Result = '') or (OldDir <> '') then
+    Result := ExpandConstant('{localappdata}\Programs\{#AppName}');
+end;
+
+// An upgrade from the old name: close that copy and take its sign-in entry, remembering whether
+// there was one, so the new copy gets one in its place.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Command: String;
+begin
+  Result := '';
+  if OldDir = '' then
+    exit;
+  StopExe(OldDir + '\' + OldAppName + '.exe');
+  if RegQueryStringValue(HKCU, RunKey, OldAppName, Command) then
+    if Pos(Lowercase(OldDir + '\'), Lowercase(Command)) > 0 then
+    begin
+      OldAutostart := True;
+      RegDeleteValue(HKCU, RunKey, OldAppName);
+    end;
+end;
+
+// ...then, once the new copy is in, delete the old folder and shortcuts.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep <> ssPostInstall) or (OldDir = '') then
+    exit;
+  if OldAutostart then
+    RegWriteStringValue(HKCU, RunKey, '{#RunValueName}', '"' + ExpandConstant('{app}\{#AppExe}') + '" --hidden');
+  if CompareText(OldDir, RemoveBackslash(ExpandConstant('{app}'))) <> 0 then
+    DelTree(OldDir, True, True, True);
+  DeleteFile(ExpandConstant('{autoprograms}\') + OldAppName + '.lnk');
+  DeleteFile(ExpandConstant('{autodesktop}\') + OldAppName + '.lnk');
+end;
+
+// Windows won't delete a running exe, and the uninstaller (unlike Setup) doesn't use the
+// Restart Manager, so close any copy started from this folder first.
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  StopExe(ExpandConstant('{app}\{#AppExe}'));
 end;
 
 // Take away the sign-in entry when it starts this copy, whether the installer or the app's

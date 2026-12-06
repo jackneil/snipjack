@@ -1,4 +1,4 @@
-# Jacked Magic Snipper
+# SnipJack
 
 Copy the same area of your screen again and again with one key, and paste it straight into another app.
 
@@ -24,8 +24,8 @@ Watch sends only when it's safe to. It won't start without an area, a paste spot
 
 ## Download
 
-- Windows installer: [JackedMagicSnipper-Setup.exe](https://github.com/jackneil/jacked-magic-snipper/releases/latest/download/JackedMagicSnipper-Setup.exe)
-- Windows, no installer: [JackedMagicSnipper-windows.zip](https://github.com/jackneil/jacked-magic-snipper/releases/latest/download/JackedMagicSnipper-windows.zip). Unzip it anywhere and run `Jacked Magic Snipper.exe`.
+- Windows installer: [SnipJack-Setup.exe](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-Setup.exe)
+- Windows, no installer: [SnipJack-windows.zip](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-windows.zip). Unzip it anywhere and run `SnipJack.exe`.
 - Mac version coming soon: it's built and being tested on real Macs.
 
 It needs Windows 10 or 11 (64-bit), or macOS 12 or later on a Mac with Apple silicon.
@@ -45,7 +45,7 @@ These work from any app. Change them on the Shortcuts tab.
 | Watch the area | Ctrl+Alt+W | Control+Option+W |
 | Open the window | Ctrl+Alt+P | Control+Option+P |
 
-On Windows, clicking the icon in the tray opens the window too. On a Mac, click the icon in the menu bar and choose Open Jacked Magic Snipper. The Mac app lives in the menu bar only, with no Dock icon.
+On Windows, clicking the icon in the tray opens the window too. On a Mac, click the icon in the menu bar and choose Open SnipJack. The Mac app lives in the menu bar only, with no Dock icon.
 
 ## First run on a Mac
 
@@ -62,8 +62,8 @@ Drag the app from the disk image to Applications, and open it from there, before
 
 - No account and no telemetry.
 - Your clips and settings stay on your computer, in the data folder:
-  - Windows: `%APPDATA%\Jacked Magic Snipper`
-  - Mac: `~/Library/Application Support/Jacked Magic Snipper`
+  - Windows: `%APPDATA%\SnipJack`
+  - Mac: `~/Library/Application Support/SnipJack`
 - The only network request is a check, at most once a day, asking `api.github.com` whether a newer version is out. It never downloads or installs anything; if there is one, Get it opens the release page in your browser. Turn the check off under Settings, Check for new versions.
 
 ## Build from source
@@ -71,14 +71,14 @@ Drag the app from the disk image to Applications, and open it from there, before
 You need Python 3.11 or later.
 
 ```
-git clone https://github.com/jackneil/jacked-magic-snipper
-cd jacked-magic-snipper
+git clone https://github.com/jackneil/snipjack
+cd snipjack
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt -e ".[dev]"
 .venv\Scripts\python -m snipper
 ```
 
-On a Mac, use `.venv/bin/python` in place of `.venv\Scripts\python`. Run that way, macOS gives the permissions to the terminal app you started it from, not to Jacked Magic Snipper.
+On a Mac, use `.venv/bin/python` in place of `.venv\Scripts\python`. Run that way, macOS gives the permissions to the terminal app you started it from, not to SnipJack.
 
 Run the tests with `python -m pytest tests -q`.
 
@@ -86,9 +86,9 @@ Run the tests with `python -m pytest tests -q`.
 
 `python -m snipper --selftest` checks everything on your own desktop and prints a line for each check. It takes a minute or two. It moves the mouse and presses keys into its own test windows, so leave the keyboard and mouse alone while it runs. It uses its own copy of the app and a temporary folder, so it can run beside a copy you already have open, and it leaves your settings alone. Add `--shot window.png` to save pictures of the window.
 
-The built Windows app runs the same self-test: `"Jacked Magic Snipper.exe" --selftest`. In PowerShell, add `| Out-Host` so it waits and shows the lines.
+The built Windows app runs the same self-test: `"SnipJack.exe" --selftest`. In PowerShell, add `| Out-Host` so it waits and shows the lines.
 
-A Mac app has no console, so give the self-test a file to write to: `open -n "/Applications/Jacked Magic Snipper.app" --args --selftest ~/snipper-selftest.txt`. On a Mac, a check that can't run because a permission is off says NEEDS and names the permission, rather than FAIL.
+A Mac app has no console, so give the self-test a file to write to: `open -n "/Applications/SnipJack.app" --args --selftest ~/snipper-selftest.txt`. On a Mac, a check that can't run because a permission is off says NEEDS and names the permission, rather than FAIL.
 
 ### The Windows app and installer
 
@@ -100,9 +100,9 @@ A plain build signs the files with Azure Artifact Signing when that's set up (se
 
 `packaging/mac/build_mac.sh` builds into `dist/mac/`. It makes its own venv (`build/mac/venv`) from Python 3.13 (python.org's, with Tk; `SNIPPER_PYTHON` picks another) and installs exactly what `packaging/mac/requirements-lock.txt` pins, every file checked against its hash. After you change `requirements.txt` or `packaging/mac/build-requirements.txt`, remake that lock with the uv command at the top of `build-requirements.txt`; the tests fail while they disagree.
 
-- With no options it makes a test build, `Jacked Magic Snipper Dev.app` and `JackedMagicSnipper-mac-dev.dmg`. It has its own bundle id (`com.jackmd.jackedmagicsnipper.dev`), so it never mixes up the permissions macOS keeps for the real app.
-- `build_mac.sh --sign` makes the release: `Jacked Magic Snipper.app`, signed with your Developer ID Application certificate (every piece of code in it is checked for your team id), and `JackedMagicSnipper-mac.dmg` with the app and an Applications link. Both are notarized and stapled, then checked with `spctl` and `stapler validate`. Notarizing needs a notarytool profile called `snipper-notary`; without it the build stops and prints the command that makes it (`xcrun notarytool store-credentials snipper-notary ...`). Any failed step stops the build.
-- `--sign --no-notarize` signs without notarizing, for a test on your own Mac; its disk image is called `JackedMagicSnipper-mac-unnotarized.dmg`, so it's never mistaken for a release. `--no-dmg` stops after the app.
+- With no options it makes a test build, `SnipJack Dev.app` and `SnipJack-mac-dev.dmg`. It has its own bundle id (`com.jackmd.snipjack.dev`), so it never mixes up the permissions macOS keeps for the real app.
+- `build_mac.sh --sign` makes the release: `SnipJack.app`, signed with your Developer ID Application certificate (every piece of code in it is checked for your team id), and `SnipJack-mac.dmg` with the app and an Applications link. Both are notarized and stapled, then checked with `spctl` and `stapler validate`. Notarizing needs a notarytool profile called `snipper-notary`; without it the build stops and prints the command that makes it (`xcrun notarytool store-credentials snipper-notary ...`). Any failed step stops the build.
+- `--sign --no-notarize` signs without notarizing, for a test on your own Mac; its disk image is called `SnipJack-mac-unnotarized.dmg`, so it's never mistaken for a release. `--no-dmg` stops after the app.
 
 Signing needs your login keychain, which an ssh session can't reach. Run it in a Terminal window on the Mac, or start it there with `open -a Terminal packaging/mac/release.command`. Its output goes to `build/mac/release.log` too. `SNIPPER_SIGN_IDENTITY` picks the certificate when you have more than one.
 

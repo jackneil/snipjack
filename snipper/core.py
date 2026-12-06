@@ -1,4 +1,4 @@
-"""Pure logic for Jacked Magic Snipper: no ctypes, no Tk, no OS calls beyond plain file IO.
+"""Pure logic for SnipJack: no ctypes, no Tk, no OS calls beyond plain file IO.
 
 Data folder, settings v2 (load, save, defaults, migration from the old v1 file), hotkey
 strings ("ctrl+alt+a" to a structured combo and back, plus the "Ctrl+Alt+A" display form),
@@ -7,6 +7,7 @@ instance names, and the box and spot math the app layer needs.
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -72,13 +73,13 @@ def data_dir(platform=None, environ=None, home=None):
     """The folder that holds settings.json, the log and the icon.
 
     >>> data_dir("win32", {"APPDATA": "C:/Users/someone/AppData/Roaming"}).as_posix()
-    'C:/Users/someone/AppData/Roaming/Jacked Magic Snipper'
+    'C:/Users/someone/AppData/Roaming/SnipJack'
     >>> data_dir("win32", {}, "C:/Users/someone").as_posix()
-    'C:/Users/someone/AppData/Roaming/Jacked Magic Snipper'
+    'C:/Users/someone/AppData/Roaming/SnipJack'
     >>> data_dir("darwin", {}, "/Users/someone").as_posix()
-    '/Users/someone/Library/Application Support/Jacked Magic Snipper'
+    '/Users/someone/Library/Application Support/SnipJack'
     >>> data_dir("linux", {}, "/home/someone").as_posix()
-    '/home/someone/.local/share/jacked-magic-snipper'
+    '/home/someone/.local/share/snipjack'
     """
     platform = sys.platform if platform is None else platform
     environ = os.environ if environ is None else environ
@@ -88,7 +89,39 @@ def data_dir(platform=None, environ=None, home=None):
         return (Path(base) if base else home / "AppData" / "Roaming") / APP_NAME
     if platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
-    return home / ".local" / "share" / "jacked-magic-snipper"
+    return home / ".local" / "share" / "snipjack"
+
+
+OLD_APP_NAME = "Jacked Magic Snipper"  # the app's name before 1.1.0
+
+
+def move_old_data(new, old=None):
+    """Move the data folder of the old name (settings, clip history, log, every instance's) to
+    new, once: only while new doesn't exist and old does. A folder that won't move (a file in it
+    held open) is copied instead, and the old one stays. What happened, for the log, or None.
+
+    >>> base = Path(tempfile.mkdtemp())
+    >>> old, new = base / OLD_APP_NAME, base / "SnipJack"
+    >>> (old / "history").mkdir(parents=True)
+    >>> _ = (old / "settings.json").write_text("{}")
+    >>> move_old_data(new)
+    'moved the data folder over from Jacked Magic Snipper'
+    >>> sorted(p.name for p in new.iterdir()), old.exists()
+    (['history', 'settings.json'], False)
+    >>> old.mkdir()
+    >>> move_old_data(new) is None, move_old_data(base / "Other", base / "missing") is None
+    (True, True)
+    """
+    new = Path(new)
+    old = new.with_name(OLD_APP_NAME) if old is None else Path(old)
+    if new.exists() or not old.is_dir():
+        return None
+    try:
+        os.replace(old, new)
+        return f"moved the data folder over from {old.name}"
+    except OSError:
+        shutil.copytree(old, new)
+        return f"copied the data folder over from {old.name}; it couldn't be moved, so it stays too"
 
 
 def instance_dir(base, name="main"):
@@ -106,14 +139,14 @@ def instance_names(name="main"):
 
     >>> names = instance_names("main")
     >>> names["mutex"], names["show_event"]
-    ('Local\\jacked-magic-snipper-main', 'Local\\jacked-magic-snipper-main-show')
+    ('Local\\snipjack-main', 'Local\\snipjack-main-show')
     >>> names["tray_class"], names["tooltip"], names["app_id"]
-    ('JackedMagicSnipperTray-main', 'Jacked Magic Snipper: click to open', 'com.jackmd.jackedmagicsnipper')
+    ('SnipJackTray-main', 'SnipJack: click to open', 'com.jackmd.snipjack')
     >>> test = instance_names("selftest")
     >>> test["mutex"], test["tray_class"], test["tooltip"], test["app_id"]
-    ('Local\\jacked-magic-snipper-selftest', 'JackedMagicSnipperTray-selftest', 'Jacked Magic Snipper (dev): click to open', 'com.jackmd.jackedmagicsnipper.selftest')
+    ('Local\\snipjack-selftest', 'SnipJackTray-selftest', 'SnipJack (dev): click to open', 'com.jackmd.snipjack.selftest')
     >>> names["autostart"], test["autostart"]
-    ('Jacked Magic Snipper', 'Jacked Magic Snipper (selftest)')
+    ('SnipJack', 'SnipJack (selftest)')
     >>> instance_names("two words")
     Traceback (most recent call last):
     ...
@@ -126,9 +159,9 @@ def instance_names(name="main"):
         "name": name,
         "title": f"{APP_NAME}{' (dev)' if dev else ''}",
         "autostart": f"{APP_NAME} ({name})" if dev else APP_NAME,
-        "mutex": f"Local\\jacked-magic-snipper-{name}",
-        "show_event": f"Local\\jacked-magic-snipper-{name}-show",
-        "tray_class": f"JackedMagicSnipperTray-{name}",
+        "mutex": f"Local\\snipjack-{name}",
+        "show_event": f"Local\\snipjack-{name}-show",
+        "tray_class": f"SnipJackTray-{name}",
         "tooltip": f"{APP_NAME}{' (dev)' if dev else ''}: click to open",
         "app_id": f"{BUNDLE_ID}.{name}" if dev else BUNDLE_ID,
     }
@@ -432,7 +465,7 @@ def tray_menu(hotkeys, watching=False, update=None):
     """The tray menu as (label, action) rows, None for a separator; the first row is the default.
 
     >>> for row in tray_menu(DEFAULT_HOTKEYS): print(row)
-    ('Open Jacked Magic Snipper', 'panel')
+    ('Open SnipJack', 'panel')
     ("Show what's picked", 'show')
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
     ('Copy the area\\tCtrl+Alt+C', 'again')
@@ -441,7 +474,7 @@ def tray_menu(hotkeys, watching=False, update=None):
     ('Pick a new area\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
-    ('Quit Jacked Magic Snipper', 'quit')
+    ('Quit SnipJack', 'quit')
     >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({}, update="1.2.0")[-3]
     (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), ('Version 1.2.0 is out: get it', 'get_update'))
     """
@@ -828,7 +861,7 @@ def permission_off(what):
     """Why something didn't happen when macOS hasn't given the app a permission.
 
     >>> permission_off("screen")
-    'Screen Recording is off for Jacked Magic Snipper. Turn it on with the button in its window.'
+    'Screen Recording is off for SnipJack. Turn it on with the button in its window.'
     """
     return f"{PERMISSION_NAMES[what]} is off for {APP_NAME}. Turn it on with the button in its window."
 
@@ -849,7 +882,7 @@ class PermissionNeeded(Exception):
     str() says so in plain words.
 
     >>> str(PermissionNeeded("access"))
-    'Accessibility is off for Jacked Magic Snipper. Turn it on with the button in its window.'
+    'Accessibility is off for SnipJack. Turn it on with the button in its window.'
     """
 
     def __init__(self, what):
@@ -1198,8 +1231,8 @@ def autostart_args(executable, frozen, instance="main", data_dir=None):
     """The command that starts this app at sign-in, in its tray: the app itself when it's a built
     app, else the windowless Python running -m snipper.
 
-    >>> autostart_args("C:/Apps/Snipper/JackedMagicSnipper.exe", True)
-    ['C:/Apps/Snipper/JackedMagicSnipper.exe', '--hidden']
+    >>> autostart_args("C:/Apps/Snipper/SnipJack.exe", True)
+    ['C:/Apps/Snipper/SnipJack.exe', '--hidden']
     >>> autostart_args("C:/venv/Scripts/python.exe", False, "selftest", "C:/tmp/x")
     ['C:/venv/Scripts/pythonw.exe', '-m', 'snipper', '--hidden', '--instance', 'selftest', '--data-dir', 'C:/tmp/x']
     """
@@ -1290,7 +1323,7 @@ def parse_latest(json_text):
     release. The page is built from the tag, never taken from the answer.
 
     >>> parse_latest('{"tag_name": "v1.2.0", "html_url": "https://elsewhere.example/", "draft": false, "prerelease": false}')
-    ('1.2.0', 'https://github.com/jackneil/jacked-magic-snipper/releases/tag/v1.2.0')
+    ('1.2.0', 'https://github.com/jackneil/snipjack/releases/tag/v1.2.0')
     >>> parse_latest('{"tag_name": "v1.3.0", "prerelease": true}'), parse_latest('{"tag_name": "v2.0.0", "draft": true}')
     (None, None)
     >>> parse_latest('{"tag_name": "v1.3.0-beta"}'), parse_latest('{"tag_name": "v1.2/../x"}'), parse_latest("[]")
