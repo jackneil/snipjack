@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The hardened runtime's exceptions the app needs: none. Signed with one Developer ID, every
+     library in the bundle passes library validation, and nothing writes executable memory.
+     entitlements-fallback.plist is for build_mac.sh's fallback-entitlements option, only if a
+     signed build ever breaks a callback. -->
+<plist version="1.0">
+<dict/>
+</plist>
