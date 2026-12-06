@@ -84,7 +84,7 @@ The built Windows app runs the same self-test: `"Jacked Magic Snipper.exe" --sel
 
 ### The Windows app and installer
 
-`scripts\build_windows.ps1` builds the app folder, its zip and the installer into `dist\`, and prints the SHA-256 of each. It needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e --scope user`). It signs the files with Azure Artifact Signing when that's set up (see `scripts\sign_windows.ps1`), and skips signing otherwise.
+`scripts\build_windows.ps1` builds the app folder, its zip and the installer into `dist\`, and prints the SHA-256 of each. Run it in PowerShell 7 (`pwsh`). It needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e --scope user`). It signs the files with Azure Artifact Signing when that's set up (see `scripts\sign_windows.ps1`), and skips signing otherwise.
 
 ## License
 
