@@ -1868,7 +1868,8 @@ class App:
 
         more = tk.Frame(f, bg=ui.FACE)  # the rest of what it does, each with its shortcut
         more.grid(row=7, column=1, columnspan=2, sticky="we")
-        for column, (text, action) in enumerate((("Copy the area", "again"), ("Copy as text", "text"),
+        names = core.ACTION_NAMES  # the same names the Shortcuts tab and the README give them
+        for column, (text, action) in enumerate(((names["again"], "again"), (names["text"], "text"),
                                                  (self.watch_button, "watch"))):
             more.grid_columnconfigure(column, weight=1, uniform="more")
             name = {"text": text} if isinstance(text, str) else {"textvariable": text}
@@ -1883,6 +1884,7 @@ class App:
     def _tab_shortcuts(self, f, wrap):
         px, look = self.px, self.look
         f.grid_columnconfigure(0, weight=1)
+        f.grid_columnconfigure(1, minsize=px(190))  # the keys: one width down the column, wider when a shortcut is long
         hotkeys = self.settings()["hotkeys"]
         look.words(f, text="THESE WORK FROM ANY APP", kind="label", fg=ui.MUTED).grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, px(4)))
@@ -1894,8 +1896,8 @@ class App:
             shown = self.shortcut_texts.setdefault(action, tk.StringVar(master=self.root))
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
             tk.Label(f, textvariable=shown, font=look.button, bg=ui.FIELD, fg=ui.INK, bd=0, padx=px(10), pady=px(4),
-                     width=20, anchor="w", highlightthickness=max(1, px(1)), highlightbackground=ui.RULE).grid(
-                row=row + 1, column=1, sticky="e", padx=(px(12), px(10)))
+                     anchor="w", highlightthickness=max(1, px(1)), highlightbackground=ui.RULE).grid(
+                row=row + 1, column=1, sticky="we", padx=(px(12), px(10)))
             ui.Button(f, look, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
                 row=row + 1, column=2, sticky="e")
         last = 1 + len(core.ACTIVE_HOTKEYS) * 2
