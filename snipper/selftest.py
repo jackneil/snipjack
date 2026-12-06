@@ -1229,10 +1229,10 @@ class SelfTest:
         check(f"...registers it with {plat.ui['os_name']} and lets the old one go",
               new_probe.failed == [NEW_COMBO] and old_probe.failed == [], (new_probe.failed, old_probe.failed))
         tray_rows = [row[1] for row in app.tray.items if row[1]] if app.tray else []
-        check("...and the tab, the hint line and the tray menu all show it",
+        check("...and the tab, the Snip button, the hint line and the tray menu all show it",
               app.shortcut_texts["pick"].get() == new and new in app.hint_text.get()
-              and any(new in text for text in tray_rows),
-              (app.shortcut_texts["pick"].get(), app.hint_text.get(), tray_rows))
+              and app.key_texts["pick"].get() == new and any(new in text for text in tray_rows),
+              (app.shortcut_texts["pick"].get(), app.key_texts["pick"].get(), app.hint_text.get(), tray_rows))
         app.hotkeys.fake("pick")
         pump(2, until=lambda: app.canvas is not None)
         opened = app.canvas is not None
@@ -1288,7 +1288,7 @@ class SelfTest:
                     self.window_shot(f"-{label}-{name.lower()}", app.panel)
                 seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names),
                                "size": (app.panel.winfo_width(), app.panel.winfo_height()),
-                               "line": tkfont.nametofont("TkDefaultFont").metrics("linespace")}
+                               "line": tkfont.Font(root=self.root, font=app.look.text).metrics("linespace")}
         finally:
             self.root.tk.call("tk", "scaling", base)
             app.rebuild_panel()

@@ -18,8 +18,7 @@ RED, BLUE, GREEN = "#e01b4c", "#1a5fb4", "#1f7a3f"
 WARN, STOP = "#8f4a00", "#b42318"
 # On the dark strips (the tabs, the status line, the little picture of the screens).
 ON_INK, DIM_ON_INK, INK_HOVER = "#f4f2ec", "#a4a8ae", "#2c3038"
-SCREEN, SCREEN_EDGE, RED_ON_INK, BLUE_ON_INK, LAMP_ON, LAMP_OFF = (
-    "#2a2e35", "#555b65", "#ff4d74", "#58a6ff", "#3ddc84", "#4b5058")
+SCREEN, SCREEN_EDGE, RED_ON_INK, BLUE_ON_INK, LAMP_ON = "#2a2e35", "#555b65", "#ff4d74", "#58a6ff", "#3ddc84"
 
 BUTTONS = {  # kind -> (edge, fill, text, shortcut text), then the same under the mouse, then pressed
     "plain": ((INK, FIELD, INK, MUTED), (INK, HOVER, INK, MUTED), (INK, INK, ON_INK, DIM_ON_INK)),
@@ -41,7 +40,6 @@ class Look:
         self.small = (u["font"], u["small_size"])
         self.value = (u["font"], u["value_size"], "bold")
         self.label = (display, u["label_size"], "bold")
-        self.heading = (display, u["heading_size"], "bold")
         self.button = (display, u["button_size"], "bold")
         self.keys = (display, u["small_size"])
         self.step = (display, u["step_size"], "bold")
@@ -78,7 +76,7 @@ class Look:
 
     def words(self, parent, text=None, textvariable=None, kind="text", fg=INK, bg=FACE, wrap=0, **more):
         """A line or paragraph of text: kind is one of this look's fonts (text, small, value, label,
-        heading, step, keys, tab)."""
+        step, keys, tab)."""
         return tk.Label(parent, text=text, textvariable=textvariable, font=getattr(self, kind), fg=fg, bg=bg,
                         wraplength=wrap, justify="left", anchor="w", bd=0, padx=0, pady=0, **more)
 
@@ -150,8 +148,9 @@ class Button(tk.Frame):
         if keys is not None:
             self.keys = tk.Label(self.body, textvariable=keys, font=look.keys, bd=0, padx=0, pady=0)
         if stack:  # the keys under the name, for a narrow button
-            self.title.pack(side="top", anchor="w", padx=pad_x, pady=(pad_y, 0))
-            self.keys.pack(side="top", anchor="w", padx=pad_x, pady=(px(1), pad_y))
+            self.title.pack(side="top", anchor="w", padx=pad_x, pady=(pad_y, 0 if self.keys is not None else pad_y))
+            if self.keys is not None:
+                self.keys.pack(side="top", anchor="w", padx=pad_x, pady=(px(1), pad_y))
         else:
             self.title.pack(side="left", padx=pad_x, pady=pad_y)
             if self.keys is not None:
@@ -248,9 +247,13 @@ class Tabs:
         self._paint()
 
     def fit(self):
-        """Hold the room for the biggest page, so the window is one size whichever tab is open,
-        then show the current one alone."""
-        self.holder.update_idletasks()
+        """Show every page once, then hold the room for the biggest page, so the window is one
+        size whichever tab is open, then show the current one alone. On a Mac, a ttk widget placed
+        with grid on a page that was never shown stays undrawn when the page first appears
+        (measured on Tk 8.6.16: the Settings tab's number boxes); a page laid out once draws."""
+        for index in range(len(self.pages)):
+            self.select(index)
+            self.holder.update_idletasks()
         self.holder.grid_columnconfigure(0, minsize=max(page.winfo_reqwidth() for page in self.pages))
         self.holder.grid_rowconfigure(0, minsize=max(page.winfo_reqheight() for page in self.pages))
         self.select(self.current)

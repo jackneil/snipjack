@@ -82,7 +82,7 @@ __all__ = [
 log = logging.getLogger("snipper")
 
 ui = {
-    "font": "Helvetica Neue", "heading_size": 13, "hint_size": 15, "tag_size": 13,
+    "font": "Helvetica Neue", "hint_size": 15, "tag_size": 13,
     # the window's own look (snipper.ui): the lettering for labels, numerals, tabs and buttons, and each text size
     "display_font": "DIN Alternate", "text_size": 13, "small_size": 11, "label_size": 11, "value_size": 14,
     "button_size": 14, "tab_size": 14, "step_size": 30,
@@ -806,6 +806,7 @@ def _ax_trusted():
 
 
 _AX_TIMEOUT = 0.5  # seconds an Accessibility question to another app may take before it counts as no answer
+_AX_NO_VALUE = -25212  # kAXErrorNoValue: the question was fine, the element has no value for it
 
 
 def _ax_number(element):
@@ -830,19 +831,28 @@ def _ax_focus():
     system = AX.AXUIElementCreateSystemWide()
     AX.AXUIElementSetMessagingTimeout(system, _AX_TIMEOUT)
     error, app = AX.AXUIElementCopyAttributeValue(system, AX.kAXFocusedApplicationAttribute, None)
-    if error or app is None:
+    if error == _AX_NO_VALUE:
         # Electron apps (VS Code, Slack, Teams, Claude) leave the system-wide question with no value
-        # (-25212) until assistive software switches on their own Accessibility tree, yet their app
-        # and window elements answer at once (measured on macOS 26): ask the app with the top
-        # ordinary window whether it's the frontmost one instead
+        # until assistive software switches on their own Accessibility tree, yet their app and
+        # window elements answer at once (measured on macOS 26): ask the app with the top ordinary
+        # window whether it's the frontmost one instead. Only for that answer: a question that
+        # timed out or failed some other way still means nobody can be sure who has the keyboard.
         front = _front_window()
         if front is None:
             return None
+        if front["pid"] == os.getpid():  # never an Accessibility question to this app itself
+            from AppKit import NSApplication
+            if not NSApplication.sharedApplication().isActive():
+                return None
+            key = NSApplication.sharedApplication().keyWindow()
+            return front["pid"], (int(key.windowNumber()) if key is not None else None)
         app = AX.AXUIElementCreateApplication(front["pid"])
         AX.AXUIElementSetMessagingTimeout(app, _AX_TIMEOUT)
         error, frontmost = AX.AXUIElementCopyAttributeValue(app, AX.kAXFrontmostAttribute, None)
         if error or not frontmost:
             return None
+    elif error or app is None:
+        return None
     error, pid = AX.AXUIElementGetPid(app, None)
     if error:
         return None

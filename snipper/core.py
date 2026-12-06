@@ -95,10 +95,14 @@ def data_dir(platform=None, environ=None, home=None):
 OLD_APP_NAME = "Jacked Magic Snipper"  # the app's name before 1.1.0
 
 
-def move_old_data(new, old=None):
+def move_old_data(new, old=None, rename=None):
     """Move the data folder of the old name (settings, clip history, log, every instance's) to
     new, once: only while new doesn't exist and old does. A folder that won't move (a file in it
-    held open) is copied instead, and the old one stays. What happened, for the log, or None.
+    held open) is copied into a folder beside new that only takes new's name once the copy is
+    whole, so a copy cut short never leaves a half-filled new folder behind; the old one stays.
+    It never raises: what happened, with the reason, for the log, or None when there was nothing
+    to do (another copy of the app may have moved it a moment ago). rename is os.replace, retried
+    for a moment while Windows says a file is in use.
 
     >>> base = Path(tempfile.mkdtemp())
     >>> old, new = base / OLD_APP_NAME, base / "SnipJack"
@@ -111,17 +115,41 @@ def move_old_data(new, old=None):
     >>> old.mkdir()
     >>> move_old_data(new) is None, move_old_data(base / "Other", base / "missing") is None
     (True, True)
+
+    A folder that won't move is copied, and nothing is left half done:
+
+    >>> held_old, copied = base / "held", base / "Copied"
+    >>> (held_old / "history").mkdir(parents=True)
+    >>> def held(source, dest):
+    ...     if Path(source) == held_old:
+    ...         raise PermissionError("a file in it is open")
+    ...     os.replace(source, dest)
+    >>> move_old_data(copied, held_old, rename=held)
+    "copied the data folder over from held, which couldn't be moved (a file in it is open), so it stays too"
+    >>> sorted(p.name for p in copied.iterdir()), held_old.exists(), (base / "Copied.partial").exists()
+    (['history'], True, False)
     """
+    rename = _replace if rename is None else rename
     new = Path(new)
     old = new.with_name(OLD_APP_NAME) if old is None else Path(old)
     if new.exists() or not old.is_dir():
         return None
     try:
-        os.replace(old, new)
+        rename(old, new)
         return f"moved the data folder over from {old.name}"
-    except OSError:
-        shutil.copytree(old, new)
-        return f"copied the data folder over from {old.name}; it couldn't be moved, so it stays too"
+    except OSError as error:
+        stuck = error
+    if new.exists() or not old.is_dir():  # another copy of the app moved it meanwhile
+        return None
+    partial = new.with_name(new.name + ".partial")
+    try:
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(old, partial)
+        rename(partial, new)
+    except Exception as error:  # a full disk, a file it can't read: the app still starts
+        shutil.rmtree(partial, ignore_errors=True)
+        return f"couldn't move the data folder over from {old.name} ({stuck}) or copy it ({error}); it stays there"
+    return f"copied the data folder over from {old.name}, which couldn't be moved ({stuck}), so it stays too"
 
 
 def instance_dir(base, name="main"):

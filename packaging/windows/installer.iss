@@ -25,10 +25,12 @@ VersionInfoDescription={#AppName} Setup
 VersionInfoProductName={#AppName}
 ; for this user only, so it never asks for an administrator
 PrivilegesRequired=lowest
-; the folder the copy already installed is in, unless that's the default folder of the app's
-; name before 1.1.0 (Jacked Magic Snipper): then the default folder of the new name (InstallDir)
-DefaultDirName={code:InstallDir}
-UsePreviousAppDir=no
+; an upgrade goes into the folder the copy already installed is in, whatever its name (a copy
+; from before 1.1.0, Jacked Magic Snipper, keeps its folder: see the [Code] below)
+DefaultDirName={localappdata}\Programs\{#AppName}
+; a log of every install in the user's temp folder (Setup Log yyyy-mm-dd #nnn.txt), with the
+; [Code] steps in it, so an upgrade that half-worked on someone's PC can be traced
+SetupLogging=yes
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 UninstallDisplayName={#AppName}
@@ -78,81 +80,74 @@ Filename: "{app}\{#AppExe}"; Description: "Open {#AppName}"; Flags: nowait posti
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
-  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{427ACE25-0200-484C-8570-202660086BDC}_is1';
-  // the app's name before 1.1.0: its folder, exe, sign-in entry and shortcuts
-  OldAppName = 'Jacked Magic Snipper';
 
 var
-  OldDir: String;         // the folder of a copy installed under the old name, or ''
+  OldExe: String;         // the exe of a copy from before 1.1.0 in this folder, or ''
   OldAutostart: Boolean;  // that copy started when its user signed in
 
-// Stop every process started from exactly this exe file. A copy run from anywhere else is
-// left alone.
-procedure StopExe(Exe: String);
+// Stop every process started from exactly this exe file, and say whether none is left. A copy
+// run from anywhere else is left alone.
+function StopExe(Exe: String): Boolean;
 var
-  Script: String;
+  Quoted, Script: String;
   Code: Integer;
 begin
-  StringChangeEx(Exe, '''', '''''', True);
-  Script := '$p = @(Get-Process | Where-Object { $_.Path -eq ''' + Exe + ''' }); ' +
-            'if ($p.Count) { $p | Stop-Process -Force; $p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }';
-  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-       '-NoProfile -NonInteractive -Command "' + Script + '"',
-       '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Quoted := Exe;
+  StringChangeEx(Quoted, '''', '''''', True);
+  Script := '$p = @(Get-Process | Where-Object { $_.Path -eq ''' + Quoted + ''' }); ' +
+            'if ($p.Count) { $p | Stop-Process -Force; $p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }; ' +
+            'if (@(Get-Process | Where-Object { $_.Path -eq ''' + Quoted + ''' }).Count) { exit 1 }';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+              '-NoProfile -NonInteractive -Command "' + Script + '"',
+              '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('StopExe: PowerShell did not run (' + SysErrorMessage(Code) + ') for ' + Exe);
+    Result := True;  // the Restart Manager still closes a copy whose files are replaced
+    exit;
+  end;
+  Result := Code = 0;
+  Log(Format('StopExe: %s, exit %d', [Exe, Code]));
 end;
 
-// The folder of the copy already installed, '' on a first install.
-function PreviousDir(): String;
-begin
-  if not RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', Result) then
-    Result := '';
-  Result := RemoveBackslash(Result);
-end;
-
-function InitializeSetup(): Boolean;
-begin
-  OldDir := PreviousDir();
-  if CompareText(ExtractFileName(OldDir), OldAppName) <> 0 then
-    OldDir := '';
-  Result := True;
-end;
-
-function InstallDir(Param: String): String;
-begin
-  Result := PreviousDir();
-  if (Result = '') or (OldDir <> '') then
-    Result := ExpandConstant('{localappdata}\Programs\{#AppName}');
-end;
-
-// An upgrade from the old name: close that copy and take its sign-in entry, remembering whether
-// there was one, so the new copy gets one in its place.
+// An upgrade of a copy from before 1.1.0 (named {#OldAppName}) happens in its own folder: close
+// it, and remember whether it started at sign-in, so the new copy gets that entry in its place.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Command: String;
 begin
   Result := '';
-  if OldDir = '' then
+  OldExe := ExpandConstant('{app}\{#OldAppName}.exe');
+  if not FileExists(OldExe) then
+  begin
+    OldExe := '';
     exit;
-  StopExe(OldDir + '\' + OldAppName + '.exe');
-  if RegQueryStringValue(HKCU, RunKey, OldAppName, Command) then
-    if Pos(Lowercase(OldDir + '\'), Lowercase(Command)) > 0 then
-    begin
-      OldAutostart := True;
-      RegDeleteValue(HKCU, RunKey, OldAppName);
-    end;
+  end;
+  Log('upgrading a copy from before 1.1.0: ' + OldExe);
+  if not StopExe(OldExe) then
+  begin
+    Result := '{#OldAppName} is still running. Quit it (right-click its tray icon, Quit), then run Setup again.';
+    exit;
+  end;
+  OldAutostart := RegQueryStringValue(HKCU, RunKey, '{#OldAppName}', Command)
+    and (Pos(Lowercase(OldExe), Lowercase(Command)) > 0);
+  Log(Format('the old copy starts at sign-in: %d', [Ord(OldAutostart)]));
 end;
 
-// ...then, once the new copy is in, delete the old folder and shortcuts.
+// ...then, once the new copy is in, take away the old exe, its shortcuts and its sign-in entry.
+// Nothing else in the folder is touched.
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep <> ssPostInstall) or (OldDir = '') then
+  if (CurStep <> ssPostInstall) or (OldExe = '') then
     exit;
+  Log(Format('deleted the old exe: %d', [Ord(DeleteFile(OldExe))]));
+  Log(Format('deleted the old Start menu entry: %d', [Ord(DeleteFile(ExpandConstant('{autoprograms}\{#OldAppName}.lnk')))]));
+  DeleteFile(ExpandConstant('{autodesktop}\{#OldAppName}.lnk'));
   if OldAutostart then
-    RegWriteStringValue(HKCU, RunKey, '{#RunValueName}', '"' + ExpandConstant('{app}\{#AppExe}') + '" --hidden');
-  if CompareText(OldDir, RemoveBackslash(ExpandConstant('{app}'))) <> 0 then
-    DelTree(OldDir, True, True, True);
-  DeleteFile(ExpandConstant('{autoprograms}\') + OldAppName + '.lnk');
-  DeleteFile(ExpandConstant('{autodesktop}\') + OldAppName + '.lnk');
+  begin
+    RegDeleteValue(HKCU, RunKey, '{#OldAppName}');
+    Log(Format('moved the sign-in entry: %d',
+      [Ord(RegWriteStringValue(HKCU, RunKey, '{#RunValueName}', '"' + ExpandConstant('{app}\{#AppExe}') + '" --hidden'))]));
+  end;
 end;
 
 // Windows won't delete a running exe, and the uninstaller (unlike Setup) doesn't use the

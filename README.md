@@ -30,7 +30,7 @@ Watch sends only when it's safe to. It won't start without an area, a paste spot
 
 It needs Windows 10 or 11 (64-bit), or macOS 12 or later on a Mac with Apple silicon.
 
-SnipJack used to be called Jacked Magic Snipper. Install SnipJack over it: the Windows installer replaces the old app, its shortcuts and its sign-in entry, and the first start moves your settings, shortcuts and clip history over.
+SnipJack used to be called Jacked Magic Snipper. Install SnipJack over it: the Windows installer upgrades it where it is, takes away the old Start menu entry, and keeps it starting when you sign in if it did before. The first start moves your settings, keyboard shortcuts and clip history over.
 
 The Windows installer is for you alone, so it never asks for an administrator. It adds a Start menu entry, and it can add a desktop shortcut and start the app when you sign in. You can turn that on or off later under Settings, Start when I sign in. To remove the app, use Settings, Apps, Installed apps in Windows. It asks before it deletes your settings and clip history.
 

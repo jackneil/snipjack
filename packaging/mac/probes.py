@@ -5,8 +5,8 @@ build of the release id inherits both:
 
     open -n -g "/Applications/SnipJack.app" --args --probe focus 30
 
-Each probe writes probe-NAME.txt in the app's data folder (~/Library/Application Support/Jacked
-Magic Snipper), line by line, ending with PROBE_DONE. Nothing it writes holds a window title or
+Each probe writes probe-NAME.txt in the app's data folder (~/Library/Application
+Support/SnipJack), line by line, ending with PROBE_DONE. Nothing it writes holds a window title or
 anything from the screen: only app names, window ids, layers, key codes and counts.
 
     idle         does an event this app posts reset the idle counter, and how fine is the counter
@@ -18,6 +18,7 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     keys         whether a posted key carrying Command leaves Command "held" (F19, which no app uses)
     paste        a paste into TextEdit's window of a scratch file named snipper-probe (open it first)
     apps         who has the keyboard with Safari, Chrome, VS Code and Claude each opened in front
+    launcher     nobody may have the keyboard while a launcher (Command+Space) is open over VS Code
     locked [s]   screen_locked() once a second (lock the screen meanwhile)
 """
 import os
@@ -29,7 +30,7 @@ from pathlib import Path
 
 from snipper import core
 
-PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "locked")
+PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -42,7 +43,7 @@ def parse(argv):
     >>> parse(["spy"])
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|keys|paste|apps|locked [seconds]
+    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|keys|paste|apps|launcher|locked [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -192,7 +193,8 @@ def probe_keys(say, seconds):
 
     say("before: " + state())
     ways = {
-        "A, as the app does now: F19 down and up, both with Command": [key(f19, True, cmd), key(f19, False, cmd)],
+        "A, as the app did before key_sequence: F19 down and up, both with Command":
+            [key(f19, True, cmd), key(f19, False, cmd)],
         "B: F19 down with Command, up with no flags": [key(f19, True, cmd), key(f19, False, 0)],
         "C: Command down, F19 down and up with Command, Command up with no flags":
             [key(cmd_key, True, cmd), key(f19, True, cmd), key(f19, False, cmd), key(cmd_key, False, 0)],
@@ -243,7 +245,7 @@ def probe_paste(say, seconds):
     say(f"Command+V: {mac.press_paste(window)}")
     time.sleep(0.8)
     got = _focused_text(window["pid"]) or ""
-    say(f"the text box reads back {'the pasted words' if words in got else repr(got[-80:])}")
+    say(f"the text box reads back {'the pasted words' if words in got else f'something else ({len(got)} characters)'}")
     say(f"a modifier still held afterwards: {mac.modifiers_down()}")
     if mac.foreground_window() == window["id"]:  # only ever the scratch file's window
         mac._post(mac._keys(mac._layout_tables().get("command_keys", {}).get("w", mac._KEY_CODES["w"]),
@@ -299,6 +301,28 @@ def _ax_steps(pid):
     return "; ".join(steps)
 
 
+def probe_launcher(say, seconds):
+    """A launcher over an Electron app must read as nobody having the keyboard: VS Code is opened
+    in front, Command+Space opens the launcher (Spotlight, or whatever owns that key), and
+    foreground_window is read before, with it open, and after Escape closes it."""
+    from snipper.plat import mac
+    if not mac.permissions()["access"]:
+        say("Accessibility is off for this app, so it can't press keys")
+        return
+    subprocess.run(["open", "-a", "Visual Studio Code"], capture_output=True, timeout=30, check=False)
+    time.sleep(3)
+    top = mac._front_window()
+    say(f"VS Code in front: top ordinary window {top and (top['cls'], top['id'])}, foreground_window "
+        f"{mac.foreground_window()}")
+    mac._post(mac._keys(0x31, mac._EVENT_FLAGS["cmd"]))  # Command+Space
+    time.sleep(1.5)
+    say(f"with the launcher open: foreground_window {mac.foreground_window()} (must be None), "
+        f"Accessibility focus {mac._ax_focus()}")
+    mac._post(mac._keys(0x35, 0))  # Escape
+    time.sleep(1.0)
+    say(f"after Escape: foreground_window {mac.foreground_window()}")
+
+
 def probe_locked(say, seconds):
     from snipper.plat import mac
     for _ in range(int(seconds)):
@@ -327,7 +351,7 @@ def main(argv, folder=None):
         code = 0
         try:
             {"idle": probe_idle, "hotkey": probe_hotkey, "focus": probe_focus, "at": probe_at,
-             "layout": probe_layout, "keys": probe_keys, "paste": probe_paste, "apps": probe_apps,
+             "layout": probe_layout, "keys": probe_keys, "paste": probe_paste, "apps": probe_apps, "launcher": probe_launcher,
              "locked": probe_locked}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())

@@ -233,7 +233,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # 5. the installer
 $isccArgs = @("/Q", "/O$Dist")
 foreach ($key in @("AppName", "AppVersion", "AppNumVersion", "AppExe", "AppUserModelId", "RunValueName", "AppMutex",
-                   "DataFolder")) {
+                   "DataFolder", "OldAppName")) {
     $isccArgs += "/D$key=$($names[$key])"
 }
 $isccArgs += "/DSourceDir=$appDir"

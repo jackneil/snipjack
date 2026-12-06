@@ -373,9 +373,10 @@ class App:
         bar = tk.Frame(win, bg=ui.INK, padx=px(18), pady=px(8))
         bar.pack(fill="x")
         look.words(bar, textvariable=self.history_count, kind="value", fg=ui.ON_INK, bg=ui.INK).pack(side="left")
+        # made in reading order, so the Tab key reaches Open folder before Clear all
+        open_folder = ui.Button(bar, look, text="Open folder", command=lambda: self.open_folder(self.history_dir))
         ui.Button(bar, look, text="Clear all", command=self.history_clear).pack(side="right")
-        ui.Button(bar, look, text="Open folder",
-                  command=lambda: self.open_folder(self.history_dir)).pack(side="right", padx=px(6))
+        open_folder.pack(side="right", padx=px(6))
         canvas = tk.Canvas(win, highlightthickness=0, bd=0, bg=ui.FACE)
         scroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
@@ -1542,7 +1543,7 @@ class App:
         self._hide_panel_then(lambda: self._draw_picks(box, spot, target, seconds), rects=rects)
 
     def _draw_picks(self, box, spot, target, seconds):
-        red, blue = "#e01b4c", "#1a5fb4"
+        red, blue = ui.RED, ui.BLUE
         self.front = plat.remember_front()
         tops = []
         for screen in plat.overlay_screens():

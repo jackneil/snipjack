@@ -177,7 +177,9 @@ Starting at sign-in
 
 What the app's windows need to know (Windows keeps its old behavior: one overlay over all
 monitors, no permissions to ask for, nothing to hand back)
-    ui                            A dict: font, heading_size, hint_size, tag_size, base_dpi (where
+    ui                            A dict: font, hint_size, tag_size, the window's look (display_font,
+                                  text_size, small_size, label_size, value_size, button_size,
+                                  tab_size, step_size), base_dpi (where
                                   Tk's scaling is 100 percent), wheel_step, paste_key (the Tk event
                                   a paste keystroke arrives as), cancel_buttons, hint_y, click_refused,
                                   os_name, and the flags mac_words, permission_lines (the window shows
@@ -249,7 +251,7 @@ __all__ = [
 log = logging.getLogger("snipper")
 
 ui = {
-    "font": "Segoe UI", "heading_size": 9, "hint_size": 13, "tag_size": 12,
+    "font": "Segoe UI", "hint_size": 13, "tag_size": 12,
     # the window's own look (snipper.ui): the lettering for labels, numerals, tabs and buttons, and each text size
     "display_font": "Bahnschrift", "text_size": 9, "small_size": 8, "label_size": 8, "value_size": 10,
     "button_size": 10, "tab_size": 10, "step_size": 22,
