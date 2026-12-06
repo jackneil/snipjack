@@ -16,7 +16,7 @@ Copy the same area of your screen again and again with one key, and paste it str
 - **History.** Every copy is kept (the newest 50 unless you change it), so you can copy or paste an earlier one again.
 - **Your own shortcuts.** Change any shortcut on the Shortcuts tab by pressing the keys you want.
 
-Watch sends only when it's safe to. It won't start without an area, a paste spot and the window it pastes into. While that window, or this app's own, covers the area, it pauses instead of sending a picture of itself. It waits until you've left the keyboard and mouse alone for a few seconds, leaves out Enter if you touch them during a send, and gives the keyboard back to the window you were in. It stops, and says why, when the window it pastes into closes or its title changes (a chat that renames itself right after a send is fine), after 100 sends (change that under Settings, Stop after), and when you pick a new area or paste spot.
+Watch sends only when it's safe to. It won't start without an area, a paste spot and the window it pastes into. While that window, or this app's own, covers the area, it pauses instead of sending a picture of itself. It waits until you've left the keyboard and mouse alone for a few seconds, leaves out Enter if you touch them during a send, and afterwards puts the window that showed the area back on top and gives the keyboard back to the window you were in. It stops, and says why, when the window it pastes into closes or its title changes (a chat that renames itself right after a send is fine), after 100 sends (change that under Settings, Stop after), and when you pick a new area or paste spot.
 
 ![The Shortcuts tab](docs/images/shortcuts-tab.png)
 

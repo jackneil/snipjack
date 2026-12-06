@@ -10,6 +10,7 @@ import traceback
 import urllib.request
 import webbrowser
 import tkinter as tk
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -26,6 +27,7 @@ HINT_AREA = "Drag a box over what you want to copy.  Esc or right-click cancels.
 HINT_SPOT = "Click the box you want it pasted into.  Esc or right-click cancels."
 WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
 FLOATING_SPOT = "That's a window floating over the others; pick a spot in an ordinary window."
+TARGET_COVERS = "Paused: the window it pastes into is covering the area. Move it off the area to keep watching."
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"  # the self-test points this at a stub
 MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
 WATCH_SETTLE_MS = 600  # after a watch send, the wait before the area is looked at again
@@ -468,8 +470,9 @@ class App:
     #     can't be copied, or the window it pastes into or one of this app's own covers the area;
     #   - sends a change once it has held for one more look, the wait between sends is over, and no
     #     one has touched the keyboard or mouse for IDLE_BEFORE_SEND_S; until then it keeps checking.
-    # A send pastes only into that same window, gives the keyboard back to the window that had it,
-    # and the area is looked at afresh once it settles. Stopping cancels every timer the watch set
+    # A send pastes only into that same window, then puts the windows back: the one that showed the
+    # area on top again if the paste's window now covers it, and the keyboard to the window that had
+    # it. The area is looked at afresh once it settles. Stopping cancels every timer the watch set
     # and ends a send under way; it stops by itself after max_sends.
 
     def toggle_watch(self):
@@ -678,7 +681,7 @@ class App:
             if under is None:
                 continue
             if under["id"] == window["id"]:
-                return "Paused: the window it pastes into is covering the area."
+                return TARGET_COVERS
             if under["id"] in mine:
                 return "Paused: this app's window is covering the area."
         return None
@@ -1191,7 +1194,7 @@ class App:
                               remember=remember, deadline=time.time() + 3, started=time.monotonic(),
                               window=None, where=core.describe(target), point=None, back=None, mouse_back=False,
                               activated=False, pasted=False, text_put=False, seq=None, front_before=None,
-                              timers=[], ended=False, cancelled=False, complete=False)
+                              area_top=None, timers=[], ended=False, cancelled=False, complete=False)
         self.job = job
         if session is not None:
             session.job = job
@@ -1266,6 +1269,8 @@ class App:
             self._paste_end(job, core.not_open_message(job.target), alert=True)
             return False
         job.front_before = plat.foreground_window()
+        if job.session is not None:
+            job.area_top = self._area_top(job.box, exclude={window["id"], *mine})
         if not plat.activate(window):
             self._paste_end(job, f"Didn't paste: {core.describe(window)} wouldn't come to the front.", alert=True)
             return False
@@ -1437,15 +1442,38 @@ class App:
             except Exception:
                 log.error(traceback.format_exc())
 
+    def _area_top(self, box, exclude=()):
+        """The id of the window showing most of the watched area (its corners and middle), not
+        counting the ids in exclude; None when none shows."""
+        seen = [(plat.window_at(*point) or {}).get("id") for point in core.box_points(box)]
+        counts = Counter(wid for wid in seen if wid is not None and wid not in exclude)
+        return counts.most_common(1)[0][0] if counts else None
+
     def _give_back(self, job):
-        """After a watch send, the keyboard goes back to the window that had it before (unless that
-        was the paste's own window, one of this app's, or it's gone)."""
-        before = job.front_before
-        if before is None or (job.window is not None and before == job.window["id"]) or before in self.own_windows():
-            return
-        window = plat.window_info(before)
-        if window is not None and plat.activate(window, timeout=0.5):
-            self.trace["gave_back"] = before
+        """After a watch send, put the windows back as they were. The send brought the paste's
+        window to the front; when that leaves it over the watched area, the window that showed the
+        area comes back on top first (or the watch would see only the paste's window from now on),
+        then the keyboard goes back to the window that had it, when that's a different one. In the
+        usual case, someone working in the watched window, that's one window and one activate.
+        Neither is ever the paste's own window or one of this app's; a window that's gone is skipped."""
+        paste_window = job.window["id"] if job.window is not None else None
+        mine = self.own_windows()
+        order = []
+        if job.area_top is not None and paste_window in {
+                (plat.window_at(*point) or {}).get("id") for point in core.box_points(job.box)}:
+            order.append(job.area_top)
+        if job.front_before is not None and job.front_before not in order:
+            order.append(job.front_before)
+        for wid in order:
+            if wid == paste_window or wid in mine:
+                continue
+            window = plat.window_info(wid)
+            if window is None or not plat.activate(window, timeout=0.5):
+                log.info(f"watch: couldn't bring back window {wid} after a send")
+                continue
+            self.trace.setdefault("brought_back", []).append(wid)
+            if wid == job.front_before:
+                self.trace["gave_back"] = wid
 
     def show_picks(self, seconds=4):
         """Outline the copy area and ring the paste spot, so the user can see what's picked."""

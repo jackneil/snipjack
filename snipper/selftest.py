@@ -896,7 +896,8 @@ class SelfTest:
             under = [(plat.window_at(*point) or {}).get("title") for point in core.box_points(source.box())]
             source.win.lift()
             sends(1)
-            check(names[7], started and starting == paused == "Paused: the window it pastes into is covering the area."
+            from .app import TARGET_COVERS
+            check(names[7], started and starting == paused == TARGET_COVERS
                   and held == 0 and app.watch_sent == 1 and len(target.pastes) == 1,
                   (started, starting, paused, held, app.watch_sent, target.pastes, under), needs=both)
             stop()
