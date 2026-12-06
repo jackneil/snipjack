@@ -24,4 +24,5 @@ a moved or switched window never gets a stray Enter.
 __version__ = "1.1.0"
 APP_NAME = "SnipJack"
 BUNDLE_ID = "com.jackmd.snipjack"
+TEAM_ID = "H8935EWUM5"  # the Apple developer team the Mac app is signed by; an update must be too
 REPO = "jackneil/snipjack"

@@ -94,5 +94,5 @@ jobs:
           path: |
             dist/SnipJack-Setup.exe
             dist/SnipJack-windows.zip
-            dist/SHA256SUMS.txt
+            dist/SHA256SUMS-windows.txt
           if-no-files-found: error

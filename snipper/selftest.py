@@ -1153,43 +1153,78 @@ class SelfTest:
               (code, said.getvalue()))
 
     def section_updates(self):
-        """The update check, against a stub on this computer: a newer release shows a line and a
-        tray item that open the release page; once a day at most; never when it's switched off;
-        a dead network says nothing but in the log."""
+        """New versions, against a stub on this computer. The daily look: a newer release shows a
+        line and a menu row; it asks once a day at most, never when it's switched off, and says
+        nothing on a dead network. Check for updates asks anyway and says what it found, no
+        answer included. Update on a copy that can't update itself opens the release page; on one
+        that can (stood in for here) it downloads and checks the new version, refusing one that
+        doesn't match its checksum (on a Mac, one not signed by the developer; on Windows, a Setup
+        of another version) and handing a good one over to install. The hand-over is stubbed: it
+        would quit."""
+        import hashlib
         import json
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from pathlib import Path
 
         from . import __version__
         from . import app as app_module
+        from . import update as updater
         app, check, pump = self.app, self.check, self.pump
-        hits = []
-        body = json.dumps({"tag_name": "v9.9.9", "html_url": "https://elsewhere.example/", "draft": False,
-                           "prerelease": False}).encode()
+        hits, files, latest = [], {}, "/repos/x/releases/latest"
+
+        def release(tag):
+            files[latest] = json.dumps({"tag_name": f"v{tag}", "html_url": "https://elsewhere.example/",
+                                        "draft": False, "prerelease": False}).encode()
+
+        def serve(version, data, listed=None):
+            name = updater.ASSETS[sys.platform]
+            files[f"/v{version}/{name}"] = data
+            digest = hashlib.sha256(data if listed is None else listed).hexdigest()
+            files[f"/v{version}/{updater.SUMS_NAME}"] = f"{digest}  {name}\n".encode()
 
         class Stub(BaseHTTPRequestHandler):
             def do_GET(self):
-                hits.append({"agent": self.headers.get("User-Agent"), "accept": self.headers.get("Accept")})
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
+                if self.path == latest:
+                    hits.append({"agent": self.headers.get("User-Agent"), "accept": self.headers.get("Accept")})
+                body = files.get(self.path)
+                self.send_response(404 if body is None else 200)
+                self.send_header("Content-Length", str(len(body or b"")))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(body or b"")
 
             def log_message(self, *_args):
                 pass
 
+        def menu():
+            return [(text, action) for _cid, text, action in app.tray.items if text] if app.tray else []
+
+        def install(version, until):
+            app.update, app.update_note = (version, f"{core.RELEASES_PAGE}/tag/v{version}"), None
+            opened.clear()
+            app.get_update()
+            pump(30, until=until)
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        real_url, opened = app_module.LATEST_URL, []
-        app_module.LATEST_URL = f"http://127.0.0.1:{server.server_port}/repos/x/releases/latest"
+        stub = f"http://127.0.0.1:{server.server_port}"
+        real = (app_module.LATEST_URL, updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK, plat.update_target,
+                plat.start_update, app.restart_for_update)
+        opened, started, restarted = [], [], []
+        target_dir = Path(tempfile.mkdtemp(prefix="snipjack-update-"))
+        app_module.LATEST_URL = stub + latest
         app.open_url = opened.append
+        release("9.9.9")
         try:
             app.save(updates={"check": True, "last": None, "latest": None})
             asked = app.check_updates()
             pump(5, until=lambda: app.update is not None)
             app.show_panel()
             pump(0.4)
-            check('a newer release shows "Version 9.9.9 is out" with a Get it button',
+            check('a newer release shows "Version 9.9.9 is out" with an Update button',
                   asked and app.update_text.get() == "Version 9.9.9 is out" and app.update_row.winfo_ismapped(),
                   (asked, app.update_text.get(), hits))
             try:
@@ -1200,17 +1235,17 @@ class SelfTest:
             check("...the request names the app and its version, the way the GitHub API asks",
                   hits[:1] == [{"agent": f"snipjack/{__version__}",
                                 "accept": "application/vnd.github+json"}], hits)
-            tray_rows = [row[2] for row in app.tray.items if row[1] and "9.9.9" in row[1]] if app.tray else []
-            check("...the tray menu offers it too", tray_rows == ["get_update"], tray_rows)
+            check("...the menu offers Update to 9.9.9 too", ("Update to 9.9.9", "get_update") in menu(), menu())
             self.window_shot("-update", app.panel)
             app.get_update()
             app.tray.on_action("get_update") if app.tray else None
             pump(0.3)
-            check("...and Get it opens the release page on GitHub, not the address the answer gave",
+            check("...and on a copy that can't update itself (this test's), Update opens the release page on "
+                  "GitHub, not the address the answer gave",
                   opened == ["https://github.com/jackneil/snipjack/releases/tag/v9.9.9"] * 2, opened)
             again = app.check_updates()
             pump(0.5)
-            check("it asks at most once a day", not again and len(hits) == 1, (again, len(hits)))
+            check("the daily look asks at most once a day", not again and len(hits) == 1, (again, len(hits)))
             app.show_panel()
             app.notebook.select(app.tab_names.index("Settings"))
             app.updates_var.set(False)
@@ -1218,22 +1253,104 @@ class SelfTest:
             app.save(updates=dict(app.settings()["updates"], last=None))
             off = app.check_updates()
             pump(0.5)
-            check('with "Check for new versions" off, it never asks', not off and len(hits) == 1
+            check('with "Check for new versions" off, the daily look never asks', not off and len(hits) == 1
                   and app.settings()["updates"]["check"] is False, (off, len(hits)))
+
+            release(__version__)
+            app.status.set("Quiet.")
+            app.tray.on_action("check_updates") if app.tray else app.check_now()
+            pump(5, until=lambda: app.update_note is None and not app.update_checking and len(hits) == 2)
+            pump(0.3)
+            rows = menu()
+            check("Check for updates asks even with that off, and says when this is the newest version",
+                  len(hits) == 2 and app.status.get() == f"SnipJack {__version__} is the newest version."
+                  and app.update is None and not app.update_row.winfo_ismapped(), (len(hits), app.status.get()))
+            check("...and the menu names this version (not a row to choose), when it last looked, and Check for "
+                  "updates", (f"SnipJack {__version__}", None) in rows and ("Check for updates", "check_updates") in rows
+                  and any(text.startswith("Checked ") and action is None for text, action in rows), rows)
+
             app_module.LATEST_URL = "http://127.0.0.1:9/repos/x/releases/latest"  # nothing listens there
             app.updates_var.set(True)
             app.save_update_options()
             app.status.set("Quiet.")
             asked = app.check_updates(force=True)
-            pump(6.5, until=lambda: "update check failed" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8"))
+            pump(6.5, until=lambda: not app.update_checking)
+            pump(0.2)
             logged = "update check failed" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8")
-            check("a dead network says nothing on screen, only in the log",
-                  asked and logged and app.status.get() == "Quiet.", (asked, logged, app.status.get()))
+            check("a dead network: the daily look says nothing on screen, only in the log",
+                  asked and logged and app.status.get() == "Quiet." and ("Couldn't reach GitHub", None) not in menu(),
+                  (asked, logged, app.status.get()))
+            app.check_now()
+            pump(6.5, until=lambda: not app.update_checking)
+            pump(0.2)
+            check("...while Check for updates says it couldn't reach GitHub, in the window and the menu",
+                  app.status.get().startswith("Couldn't reach GitHub") and ("Couldn't reach GitHub", None) in menu(),
+                  (app.status.get(), menu()))
+
+            app_module.LATEST_URL = stub + latest
+            updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK = stub, True
+            target = target_dir / ("SnipJack.app" if sys.platform == "darwin" else "SnipJack")
+            plat.update_target = lambda _instance: (target, None)
+            plat.start_update = lambda prepared, where, log, relaunch=True: started.append((prepared, where)) or True
+            app.restart_for_update = lambda: restarted.append(True)
+            serve("9.9.9", b"not what the release lists", listed=b"what the release lists")
+            install("9.9.9", until=lambda: app.update_note != "installing")
+            check("Update refuses a download that doesn't match the release's checksum, and opens the release "
+                  "page instead", not started and not restarted and opened == [app.update[1]]
+                  and "didn't match the release's checksum" in app.status.get(), (started, opened, app.status.get()))
+            if sys.platform == "darwin":
+                fake = target_dir / "fake"
+                (fake / "SnipJack.app" / "Contents" / "MacOS").mkdir(parents=True)
+                (fake / "SnipJack.app" / "Contents" / "MacOS" / "SnipJack").write_text("#!/bin/sh\n")
+                image = target_dir / "fake.dmg"
+                with open(target_dir / "hdiutil.log", "wb") as out:
+                    subprocess.run(["/usr/bin/hdiutil", "create", "-srcfolder", str(fake), "-format", "UDRO",
+                                    "-ov", str(image)], stdin=subprocess.DEVNULL, stdout=out, stderr=out, timeout=120)
+                serve("9.9.9", image.read_bytes())
+                install("9.9.9", until=lambda: app.update_note != "installing")
+                disk = app.folder / "updates" / "9.9.9" / "disk"
+                check("...and on a Mac, a disk image that isn't signed by SnipJack's developer, before it's even "
+                      "opened, with nothing left beside the app", not started and opened == [app.update[1]]
+                      and "isn't signed by SnipJack's developer" in app.status.get() and not os.path.ismount(disk)
+                      and not (target_dir / ".SnipJack-update.app").exists(), (opened, app.status.get()))
+            else:
+                from .plat import win
+                version = win.file_version(sys.executable)
+                serve("9.9.9", Path(sys.executable).read_bytes())
+                install("9.9.9", until=lambda: app.update_note != "installing")
+                check("...and on Windows, a Setup that says it's another version",
+                      not started and f"says it's version {version}, not 9.9.9" in app.status.get(), app.status.get())
+                serve(version, Path(sys.executable).read_bytes())
+                install(version, until=lambda: bool(restarted))
+                check("Update downloads Setup, checks it, hands it over to install and quits so it can, noting "
+                      "the version it's installing", len(started) == 1 and started[0][0].name == "SnipJack-Setup.exe"
+                      and started[0][1] == target and restarted == [True] and not opened
+                      and app.settings()["updates"]["installing"] == version, (started, restarted, opened))
+            app.update, app.update_note, app.update_asked = ("9.9.9", f"{core.RELEASES_PAGE}/tag/v9.9.9"), "installing", True
+            app._show_update()
+            app.status.set("Installing.")
+            app._latest(("9.9.9", f"{core.RELEASES_PAGE}/tag/v9.9.9"))
+            daily = app.check_updates(force=True)
+            check("an answer that lands during an install leaves it alone (Update stays off), and the daily "
+                  "look waits", app.update_note == "installing" and app.status.get() == "Installing." and not daily
+                  and ("Update to 9.9.9", None) in menu(), (app.update_note, app.status.get(), daily, menu()))
+            app.update_note = None
+            app.save(updates=dict(app.settings()["updates"], installing=__version__))
+            app.restore_update()
+            first = app.status.get()
+            app.save(updates=dict(app.settings()["updates"], installing="9.9.9"))
+            app.restore_update()
+            check("the copy that starts after an update says whether it went in",
+                  first == f"Updated to SnipJack {__version__}." and app.status.get().startswith(
+                      "The update to 9.9.9 didn't finish") and app.settings()["updates"]["installing"] is None,
+                  (first, app.status.get()))
         finally:
-            app_module.LATEST_URL = real_url
+            (app_module.LATEST_URL, updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK, plat.update_target,
+             plat.start_update, app.restart_for_update) = real
             app.open_url = webbrowser_open
             server.shutdown()
-            app.update = None
+            shutil.rmtree(target_dir, ignore_errors=True)
+            app.update, app.update_note, app.update_asked = None, None, False
             app._show_update()
 
     def section_autostart(self):

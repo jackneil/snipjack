@@ -23,7 +23,8 @@ One command, from any folder:
 4. Zips the app folder as dist\SnipJack-windows.zip.
 5. Compiles packaging\windows\installer.iss with Inno Setup 6 into dist\SnipJack-Setup.exe,
    and signs and checks that the same way.
-6. Prints the SHA-256 of each artifact and writes them to dist\SHA256SUMS.txt.
+6. Prints the SHA-256 of each artifact and writes them to dist\SHA256SUMS-windows.txt. (A
+   release's SHA256SUMS.txt covers the Mac file too: scripts\release_sums.py writes it.)
 
 To change a dependency: edit requirements.txt or build-requirements.txt, then remake the lock
 with the uv command at the top of packaging\windows\requirements-lock.txt.
@@ -251,7 +252,7 @@ $sums = foreach ($file in @($exe, $zip, $setup)) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower()
     "$hash  $(Split-Path -Leaf $file)"
 }
-Set-Content -LiteralPath (Join-Path $Dist "SHA256SUMS.txt") -Value $sums -Encoding ascii
+Set-Content -LiteralPath (Join-Path $Dist "SHA256SUMS-windows.txt") -Value $sums -Encoding ascii
 foreach ($line in $sums) { Write-Host "SHA-256 $line" }
 
 if ($script:Unsigned.Count -gt 0) {

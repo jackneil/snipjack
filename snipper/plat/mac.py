@@ -48,6 +48,7 @@ import logging
 import os
 import plistlib
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -60,7 +61,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .. import APP_NAME, BUNDLE_ID, core
+from .. import APP_NAME, BUNDLE_ID, TEAM_ID, core
+from ..update import UpdateError
 
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
@@ -73,6 +75,7 @@ __all__ = [
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
+    "update_target", "prepare_update", "start_update",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
     "remember_front", "return_front",
@@ -1437,8 +1440,8 @@ class Tray:
             self.tooltip = tooltip
 
     def set_menu(self, menu):
-        """Replace the menu: (label, action) rows, None for a separator. A shortcut after a tab in a
-        label is drawn the Mac way, on the right."""
+        """Replace the menu: (label, action) rows, None for a separator; a row whose action is None
+        is greyed out. A shortcut after a tab in a label is drawn the Mac way, on the right."""
         from AppKit import NSMenu, NSMenuItem
         items, cid = [], 0
         built = NSMenu.alloc().initWithTitle_("SnipJack")
@@ -1458,6 +1461,7 @@ class Tray:
                 entry.setKeyEquivalentModifierMask_(keys[1])
             entry.setTarget_(self._target)
             entry.setRepresentedObject_(action)
+            entry.setEnabled_(action is not None)
             entry.setTag_(cid)
             built.addItem_(entry)
             items.append((cid, text, action))
@@ -1892,6 +1896,181 @@ def autostart_enabled(name):
     False
     """
     return agent_runs(_agent_path(name))
+
+
+# ---- installing a newer version ----
+
+# Signed with a Developer ID certificate (Apple's chain, the Developer ID CA, a Developer ID
+# Application leaf) by this developer's team: what the disk image has to satisfy.
+DEVELOPER_ID = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] '
+                f'and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "{TEAM_ID}"')
+# ...and, for the app in it, this bundle id too: the release app's own designated requirement,
+# which macOS keeps the Screen Recording and Accessibility permissions under, so an app that
+# passes it keeps them.
+UPDATE_REQUIREMENT = f'identifier "{BUNDLE_ID}" and {DEVELOPER_ID}'
+# Run by /bin/sh once the app has quit: $1 its pid, $2 the checked new app, $3 the app it
+# replaces, $4 1 to open it again. The old app is put back if the new one can't be moved in.
+_SWAP = r'''pid=$1 new=$2 target=$3 relaunch=$4
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+if kill -0 "$pid" 2>/dev/null; then echo "it never quit; nothing changed"; /bin/rm -rf "$new"; exit 1; fi
+old="$target.old"
+/bin/rm -rf "$old"
+if /bin/mv "$target" "$old"; then
+  if /bin/mv "$new" "$target"; then /bin/rm -rf "$old"; /usr/bin/touch "$target"; echo "swapped in $target"
+  else /bin/mv "$old" "$target"; echo "couldn't move the new app in; the old one is back"; fi
+else /bin/rm -rf "$new"; echo "couldn't move $target aside; nothing changed"; fi
+if [ "$relaunch" = 1 ]; then /usr/bin/open "$target"; fi
+'''
+
+
+def update_target(instance):
+    """(the app an update replaces, None), or (None, why it can't update itself): only the
+    release app, run as the main copy, from a folder this user can write to and no other user
+    can (owned by this user or by root, not writable by everyone), since the checked copy waits
+    there until the app has quit.
+
+    >>> update_target("main")
+    (None, 'it runs from source, not as an installed app')
+    """
+    if not getattr(sys, "frozen", False):
+        return None, "it runs from source, not as an installed app"
+    if instance != "main":
+        return None, f"it's the {instance} copy, not the main one"
+    exe = Path(sys.executable).resolve()
+    bundle = exe.parents[2] if len(exe.parents) > 2 else exe
+    if exe.parent.name != "MacOS" or bundle.suffix != ".app":
+        return None, f"{exe} isn't inside an app"
+    blocked = blocked_location(exe)
+    if blocked:
+        return None, blocked
+    try:
+        with open(bundle / "Contents" / "Info.plist", "rb") as f:
+            bundle_id = plistlib.load(f).get("CFBundleIdentifier")
+    except (OSError, ValueError, plistlib.InvalidFileException) as error:
+        return None, f"couldn't read its Info.plist ({error})"
+    if bundle_id != BUNDLE_ID:
+        return None, f"it's a test build ({bundle_id})"
+    if not os.access(bundle.parent, os.W_OK):
+        return None, f"this user can't change {bundle.parent}"
+    folder = os.stat(bundle.parent)
+    if folder.st_uid not in (0, os.getuid()) or folder.st_mode & stat.S_IWOTH:
+        return None, f"other users can change {bundle.parent}"
+    return bundle, None
+
+
+def _succeeds(args, log, timeout=300):
+    """Run a command with its output in the log file (never a pipe: hdiutil's helper outlives it
+    and would hold one open). True only when it finished in time with exit code 0: a check that
+    hangs or can't start is a check that failed.
+
+    >>> import tempfile
+    >>> log = Path(tempfile.mkdtemp()) / "update.log"
+    >>> _succeeds(["/usr/bin/true"], log), _succeeds(["/usr/bin/false"], log), _succeeds(["/bin/sleep", "5"], log, timeout=0.2)
+    (True, False, False)
+    >>> _succeeds(["/no/such/program"], log)
+    False
+    """
+    with open(log, "ab") as out:
+        out.write(f"$ {' '.join(map(str, args))}\n".encode())
+        out.flush()
+        try:
+            return subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                  timeout=timeout).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            out.write(f"{error!r}\n".encode())
+            return False
+
+
+def check_update_app(app, version, log):
+    """Refuse (UpdateError) an app that isn't signed by this app's developer under its bundle id,
+    that Gatekeeper wouldn't open (signed and notarized), or that isn't the version expected.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> fake = folder / "SnipJack.app"
+    >>> (fake / "Contents").mkdir(parents=True)
+    >>> with open(fake / "Contents" / "Info.plist", "wb") as f: plistlib.dump({"CFBundleIdentifier": BUNDLE_ID}, f)
+    >>> check_update_app(fake, "9.9.9", folder / "update.log")
+    Traceback (most recent call last):
+    ...
+    snipper.update.UpdateError: the new copy isn't signed by SnipJack's developer
+    """
+    if not _succeeds(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", "=" + UPDATE_REQUIREMENT, app], log):
+        raise UpdateError(f"the new copy isn't signed by {APP_NAME}'s developer")
+    if not _succeeds(["/usr/sbin/spctl", "--assess", "--type", "execute", app], log):
+        raise UpdateError("macOS's Gatekeeper won't open the new copy")
+    try:
+        with open(Path(app) / "Contents" / "Info.plist", "rb") as f:
+            found = plistlib.load(f).get("CFBundleShortVersionString")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        found = None
+    if core.version_key(str(found)) != core.version_key(version):
+        raise UpdateError(f"the download is version {found}, not {version}")
+
+
+def prepare_update(download, version, work, target):
+    """Check the downloaded disk image is signed by this developer and that Gatekeeper takes it
+    (before it's opened at all), open it, copy its app in beside target (as .SnipJack-update.app,
+    so the swap is a rename on one disk) and check that copy (check_update_app); returns it.
+    Raises UpdateError, with the copy taken away. The disk image is put away again whatever
+    happens."""
+    work, target = Path(work), Path(target)
+    log, disk = work / "update.log", work / "disk"
+    if not _succeeds(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + DEVELOPER_ID, download], log):
+        raise UpdateError(f"the disk image isn't signed by {APP_NAME}'s developer")
+    if not _succeeds(["/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature",
+                      download], log):
+        raise UpdateError("macOS's Gatekeeper won't open the disk image")
+    disk.mkdir(parents=True, exist_ok=True)
+    if not _succeeds(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", disk,
+                      download], log):
+        raise UpdateError("couldn't open the disk image")
+    staged = target.with_name(f".{APP_NAME}-update.app")
+    try:
+        shutil.rmtree(staged, ignore_errors=True)
+        if staged.exists() or not _succeeds(["/usr/bin/ditto", disk / f"{APP_NAME}.app", staged], log):
+            raise UpdateError(f"couldn't copy the new app into {target.parent}")
+        check_update_app(staged, version, log)
+    except UpdateError:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
+    finally:
+        _succeeds(["/usr/bin/hdiutil", "detach", disk, "-force"], log, timeout=60)
+    return staged
+
+
+def _swap_args(pid, new, target, relaunch):
+    """The command that swaps new in for target once pid has quit (_SWAP), its paths passed as
+    arguments, never written into the script.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> for name in ("SnipJack.app", ".SnipJack-update.app"):
+    ...     (folder / name).mkdir()
+    ...     _ = (folder / name / "which").write_text(name)
+    >>> gone = subprocess.Popen(["/usr/bin/true"])
+    >>> _ = gone.wait()
+    >>> def swap():
+    ...     args = _swap_args(gone.pid, folder / ".SnipJack-update.app", folder / "SnipJack.app", False)
+    ...     return subprocess.run(args, capture_output=True, text=True).stdout.strip()
+    >>> swap() == f"swapped in {folder / 'SnipJack.app'}"
+    True
+    >>> (folder / "SnipJack.app" / "which").read_text(), sorted(p.name for p in folder.iterdir())
+    ('.SnipJack-update.app', ['SnipJack.app'])
+    >>> swap(), sorted(p.name for p in folder.iterdir())  # no new app this time: the old one stays
+    ("couldn't move the new app in; the old one is back", ['SnipJack.app'])
+    """
+    return ["/bin/sh", "-c", _SWAP, "snipjack-update", str(pid), str(new), str(target), "1" if relaunch else "0"]
+
+
+def start_update(prepared, target, log, relaunch=True):
+    """Once this app has quit, swap prepared in for target and open it again: a shell outside the
+    bundle does it (_SWAP), since an app can't replace itself while it runs. True once it started."""
+    with open(log, "ab") as out:
+        subprocess.Popen(_swap_args(os.getpid(), prepared, target, relaunch), stdin=subprocess.DEVNULL, stdout=out,
+                         stderr=out, start_new_session=True, close_fds=True)
+    return True
 
 
 # ---- what the app's windows need to know ----
