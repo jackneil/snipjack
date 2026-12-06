@@ -1539,9 +1539,13 @@ _version_dll.GetFileVersionInfoW.restype = wintypes.BOOL
 _version_dll.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p),
                                         ctypes.POINTER(wintypes.UINT)]
 _version_dll.VerQueryValueW.restype = wintypes.BOOL
-# Setup's switches for an update: no windows or questions, close whatever still holds the files
-# (the app has quit by then), and /UPDATE=1, which installer.iss reads to start the new copy.
-SETUP_SWITCHES = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
+# Setup's switches for an update: no questions, only its progress bar (so the app isn't just gone
+# while it installs), close whatever still holds the files (the app has quit by then), and
+# /UPDATE=1, which installer.iss reads to start the app after.
+SETUP_SWITCHES = ("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
+# Setup's entry in Installed apps, under installer.iss's AppId (scripts/release_sums.py checks
+# the two agree)
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{427ACE25-0200-484C-8570-202660086BDC}_is1"
 
 
 def file_version(path):
@@ -1569,10 +1573,31 @@ def file_version(path):
     return f"{high >> 16}.{high & 0xFFFF}.{low >> 16}.{low & 0xFFFF}"
 
 
+def installed_folder():
+    """The folder SnipJack-Setup.exe says it installed SnipJack in for this user (its entry in
+    Installed apps), or None. Setup updates that copy, whichever copy runs it."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            location = winreg.QueryValueEx(key, "InstallLocation")[0]
+    except OSError:
+        return None
+    return Path(location) if isinstance(location, str) and location.strip() else None
+
+
+def same_folder(a, b):
+    """True when two folder paths name the same folder, as Windows compares them.
+
+    >>> same_folder("C:\\\\Users\\\\x\\\\Programs\\\\SnipJack\\\\", "c:/users/X/programs/snipjack"), same_folder("C:\\\\a", "C:\\\\b")
+    (True, False)
+    """
+    return os.path.normcase(os.path.abspath(a)).rstrip("\\") == os.path.normcase(os.path.abspath(b)).rstrip("\\")
+
+
 def update_target(instance):
     """(the folder an update replaces, None), or (None, why it can't update itself): only the
-    main copy of SnipJack.exe that SnipJack-Setup.exe installed (Setup leaves its uninstaller
-    beside it). The zip's copy is updated by hand.
+    main copy of SnipJack.exe, run from the folder Setup installed it in (installed_folder),
+    since Setup updates that copy and no other. The zip's copy is updated by hand.
 
     >>> update_target("main")
     (None, 'it runs from source, not as an installed app')
@@ -1584,8 +1609,10 @@ def update_target(instance):
     exe = Path(sys.executable).resolve()
     if exe.name.lower() != f"{APP_NAME}.exe".lower():
         return None, f"it runs as {exe.name}, not {APP_NAME}.exe"
-    if not (exe.parent / "unins000.exe").is_file():
-        return None, f"it wasn't installed with {APP_NAME}-Setup.exe (the zip's copy updates by hand)"
+    installed = installed_folder()
+    if installed is None or not same_folder(installed, exe.parent):
+        return None, (f"it isn't the copy {APP_NAME}-Setup.exe installed ({installed or 'none'}); "
+                      "the zip's copy updates by hand")
     return exe.parent, None
 
 
@@ -1607,13 +1634,24 @@ def prepare_update(download, version, work, target):
 
 def start_update(prepared, target, log, relaunch=True):
     """Run Setup quietly over the installed copy, on its own, so it carries on once this app
-    quits; with relaunch it starts the new copy when it's done (installer.iss). Setup's own log
-    goes to log. True once it started."""
+    quits; with relaunch it starts the app again when it's done, whether or not the install went
+    through (installer.iss). Setup's own log goes to log. True once it started."""
     args = [str(prepared), *SETUP_SWITCHES, f"/LOG={log}"] + (["/UPDATE=1"] if relaunch else [])
     subprocess.Popen(args, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     close_fds=True)
+                     close_fds=True, env=fresh_environment(os.environ))
     return True
+
+
+def fresh_environment(environ):
+    """environ without what this frozen app's loader set for itself, so the copy Setup starts
+    afterwards (it inherits Setup's environment, which is this app's) starts as its own app.
+
+    >>> fresh_environment({"PATH": "x", "_PYI_APPLICATION_HOME_DIR": "y", "_MEIPASS2": "z"})
+    {'PATH': 'x', 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
+    """
+    clean = {key: value for key, value in environ.items() if not key.upper().startswith(("_PYI_", "_MEIPASS"))}
+    return dict(clean, PYINSTALLER_RESET_ENVIRONMENT="1")
 
 
 # ---- what the app's windows need to know ----

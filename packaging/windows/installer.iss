@@ -92,9 +92,10 @@ begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';
 end;
 
-// An update the app started ends by starting the app again, whether the new copy went in or
-// Setup gave up and put the old one back, so the app never just disappears. The copy that
-// starts tells which happened (it compares its version with the one it was installing).
+// An update the app started ends by starting the app again, whether the install went through
+// or Setup gave up partway (it doesn't put back files it already replaced), so the app never
+// just disappears without a try. The copy that starts says which happened: it compares its
+// version with the one it was installing.
 procedure DeinitializeSetup();
 var
   Exe: String;

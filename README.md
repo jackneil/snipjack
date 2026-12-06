@@ -113,6 +113,10 @@ Signing needs your login keychain, which an ssh session can't reach. Run it in a
 
 For development, the Mac app also has a hidden measurement mode, `--probe NAME [seconds]` (see `packaging/mac/probes.py`). It runs inside the signed app, so it has the app's own permissions, and it writes its findings to `probe-NAME.txt` in the data folder.
 
+### A release
+
+Put `SnipJack-Setup.exe`, `SnipJack-windows.zip` and `SnipJack-mac.dmg` in one folder and run `python scripts/release_sums.py FOLDER`. It writes the release's `SHA256SUMS.txt` and stops if a file is missing or the build scripts no longer make the names an installed copy's Update downloads. Attach all four files to a release tagged `vX.Y.Z`. Installed copies update themselves from exactly these names, so they can never change. (The Windows build's own `SHA256SUMS-windows.txt` covers its files only and is not for the release.)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

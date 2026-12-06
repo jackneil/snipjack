@@ -1309,8 +1309,8 @@ class SelfTest:
                 serve("9.9.9", image.read_bytes())
                 install("9.9.9", until=lambda: app.update_note != "installing")
                 disk = app.folder / "updates" / "9.9.9" / "disk"
-                check("...and on a Mac, an app that isn't signed by SnipJack's developer, with the disk image put "
-                      "away and nothing left beside the app", not started and opened == [app.update[1]]
+                check("...and on a Mac, a disk image that isn't signed by SnipJack's developer, before it's even "
+                      "opened, with nothing left beside the app", not started and opened == [app.update[1]]
                       and "isn't signed by SnipJack's developer" in app.status.get() and not os.path.ismount(disk)
                       and not (target_dir / ".SnipJack-update.app").exists(), (opened, app.status.get()))
             else:
@@ -1326,6 +1326,15 @@ class SelfTest:
                       "the version it's installing", len(started) == 1 and started[0][0].name == "SnipJack-Setup.exe"
                       and started[0][1] == target and restarted == [True] and not opened
                       and app.settings()["updates"]["installing"] == version, (started, restarted, opened))
+            app.update, app.update_note, app.update_asked = ("9.9.9", f"{core.RELEASES_PAGE}/tag/v9.9.9"), "installing", True
+            app._show_update()
+            app.status.set("Installing.")
+            app._latest(("9.9.9", f"{core.RELEASES_PAGE}/tag/v9.9.9"))
+            daily = app.check_updates(force=True)
+            check("an answer that lands during an install leaves it alone (Update stays off), and the daily "
+                  "look waits", app.update_note == "installing" and app.status.get() == "Installing." and not daily
+                  and ("Update to 9.9.9", None) in menu(), (app.update_note, app.status.get(), daily, menu()))
+            app.update_note = None
             app.save(updates=dict(app.settings()["updates"], installing=__version__))
             app.restore_update()
             first = app.status.get()

@@ -212,8 +212,11 @@ class App:
             self.hotkeys.stop()
 
     def tray_rows(self):
-        last = self.settings()["updates"].get("last")
-        checked = datetime.fromtimestamp(last) if isinstance(last, (int, float)) and last > 0 else None
+        last, checked = self.settings()["updates"].get("last"), None
+        try:
+            checked = datetime.fromtimestamp(last) if isinstance(last, (int, float)) and last > 0 else None
+        except (OSError, OverflowError, ValueError):  # a time no clock can show: leave the line out
+            pass
         versions = core.version_rows(__version__, self.update[0] if self.update else None, self.update_note, checked)
         return core.tray_menu(self.settings()["hotkeys"], watching=self.watching, versions=versions)
 
@@ -224,7 +227,7 @@ class App:
         force), and only while "Check for new versions" is on. The answer comes back through the
         event queue, and only a newer version is shown. True when it asked."""
         updates = self.settings()["updates"]
-        if not updates.get("check") or self.update_checking:
+        if not updates.get("check") or self.update_checking or self.update_note == "installing":
             return False
         if not force and not core.update_due(updates.get("last"), time.time()):
             return False
@@ -262,6 +265,9 @@ class App:
     def _latest(self, found):
         self.update_checking = False
         asked, self.update_asked = self.update_asked, False
+        if self.update_note == "installing":  # Update was clicked meanwhile: its install carries on, as it is
+            log.info(f"update check answered during an install: {found!r}")
+            return
         if found == "failed" or found is None:
             if found is None:
                 log.info("update check: GitHub's answer named no release")
@@ -319,6 +325,8 @@ class App:
         if target is None:
             log.info(f"not updating itself ({why}): opening {page}")
             self.open_url(page)
+            self.show_panel(f"This copy can't update itself: {why.rstrip('.')}. "
+                            "The release page is open in your browser instead.")
             return
         self.update_note = "installing"
         self._show_update()
@@ -329,7 +337,7 @@ class App:
 
     def _prepare_update(self, version, work, target):
         try:
-            download = updater.fetch(version, work, tls_context())
+            download, digest = updater.fetch(version, work, tls_context())
             prepared = plat.prepare_update(download, version, work, target)
         except updater.UpdateError as error:
             self.events.put(("update", (version, None, str(error))))
@@ -338,14 +346,20 @@ class App:
             log.error(traceback.format_exc())
             self.events.put(("update", (version, None, f"something went wrong; the details are in {core.LOG_FILE}")))
             return
-        self.events.put(("update", (version, (prepared, target, work), None)))
+        self.events.put(("update", (version, (prepared, target, work, download, digest), None)))
 
     def _update_ready(self, version, ready, problem):
         if ready:
-            prepared, target, work = ready
+            prepared, target, work, download, digest = ready
             self.save(updates=dict(self.settings()["updates"], installing=version))
             try:
+                # When the download itself is what runs (Setup), it's what was checked. (On a Mac the
+                # disk image isn't run: the app copied out of it was checked where it now waits.)
+                if Path(prepared) == Path(download) and updater.sha256_file(download) != digest:
+                    raise updater.UpdateError("the download changed after it was checked")
                 plat.start_update(prepared, target, work / "install.log")
+            except updater.UpdateError as error:
+                problem = str(error)
             except OSError as error:
                 problem = f"couldn't start the install ({error})"
             else:
@@ -1024,6 +1038,10 @@ class App:
 
     def run(self, action):
         if isinstance(action, tuple):  # news from a helper thread, never dropped for being busy
+            if self.picking or self.busy or self.capture is not None:
+                # held until the paste, send or pick is done: the news can open the window or quit
+                self.root.after(500, lambda: self.events.put(action))
+                return
             if action[0] == "latest":
                 self._latest(action[1])
             elif action[0] == "update":

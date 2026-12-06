@@ -22,11 +22,12 @@ DOWNLOAD_BASE = f"https://github.com/{REPO}/releases/download"
 ALLOW_LOOPBACK = False  # plain http to 127.0.0.1, for the self-test's stub only
 SUMS_NAME = "SHA256SUMS.txt"
 # The file each OS installs from. The build scripts make them under these names, and
-# tests/unit/test_update_contract.py keeps the three in step: a release is fixed to them for good.
+# scripts/release_sums.py (its contract() doctest) keeps them in step: a release is fixed to
+# these names for good.
 ASSETS = {"win32": f"{APP_NAME}-Setup.exe", "darwin": f"{APP_NAME}-mac.dmg"}
 MAX_BYTES = 400 * 1024 * 1024
 SUMS_MAX_BYTES = 64 * 1024
-_RELEASE_VERSION = re.compile(r"\d+(?:\.\d+){0,3}")
+_RELEASE_VERSION = re.compile(r"\d+(?:\.\d+){0,3}", re.ASCII)
 _SUM_LINE = re.compile(r"([0-9a-fA-F]{64}) [ *](\S.*)")
 
 
@@ -43,6 +44,10 @@ def asset_url(version, name):
     Traceback (most recent call last):
     ...
     ValueError: not a release version: '1.2.0/../../x'
+    >>> asset_url("\\uff11.2.0", "a")  # a fullwidth 1 is a digit to Python, not to a URL
+    Traceback (most recent call last):
+    ...
+    ValueError: not a release version: '１.2.0'
     """
     if not isinstance(version, str) or not _RELEASE_VERSION.fullmatch(version):
         raise ValueError(f"not a release version: {version!r}")
@@ -119,11 +124,28 @@ def download(url, dest, limit, context):
     return digest.hexdigest()
 
 
+def sha256_file(path):
+    """A file's sha256 (hex), read a MB at a time.
+
+    >>> import tempfile
+    >>> path = Path(tempfile.mkdtemp()) / "x"
+    >>> _ = path.write_bytes(b"new app")
+    >>> sha256_file(path) == hashlib.sha256(b"new app").hexdigest()
+    True
+    """
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def fetch(version, folder, context, platform=None):
     """Download this OS's installer for version into folder (emptied first) and check it against
-    the release's SHA256SUMS.txt; returns its path. The sums come from the same release over the
-    same https, so they catch a broken or swapped download, not a release someone else made: on
-    a Mac, plat.prepare_update also checks Apple's signature.
+    the release's SHA256SUMS.txt; returns (its path, its sha256), so it can be checked again just
+    before it's used. The sums come from the same release over the same https, so they catch a
+    broken or swapped download, not a release someone else made: on a Mac, plat.prepare_update
+    also checks Apple's signature.
 
     >>> import http.server, tempfile, threading
     >>> import snipper.update as me
@@ -142,8 +164,9 @@ def fetch(version, folder, context, platform=None):
     >>> real = me.DOWNLOAD_BASE, me.ALLOW_LOOPBACK
     >>> me.DOWNLOAD_BASE, me.ALLOW_LOOPBACK = f"http://127.0.0.1:{server.server_port}", True
     >>> folder = Path(tempfile.mkdtemp()) / "9.9.9"
-    >>> fetch("9.9.9", folder, None, "darwin").read_bytes()
-    b'new app'
+    >>> path, digest = fetch("9.9.9", folder, None, "darwin")
+    >>> path.read_bytes(), digest == sha256_file(path)
+    (b'new app', True)
     >>> files["/v9.9.9/SnipJack-mac.dmg"] = b"something else"
     >>> fetch("9.9.9", folder, None, "darwin")
     Traceback (most recent call last):
@@ -174,15 +197,16 @@ def fetch(version, folder, context, platform=None):
     >>> server.shutdown()
     """
     name = ASSETS[platform or sys.platform]
+    sums_url, file_url = asset_url(version, SUMS_NAME), asset_url(version, name)  # the version is checked first
     folder = Path(folder)
     shutil.rmtree(folder, ignore_errors=True)
     sums_file = folder / SUMS_NAME
-    download(asset_url(version, SUMS_NAME), sums_file, SUMS_MAX_BYTES, context)
+    download(sums_url, sums_file, SUMS_MAX_BYTES, context)
     want = parse_sums(sums_file.read_text(encoding="utf-8", errors="replace")).get(name)
     if not want:
         raise UpdateError(f"the release's {SUMS_NAME} has no line for {name}")
     path = folder / name
-    if download(asset_url(version, name), path, MAX_BYTES, context) != want:
+    if download(file_url, path, MAX_BYTES, context) != want:
         path.unlink(missing_ok=True)
         raise UpdateError(f"{name} didn't match the release's checksum")
-    return path
+    return path, want

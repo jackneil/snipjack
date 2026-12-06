@@ -1900,30 +1900,35 @@ def autostart_enabled(name):
 
 # ---- installing a newer version ----
 
-# What an update's app has to satisfy: Apple's chain, this bundle id, and this developer's team.
-# It's what macOS keeps the Screen Recording and Accessibility permissions under, too, so an app
-# that passes it keeps them.
-UPDATE_REQUIREMENT = (f'anchor apple generic and identifier "{BUNDLE_ID}" '
-                      f'and certificate leaf[subject.OU] = "{TEAM_ID}"')
+# Signed with a Developer ID certificate (Apple's chain, the Developer ID CA, a Developer ID
+# Application leaf) by this developer's team: what the disk image has to satisfy.
+DEVELOPER_ID = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] '
+                f'and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "{TEAM_ID}"')
+# ...and, for the app in it, this bundle id too: the release app's own designated requirement,
+# which macOS keeps the Screen Recording and Accessibility permissions under, so an app that
+# passes it keeps them.
+UPDATE_REQUIREMENT = f'identifier "{BUNDLE_ID}" and {DEVELOPER_ID}'
 # Run by /bin/sh once the app has quit: $1 its pid, $2 the checked new app, $3 the app it
 # replaces, $4 1 to open it again. The old app is put back if the new one can't be moved in.
 _SWAP = r'''pid=$1 new=$2 target=$3 relaunch=$4
 i=0
-while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
-if kill -0 "$pid" 2>/dev/null; then echo "it never quit; nothing changed"; rm -rf "$new"; exit 1; fi
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+if kill -0 "$pid" 2>/dev/null; then echo "it never quit; nothing changed"; /bin/rm -rf "$new"; exit 1; fi
 old="$target.old"
-rm -rf "$old"
-if mv "$target" "$old"; then
-  if mv "$new" "$target"; then rm -rf "$old"; touch "$target"; echo "swapped in $target"
-  else mv "$old" "$target"; echo "couldn't move the new app in; the old one is back"; fi
-else rm -rf "$new"; echo "couldn't move $target aside; nothing changed"; fi
-if [ "$relaunch" = 1 ]; then open "$target"; fi
+/bin/rm -rf "$old"
+if /bin/mv "$target" "$old"; then
+  if /bin/mv "$new" "$target"; then /bin/rm -rf "$old"; /usr/bin/touch "$target"; echo "swapped in $target"
+  else /bin/mv "$old" "$target"; echo "couldn't move the new app in; the old one is back"; fi
+else /bin/rm -rf "$new"; echo "couldn't move $target aside; nothing changed"; fi
+if [ "$relaunch" = 1 ]; then /usr/bin/open "$target"; fi
 '''
 
 
 def update_target(instance):
     """(the app an update replaces, None), or (None, why it can't update itself): only the
-    release app, run as the main copy, from a folder this user can write to.
+    release app, run as the main copy, from a folder this user can write to and no other user
+    can (owned by this user or by root, not writable by everyone), since the checked copy waits
+    there until the app has quit.
 
     >>> update_target("main")
     (None, 'it runs from source, not as an installed app')
@@ -1948,20 +1953,33 @@ def update_target(instance):
         return None, f"it's a test build ({bundle_id})"
     if not os.access(bundle.parent, os.W_OK):
         return None, f"this user can't change {bundle.parent}"
+    folder = os.stat(bundle.parent)
+    if folder.st_uid not in (0, os.getuid()) or folder.st_mode & stat.S_IWOTH:
+        return None, f"other users can change {bundle.parent}"
     return bundle, None
 
 
-def _run_logged(args, log, timeout=300):
+def _succeeds(args, log, timeout=300):
     """Run a command with its output in the log file (never a pipe: hdiutil's helper outlives it
-    and would hold one open); its exit code, or None when it didn't finish in time."""
+    and would hold one open). True only when it finished in time with exit code 0: a check that
+    hangs or can't start is a check that failed.
+
+    >>> import tempfile
+    >>> log = Path(tempfile.mkdtemp()) / "update.log"
+    >>> _succeeds(["/usr/bin/true"], log), _succeeds(["/usr/bin/false"], log), _succeeds(["/bin/sleep", "5"], log, timeout=0.2)
+    (True, False, False)
+    >>> _succeeds(["/no/such/program"], log)
+    False
+    """
     with open(log, "ab") as out:
         out.write(f"$ {' '.join(map(str, args))}\n".encode())
         out.flush()
         try:
             return subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                                  timeout=timeout).returncode
-        except subprocess.TimeoutExpired:
-            return None
+                                  timeout=timeout).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            out.write(f"{error!r}\n".encode())
+            return False
 
 
 def check_update_app(app, version, log):
@@ -1978,9 +1996,9 @@ def check_update_app(app, version, log):
     ...
     snipper.update.UpdateError: the new copy isn't signed by SnipJack's developer
     """
-    if _run_logged(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", "=" + UPDATE_REQUIREMENT, app], log):
+    if not _succeeds(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", "=" + UPDATE_REQUIREMENT, app], log):
         raise UpdateError(f"the new copy isn't signed by {APP_NAME}'s developer")
-    if _run_logged(["/usr/sbin/spctl", "--assess", "--type", "execute", app], log):
+    if not _succeeds(["/usr/sbin/spctl", "--assess", "--type", "execute", app], log):
         raise UpdateError("macOS's Gatekeeper won't open the new copy")
     try:
         with open(Path(app) / "Contents" / "Info.plist", "rb") as f:
@@ -1992,26 +2010,33 @@ def check_update_app(app, version, log):
 
 
 def prepare_update(download, version, work, target):
-    """Open the downloaded disk image, copy its app in beside target (as .SnipJack-update.app, so
-    the swap is a rename on one disk) and check that copy (check_update_app); returns it. Raises
-    UpdateError, with the copy taken away. The disk image is put away again whatever happens."""
+    """Check the downloaded disk image is signed by this developer and that Gatekeeper takes it
+    (before it's opened at all), open it, copy its app in beside target (as .SnipJack-update.app,
+    so the swap is a rename on one disk) and check that copy (check_update_app); returns it.
+    Raises UpdateError, with the copy taken away. The disk image is put away again whatever
+    happens."""
     work, target = Path(work), Path(target)
     log, disk = work / "update.log", work / "disk"
+    if not _succeeds(["/usr/bin/codesign", "--verify", "--strict", "-R", "=" + DEVELOPER_ID, download], log):
+        raise UpdateError(f"the disk image isn't signed by {APP_NAME}'s developer")
+    if not _succeeds(["/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature",
+                      download], log):
+        raise UpdateError("macOS's Gatekeeper won't open the disk image")
     disk.mkdir(parents=True, exist_ok=True)
-    if _run_logged(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", disk,
-                    download], log):
+    if not _succeeds(["/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", disk,
+                      download], log):
         raise UpdateError("couldn't open the disk image")
     staged = target.with_name(f".{APP_NAME}-update.app")
     try:
         shutil.rmtree(staged, ignore_errors=True)
-        if _run_logged(["/usr/bin/ditto", disk / f"{APP_NAME}.app", staged], log):
+        if staged.exists() or not _succeeds(["/usr/bin/ditto", disk / f"{APP_NAME}.app", staged], log):
             raise UpdateError(f"couldn't copy the new app into {target.parent}")
         check_update_app(staged, version, log)
     except UpdateError:
         shutil.rmtree(staged, ignore_errors=True)
         raise
     finally:
-        _run_logged(["/usr/bin/hdiutil", "detach", disk, "-force"], log, timeout=60)
+        _succeeds(["/usr/bin/hdiutil", "detach", disk, "-force"], log, timeout=60)
     return staged
 
 
