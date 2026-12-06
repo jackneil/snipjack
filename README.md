@@ -26,7 +26,7 @@ Watch sends only when it's safe to. It won't start without an area, a paste spot
 
 - Windows installer: [SnipJack-Setup.exe](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-Setup.exe)
 - Windows, no installer: [SnipJack-windows.zip](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-windows.zip). Unzip it anywhere and run `SnipJack.exe`.
-- Mac version coming soon: it's built and being tested on real Macs.
+- Mac: [SnipJack-mac.dmg](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-mac.dmg). Open it and drag SnipJack to Applications. It's signed and notarized by Apple.
 
 It needs Windows 10 or 11 (64-bit), or macOS 12 or later on a Mac with Apple silicon.
 
