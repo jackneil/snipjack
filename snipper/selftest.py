@@ -222,6 +222,12 @@ class SelfTest:
         left, top = win.winfo_rootx() - 8, win.winfo_rooty() - 32
         self.shot(suffix, (left, top, left + win.winfo_width() + 16, top + win.winfo_height() + 40))
 
+    def note_shot(self, suffix):
+        """A picture of the corner of the main display where a note by the menu shows: top right,
+        under the menu bar, on a Mac; bottom right, above the taskbar, on Windows."""
+        scale = plat.system_dpi() / plat.ui["base_dpi"] if plat.ui["display_scaling"] else 1.0
+        self.shot(suffix, core.note_area(plat.ui["note_corner"], plat.primary_size(), scale))
+
     def ensure_target(self):
         if self.target is None:
             self.target = Target(self.root, "SnipJack self-test target", "760x300+300+500")
@@ -1155,8 +1161,10 @@ class SelfTest:
     def section_updates(self):
         """New versions, against a stub on this computer. The daily look: a newer release shows a
         line and a menu row; it asks once a day at most, never when it's switched off, and says
-        nothing on a dead network. Check for updates asks anyway and says what it found, no
-        answer included. Update on a copy that can't update itself opens the release page; on one
+        nothing on a dead network. Check for updates asks anyway, says at once that it's checking
+        and then what it found, no answer included: chosen in the menu, in a note by the menu with
+        the window left shut; in Settings, on the line under its button. Update on a copy that
+        can't update itself opens the release page; on one
         that can (stood in for here) it downloads and checks the new version, refusing one that
         doesn't match its checksum (on a Mac, one not signed by the developer; on Windows, a Setup
         of another version) and handing a good one over to install. The hand-over is stubbed: it
@@ -1238,11 +1246,14 @@ class SelfTest:
             check("...the menu offers Update to 9.9.9 too", ("Update to 9.9.9", "get_update") in menu(), menu())
             self.window_shot("-update", app.panel)
             app.get_update()
-            app.tray.on_action("get_update") if app.tray else None
+            app.notes_said.clear()
+            app.tray.on_action("get_update") if app.tray else app.events.put("get_update")  # the menu's way
             pump(0.3)
             check("...and on a copy that can't update itself (this test's), Update opens the release page on "
-                  "GitHub, not the address the answer gave",
-                  opened == ["https://github.com/jackneil/snipjack/releases/tag/v9.9.9"] * 2, opened)
+                  "GitHub, not the address the answer gave, and in the menu says why in a note",
+                  opened == ["https://github.com/jackneil/snipjack/releases/tag/v9.9.9"] * 2
+                  and len(app.notes_said) == 1 and app.notes_said[0].startswith("This copy can't update itself"),
+                  (opened, app.notes_said))
             again = app.check_updates()
             pump(0.5)
             check("the daily look asks at most once a day", not again and len(hits) == 1, (again, len(hits)))
@@ -1257,35 +1268,57 @@ class SelfTest:
                   and app.settings()["updates"]["check"] is False, (off, len(hits)))
 
             release(__version__)
-            app.status.set("Quiet.")
-            app.tray.on_action("check_updates") if app.tray else app.check_now()
-            pump(5, until=lambda: app.update_note is None and not app.update_checking and len(hits) == 2)
+            checking, newest = core.check_words("checking", __version__), core.check_words("newest", __version__)
+            plat.withdraw_now(app.panel)
             pump(0.3)
-            rows = menu()
-            check("Check for updates asks even with that off, and says when this is the newest version",
-                  len(hits) == 2 and app.status.get() == f"SnipJack {__version__} is the newest version."
-                  and app.update is None and not app.update_row.winfo_ismapped(), (len(hits), app.status.get()))
+            app.notes_said.clear()
+            chosen = time.monotonic()
+            app.tray.on_action("check_updates") if app.tray else app.events.put("check_updates")  # the menu's way
+            pump(0.3)
+            first, up = list(app.notes_said), app.note is not None
+            self.note_shot("-note-checking")
+            pump(5, until=lambda: len(app.notes_said) > 1)
+            waited, rows = time.monotonic() - chosen, menu()
+            pump(0.3)
+            self.note_shot("-note-answer")
+            check("Check for updates in the menu asks even with that off, says at once in a note by the menu that "
+                  "it's checking, then, after a moment to read it, that this is the newest version",
+                  len(hits) == 2 and first == [checking] and up and app.notes_said[1:] == [newest] and waited >= 0.9
+                  and app.note is not None and app.update is None, (len(hits), app.notes_said, up, round(waited, 2)))
+            check("...and leaves the window shut", app.panel.state() == "withdrawn", app.panel.state())
             check("...and the menu names this version (not a row to choose), when it last looked, and Check for "
                   "updates", (f"SnipJack {__version__}", None) in rows and ("Check for updates", "check_updates") in rows
                   and any(text.startswith("Checked ") and action is None for text, action in rows), rows)
+            app.show_panel()
+            app.notebook.select(app.tab_names.index("Settings"))
+            app._clear_note()
+            app.notes_said.clear()
+            app.check_now()  # the Settings button's way
+            first = app.check_text.get()
+            pump(5, until=lambda: app.check_text.get() != first)
+            check("Check for updates in Settings says it's checking on the line under its button, then that this "
+                  "is the newest version, with no note by the menu",
+                  first == checking and app.check_text.get() == newest and not app.notes_said,
+                  (first, app.check_text.get(), app.notes_said))
 
             app_module.LATEST_URL = "http://127.0.0.1:9/repos/x/releases/latest"  # nothing listens there
             app.updates_var.set(True)
             app.save_update_options()
             app.status.set("Quiet.")
+            app.notes_said.clear()
             asked = app.check_updates(force=True)
             pump(6.5, until=lambda: not app.update_checking)
             pump(0.2)
             logged = "update check failed" in (app.folder / core.LOG_FILE).read_text(encoding="utf-8")
             check("a dead network: the daily look says nothing on screen, only in the log",
-                  asked and logged and app.status.get() == "Quiet." and ("Couldn't reach GitHub", None) not in menu(),
-                  (asked, logged, app.status.get()))
-            app.check_now()
-            pump(6.5, until=lambda: not app.update_checking)
-            pump(0.2)
-            check("...while Check for updates says it couldn't reach GitHub, in the window and the menu",
-                  app.status.get().startswith("Couldn't reach GitHub") and ("Couldn't reach GitHub", None) in menu(),
-                  (app.status.get(), menu()))
+                  asked and logged and app.status.get() == "Quiet." and not app.notes_said
+                  and ("Couldn't reach GitHub", None) not in menu(), (asked, logged, app.status.get(), app.notes_said))
+            app.events.put("check_updates")  # the menu's way
+            pump(6.5, until=lambda: len(app.notes_said) > 1)
+            failed = core.check_words("failed", __version__)
+            check("...while Check for updates in the menu says it couldn't reach GitHub, in its note and the menu",
+                  app.notes_said[-1:] == [failed] and ("Couldn't reach GitHub", None) in menu(),
+                  (app.notes_said, menu()))
 
             app_module.LATEST_URL = stub + latest
             updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK = stub, True
@@ -1335,15 +1368,31 @@ class SelfTest:
                   "look waits", app.update_note == "installing" and app.status.get() == "Installing." and not daily
                   and ("Update to 9.9.9", None) in menu(), (app.update_note, app.status.get(), daily, menu()))
             app.update_note = None
+            download = app.folder / "updates" / __version__ / updater.ASSETS[sys.platform]
+            download.parent.mkdir(parents=True, exist_ok=True)
+            download.write_bytes(b"the installer it ran")
+            app.notes_said.clear()
+            plat.withdraw_now(app.panel)
             app.save(updates=dict(app.settings()["updates"], installing=__version__))
             app.restore_update()
-            first = app.status.get()
+            first, cleared = app.status.get(), not (app.folder / "updates").exists()
+            pump(2.0)
+            noted, shut = list(app.notes_said), app.panel.state() == "withdrawn"
+            download.parent.mkdir(parents=True, exist_ok=True)
+            download.write_bytes(b"the installer it ran")
             app.save(updates=dict(app.settings()["updates"], installing="9.9.9"))
             app.restore_update()
-            check("the copy that starts after an update says whether it went in",
-                  first == f"Updated to SnipJack {__version__}." and app.status.get().startswith(
-                      "The update to 9.9.9 didn't finish") and app.settings()["updates"]["installing"] is None,
-                  (first, app.status.get()))
+            pump(2.0)
+            check("the copy that starts after an update says it went in, in a note by the menu with the window "
+                  "shut, and says it didn't by opening the window",
+                  first == f"Updated to SnipJack {__version__}." and noted == [first] and shut
+                  and app.notes_said == [first] and app.panel.state() == "normal"
+                  and app.status.get().startswith("The update to 9.9.9 didn't finish")
+                  and app.settings()["updates"]["installing"] is None,
+                  (first, noted, shut, app.notes_said, app.panel.state(), app.status.get()))
+            check("...and clears the download away once it went in, keeping it when it didn't",
+                  cleared and download.exists(), (cleared, download.exists()))
+            app._clear_note()
         finally:
             (app_module.LATEST_URL, updater.DOWNLOAD_BASE, updater.ALLOW_LOOPBACK, plat.update_target,
              plat.start_update, app.restart_for_update) = real
@@ -1352,6 +1401,7 @@ class SelfTest:
             shutil.rmtree(target_dir, ignore_errors=True)
             app.update, app.update_note, app.update_asked = None, None, False
             app._show_update()
+            app._clear_note()
 
     def section_autostart(self):
         """Start when I sign in writes and removes this copy's own entry, never the real one; the

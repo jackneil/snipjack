@@ -67,7 +67,7 @@ Drag the app from the disk image to Applications, and open it from there, before
   - Windows: `%APPDATA%\SnipJack`
   - Mac: `~/Library/Application Support/SnipJack`
 - The only network requests are about new versions:
-  - At most once a day it asks `api.github.com` whether a newer version is out. Turn that off under Settings, Check for new versions. Check for updates, in the menu or in Settings, asks right then.
+  - At most once a day it asks `api.github.com` whether a newer version is out. Turn that off under Settings, Check for new versions. Check for updates, in the menu or in Settings, asks right then and says what it found: chosen in the menu, in a small note by the menu (the window stays shut); in Settings, on the line under the button.
   - Nothing is downloaded until you click Update. Then it gets the new version from its GitHub release and checks it against the release's `SHA256SUMS.txt`. On a Mac it also checks that Apple's signature names this app and its developer and that Gatekeeper accepts it. Then it installs it and starts it again, keeping your settings.
   - A copy that can't replace itself opens the release page instead: the zip's copy, one run from source, or a Mac copy still on its disk image.
 
