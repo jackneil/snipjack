@@ -543,6 +543,21 @@ class SelfTest:
               target.pastes and app.trace.get("click") == target.spot(),
               (target.pastes, app.trace.get("click"), target.spot(), app.status.get()), needs=both)
 
+        # a browser window's title is its current tab: a paste from the shortcut keeps going to the
+        # same window whatever its title says now (only a watch insists on the title)
+        target.clear()
+        picked_title = target.win.title()
+        target.win.title("Another tab - Jacked Magic Snipper self-test")
+        pump(0.4)
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        check("...and after its title changes (another tab), the paste still goes to that window",
+              target.pastes and app.trace.get("click") == target.spot(),
+              (target.pastes, app.trace.get("click"), target.spot(), app.status.get()), needs=both)
+        target.win.title(picked_title)
+        pump(0.3)
+
         target.clear()
         target.win.iconify()
         pump(0.8)
