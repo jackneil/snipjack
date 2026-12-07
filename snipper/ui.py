@@ -45,6 +45,7 @@ class Look:
         self.step = (display, u["step_size"], "bold")
         self.tab = (display, u["tab_size"], "bold")
         self.checks = {on: ImageTk.PhotoImage(check_image(px(16), on), master=root) for on in (False, True)}
+        self.radios = {on: ImageTk.PhotoImage(radio_image(px(16), on), master=root) for on in (False, True)}
         self._styles()
 
     def _styles(self):
@@ -66,6 +67,11 @@ class Look:
                 ("Checkbutton.label", {"sticky": "nswe"})]})]})])  # the box is our own picture
         style.configure("TCheckbutton", background=FACE, foreground=INK, padding=(0, px(2)))
         style.map("TCheckbutton", background=[("active", FACE)], foreground=[("disabled", MUTED)])
+        style.layout("TRadiobutton", [("Radiobutton.padding", {"sticky": "nswe", "children": [
+            ("Radiobutton.focus", {"side": "left", "sticky": "w", "children": [
+                ("Radiobutton.label", {"sticky": "nswe"})]})]})])  # the dot is our own picture too
+        style.configure("TRadiobutton", background=FACE, foreground=INK, padding=(0, px(2)))
+        style.map("TRadiobutton", background=[("active", FACE)], foreground=[("disabled", MUTED)])
         style.configure("Vertical.TScrollbar", background=RULE, troughcolor=FACE, bordercolor=FACE, lightcolor=RULE,
                         darkcolor=RULE, arrowcolor=INK, arrowsize=px(14), gripcount=0)
         style.map("Vertical.TScrollbar", background=[("pressed", INK), ("active", MUTED)],
@@ -87,6 +93,11 @@ class Look:
     def check(self, parent, text, variable, command):
         return ttk.Checkbutton(parent, text=text, variable=variable, command=command, compound="left",
                                image=(self.checks[False], "selected", self.checks[True]))
+
+    def radio(self, parent, text, variable, value, command):
+        """One of a set of choices that share variable: picking it sets variable to value."""
+        return ttk.Radiobutton(parent, text=text, variable=variable, value=value, command=command, compound="left",
+                               image=(self.radios[False], "selected", self.radios[True]))
 
     def spin(self, parent, variable, low, high, step, command, width=6):
         return ttk.Spinbox(parent, from_=low, to=high, increment=step, width=width, textvariable=variable,
@@ -121,6 +132,26 @@ def check_image(size, on):
                   width=max(2, big // 7), joint="curve")
     else:
         draw.rectangle((edge, edge, big - 1 - edge, big - 1 - edge), fill=FIELD)
+    return img.resize((img.width // k, size), Image.LANCZOS)
+
+
+def radio_image(size, on):
+    """A choice's round button as a picture, size pixels high: an ink ring, with an ink dot when on.
+
+    >>> off, picked = radio_image(16, False), radio_image(16, True)
+    >>> off.size, off.getpixel((8, 8))[:3], picked.getpixel((8, 8))[:3]
+    ((22, 16), (251, 250, 247), (23, 25, 28))
+    """
+    k = 4
+    big = size * k
+    img = Image.new("RGBA", (big + big * 3 // 8, big), FACE)
+    draw = ImageDraw.Draw(img)
+    edge = max(k, big // 12)
+    draw.ellipse((0, 0, big - 1, big - 1), fill=INK)
+    draw.ellipse((edge, edge, big - 1 - edge, big - 1 - edge), fill=FIELD)
+    if on:
+        dot = big * 0.27
+        draw.ellipse((dot, dot, big - 1 - dot, big - 1 - dot), fill=INK)
     return img.resize((img.width // k, size), Image.LANCZOS)
 
 

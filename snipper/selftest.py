@@ -24,8 +24,8 @@ from webbrowser import open as webbrowser_open
 
 from . import core, plat, ui
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "watch", "history",
-            "settings", "updates", "autostart", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "pastekinds", "watch",
+            "history", "settings", "updates", "autostart", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 SMALL_MAC = (1280, 800)  # the smallest screen macOS 12 runs on, in points
@@ -66,10 +66,21 @@ class Target:
         self.win.geometry(geometry)
         self.text = tk.Text(self.win)
         self.text.pack(fill="both", expand=True)
-        self.pastes, self.enters, self.clicks = [], [], []
+        self.pastes, self.enters, self.clicks, self.keys = [], [], [], []
         self.text.bind(plat.ui["paste_key"], self._paste)
         self.text.bind("<Return>", self._enter)
         self.text.bind("<Button-1>", lambda e: self.clicks.append((e.x_root, e.y_root)), add="+")
+        recorder = f"SnipJackKeys{id(self)}"  # first in line, so it sees every key the box's own bindings get
+        self.text.bind_class(recorder, "<KeyPress>", self._key)
+        self.text.bindtags((recorder,) + self.text.bindtags())
+
+    def _key(self, event):
+        """Note each key that reaches the box as "mods+keysym" (ctrl, cmd, shift), modifiers alone left out."""
+        if core.modifier_for_keysym(event.keysym) or event.keysym in ("Meta_L", "Meta_R", "Super_L", "Super_R"):
+            return
+        mods = [name for name, bit in (("ctrl", 0x4), ("cmd", 0x8 if plat.ui["hand_back"] else 0), ("shift", 0x1))
+                if bit and event.state & bit]
+        self.keys.append("+".join(mods + [event.keysym]))
 
     def _paste(self, _event):
         words = plat.clipboard_text()
@@ -86,6 +97,7 @@ class Target:
         self.pastes.clear()
         self.enters.clear()
         self.clicks.clear()
+        self.keys.clear()
         self.text.delete("1.0", "end")
 
     def spot(self):
@@ -188,7 +200,8 @@ class SelfTest:
         for helper in covering:  # kept on top, so they'd be in the picture
             helper.withdraw()
         try:
-            win.lift()
+            win.lift()  # on Windows lift alone leaves it under whatever app has the front
+            plat.activate({"id": plat.tk_window_id(win), "pid": os.getpid()})
             self.pump(0.4)
             left, top, width = win.winfo_rootx(), win.winfo_rooty(), win.winfo_width()
             picture = plat.grab((left, top, left + width, top + win.winfo_height())).convert("RGB")
@@ -227,6 +240,10 @@ class SelfTest:
         under the menu bar, on a Mac; bottom right, above the taskbar, on Windows."""
         scale = plat.system_dpi() / plat.ui["base_dpi"] if plat.ui["display_scaling"] else 1.0
         self.shot(suffix, core.note_area(plat.ui["note_corner"], plat.primary_size(), scale))
+
+    def set_paste(self, **changes):
+        """What a paste does: the defaults (Send it, the picture, Enter after a second) with changes."""
+        self.app.save(paste=core.paste_settings(dict(core.default_paste(), **changes)))
 
     def ensure_target(self):
         if self.target is None:
@@ -424,7 +441,7 @@ class SelfTest:
         check("...and the window under it", bool(saved_target) and saved_target["cls"] == plat.own_window_class(),
               saved_target)
 
-        app.save(enter=True, delay=0.4)
+        self.set_paste(kind="send", wait=0.4)
         back = plat.cursor()
         plat.clear_clipboard()
         app.hotkeys.fake("paste")
@@ -514,7 +531,7 @@ class SelfTest:
         target = self.ensure_target()
         tx, ty, _, _ = target.rect()
         self.aim(box=(tx + 30, ty + 130, tx + 250, ty + 270))
-        app.save(enter=False)
+        self.set_paste(kind="plain")
         decoy = Decoy(self.root, f"300x200+{self.right_x(300)}+500")
         self.helpers.append(decoy.win)
         pump(0.4)
@@ -592,7 +609,7 @@ class SelfTest:
         target.win.geometry("760x300+300+500")
         pump(0.4)
         self.aim(box=source.box())
-        app.save(enter=False)
+        self.set_paste(kind="plain")
         target.text.focus_set()
         target.win.geometry("820x340+700+560")
         pump(0.6)
@@ -728,7 +745,7 @@ class SelfTest:
         from PIL import Image
         app, check, pump = self.app, self.check, self.pump
         screen, both = ("screen",), ("screen", "access")
-        kept = {key: app.settings()[key] for key in ("box", "source", "spot", "target", "enter", "message", "watch")}
+        kept = {key: app.settings()[key] for key in ("box", "source", "spot", "target", "paste", "message", "watch")}
         source = self.ensure_source()
         source.show("Magic Snipper 123")
         self.to_front(source.win)
@@ -786,7 +803,8 @@ class SelfTest:
 
             target = self.ensure_target()
             self.aim()
-            app.save(enter=False, message="", watch={"interval": 1, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
+            self.set_paste(kind="plain")
+            app.save(message="", watch={"interval": 1, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
             target.clear()
             before = core.list_history(app.history_dir)
             app.hotkeys.fake("paste")
@@ -884,7 +902,7 @@ class SelfTest:
         source = self.ensure_source()
         target = self.ensure_target()
         self.aim(box=source.box())
-        app.save(enter=True, delay=0.3)
+        self.set_paste(kind="send", wait=0.3)
         app.show_panel()
         app.message_var.set("Sent at {time}")
         app.save_message()
@@ -935,7 +953,99 @@ class SelfTest:
               (failed_status, failed_pastes, app.busy, target.pastes), needs=both)
         app.message_var.set("")
         app.save_message()
-        app.save(enter=False)
+        self.set_paste(kind="plain")
+
+    def section_pastekinds(self):
+        """Each paste choice sends its keys in its order to the test's own window: Add it under the
+        last one goes to the end, pastes, puts the message on the next line and starts a new line;
+        a send key and a message above the picture; Keep my cursor never clicks; pasting the words
+        puts in the text it reads, and nothing when there's none; Go back returns the keyboard."""
+        app, check, pump = self.app, self.check, self.pump
+        both = ("screen", "access")
+        mod = "cmd" if plat.ui["hand_back"] else "ctrl"
+        paste = f"{mod}+v"
+        source = self.ensure_source()
+        target = self.ensure_target()
+        source.show("Magic Snipper 123", bg="white")
+        self.aim(box=source.box())
+
+        def run():
+            target.clear()
+            target.text.focus_set()
+            app.hotkeys.fake("paste")
+            pump(0.3)
+            self.wait_idle(8)
+
+        try:
+            app.save(message="caption")
+            self.set_paste(kind="under")
+            run()
+            end = "cmd+Down" if plat.ui["hand_back"] else "ctrl+End"
+            check("Add it under the last one goes to the end, pastes, puts the message on the next line, then a new line",
+                  target.keys == [end, paste, "shift+Return", paste, "Return"]
+                  and [p[1] for p in target.pastes] == [None, "caption"], (target.keys, target.pastes), needs=both)
+
+            send = f"{mod}+Return"
+            self.set_paste(kind="send", wait=0.2, send_key=send.replace("Return", "enter"), message_at="above")
+            run()
+            check("a message above the picture, then the send key set under Advanced",
+                  target.keys == [paste, "shift+Return", paste, send]
+                  and [p[1] for p in target.pastes] == ["caption", None], (target.keys, target.pastes), needs=both)
+
+            app.save(message="")
+            self.set_paste(kind="plain", keep_cursor=True)
+            run()
+            check("Keep my cursor pastes where the cursor is, with no click",
+                  len(target.pastes) == 1 and not target.clicks and "click_at" not in app.trace,
+                  (target.pastes, target.clicks, app.trace), needs=both)
+
+            self.set_paste(kind="plain", what="words")
+            run()
+            check("pasting the words puts in the text it reads",
+                  len(target.pastes) == 1 and "Magic Snipper" in (target.pastes[0][1] or ""), target.pastes, needs=both)
+            source.show("", bg="white")
+            pump(0.3)
+            run()
+            check("...and pastes nothing when there's no text to read, and says so",
+                  not target.pastes and app.status.get().startswith("Didn't paste: no words"),
+                  (target.pastes, app.status.get()), needs=both)
+            source.show("Magic Snipper 123", bg="white")
+
+            decoy = Decoy(self.root, f"300x200+{self.right_x(300)}+500")
+            self.helpers.append(decoy.win)
+            self.set_paste(kind="plain", go_back=True)
+            target.clear()
+            self.to_front(decoy.win)
+            decoy.win.focus_force()
+            pump(0.4)
+            front = plat.foreground_window()
+            app.hotkeys.fake("paste")
+            pump(0.3)
+            self.wait_idle(8)
+            pump(0.5)
+            check("Go back gives the keyboard back to the window that had it",
+                  len(target.pastes) == 1 and front == plat.tk_window_id(decoy.win) == plat.foreground_window(),
+                  (target.pastes, front, plat.foreground_window()), needs=both)
+            decoy.win.destroy()  # on Windows it stays on top, over the window the panel section looks at
+
+            self.set_paste(kind="plain")
+            app.open_advanced()
+            pump(0.5)
+            shown = app.advanced_win is not None and app.advanced_win.state() == "normal"
+            app.what_var.set("both")
+            app.width_var.set("50")
+            app.keep_cursor_var.set(True)
+            app.save_advanced()
+            saved = app.options()
+            app.reset_advanced()
+            reset = app.options()
+            app.advanced_win.withdraw()
+            check("the Advanced paste settings window opens, saves its fields (a width under 100 counts as 100) "
+                  "and Reset puts them back", shown and saved["what"] == "both" and saved["max_width"] == 100
+                  and saved["keep_cursor"] and reset == dict(core.default_paste(), kind="plain"), (shown, saved, reset))
+        finally:
+            app.save(message="")
+            self.set_paste(kind="plain")
 
     def section_watch(self):
         """Watch sends once per change, never during the wait between sends, never for an unchanged
@@ -958,7 +1068,8 @@ class SelfTest:
                  "Enter is skipped when someone uses the keyboard or mouse after the send starts",
                  "watch stops when the window it pastes into changes title, and says to what",
                  "watch stops by itself after its most sends, and says so",
-                 "when the window it pastes into is gone, watching stops and says so")
+                 "when the window it pastes into is gone, watching stops and says so",
+                 "Add it under the last one keeps its new line when someone uses the keyboard during a send")
         source = self.ensure_source()
         target = self.ensure_target()
         source.show("Watch me", bg="white")
@@ -967,7 +1078,8 @@ class SelfTest:
         self.aim(box=source.box())
         title = target.win.title()
         saved_target = app.settings()["target"]
-        app.save(enter=False, message="", watch={"interval": 1, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
+        self.set_paste(kind="plain")
+        app.save(message="", watch={"interval": 1, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
         now = [1000.0]
         app.clock = lambda: now[0]  # the wait between sends runs on this clock
         target.clear()
@@ -1058,7 +1170,7 @@ class SelfTest:
             stop()
             target.win.title(title)
 
-            app.save(enter=True, delay=0.6)
+            self.set_paste(kind="send", wait=0.6)
             target.clear()
             start()
 
@@ -1075,7 +1187,20 @@ class SelfTest:
                   and "but skipped Enter: someone used the keyboard or mouse after the send started." in app.status.get(),
                   (target.pastes, target.enters, app.status.get()), needs=both)
             stop()
-            app.save(enter=False)
+
+            self.set_paste(kind="under")  # its Enter only starts the next line, so it isn't held back
+            target.clear()
+            start()
+            app.test_hook = someone_types
+            change("New line kept")
+            sends(1)
+            pump(0.6)
+            app.test_hook = None
+            app.idle = long_idle
+            check(names[14], len(target.pastes) == 1 and len(target.enters) == 1 and "skipped" not in app.status.get(),
+                  (target.pastes, target.enters, app.status.get()), needs=both)
+            stop()
+            self.set_paste(kind="plain")
 
             start()
             other = f"{title}, another chat"
@@ -1217,7 +1342,8 @@ class SelfTest:
               (plat.clipboard_image_size(), size_of(oldest)))
         target.clear()
         target.text.focus_set()
-        app.save(enter=False, message="")
+        self.set_paste(kind="plain")
+        app.save(message="")
         app.history_paste(oldest)
         pump(0.3)
         self.wait_idle()
@@ -1265,14 +1391,14 @@ class SelfTest:
             raise OSError("the power went out before the rename")
         real_replace, core._replace = core._replace, power_cut
         try:
-            app.save(delay=7.5)
+            app.save(message="cut short")
         finally:
             core._replace = real_replace
-        whole = app.settings()["delay"] == before["delay"] and not leftovers()
-        (path.parent / f"{path.name}.x7k2.tmp").write_text('{"version": 2, "delay": 9', encoding="utf-8")
-        ignored = app.settings()["delay"] == before["delay"]
-        app.save(delay=before["delay"])
-        cleared = not leftovers() and app.settings()["delay"] == before["delay"]
+        whole = app.settings()["message"] == before["message"] and not leftovers()
+        (path.parent / f"{path.name}.x7k2.tmp").write_text('{"version": 3, "message": "nine"', encoding="utf-8")
+        ignored = app.settings()["message"] == before["message"]
+        app.save(message=before["message"])
+        cleared = not leftovers() and app.settings()["message"] == before["message"]
         check("settings survive a write cut short: the old file stays whole, and a half-written one is ignored and cleared",
               whole and ignored and cleared, (whole, ignored, cleared, app.status.get()))
 
@@ -1322,7 +1448,7 @@ class SelfTest:
                                        app.folder)
         old.unlink(missing_ok=True)
         check("settings aren't imported into a copy that is running, which could save over them",
-              code == 3 and "Quit it first" in said.getvalue() and app.settings()["delay"] == before["delay"],
+              code == 3 and "Quit it first" in said.getvalue() and app.settings()["paste"] == before["paste"],
               (code, said.getvalue()))
 
     def section_updates(self):

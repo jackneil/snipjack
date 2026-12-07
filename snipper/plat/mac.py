@@ -71,7 +71,7 @@ __all__ = [
     "clipboard_seq",
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
-    "press_enter", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
+    "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
     "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
@@ -1226,6 +1226,38 @@ def press_enter(window=None):
     """Send Return to the window that has the keyboard, only when that's window (see _press);
     False when refused."""
     return _press(_KEY_CODES["enter"], 0, window)
+
+
+_FN_KEYS = frozenset({"home", "end", "pageup", "pagedown", "left", "right", "up", "down", "delete"})
+
+
+def key_press_codes(combo, keys=None, command_keys=None):
+    """(key code, event flags) for a key press (core.parse_keys): letters and digits where the
+    current layout types them (command_keys with Command held, as Command+V is found), the
+    navigation keys and F keys with fn, as a keyboard sends them; None for a key a Mac keyboard
+    doesn't have.
+
+    >>> key_press_codes("cmd+down"), key_press_codes("shift+enter"), key_press_codes("tab")
+    ((125, 9437184), (36, 131072), (48, 0))
+    >>> key_press_codes("cmd+m", command_keys={"m": 0x29}), key_press_codes("insert")
+    ((41, 1048576), None)
+    """
+    mods, key = core.parse_keys(combo)
+    layout = (command_keys if "cmd" in mods else keys) or {}
+    code = layout.get(key, _KEY_CODES.get(key))
+    if code is None:
+        return None
+    fn = key in _FN_KEYS or (key.startswith("f") and len(key) > 1)
+    return code, sum(_EVENT_FLAGS[m] for m in mods) | (_FN_FLAG if fn else 0)
+
+
+def press_keys(combo, window=None):
+    """Send a key press with its modifiers ("cmd+down", "shift+enter", "tab") to the window that has
+    the keyboard, only when that's window (see _press); False when refused or when a Mac keyboard
+    has no such key."""
+    tables = _layout_tables()
+    found = key_press_codes(combo, tables.get("keys"), tables.get("command_keys"))
+    return found is not None and _press(*found, window)
 
 
 def click(x, y, expect=None):

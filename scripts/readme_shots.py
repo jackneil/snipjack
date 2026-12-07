@@ -267,7 +267,6 @@ def main(argv=None):
     folder = Path(tempfile.mkdtemp(prefix="snipper-readme-"))
     core.save_settings(folder / core.SETTINGS_FILE, dict(
         core.default_settings(), box=SAMPLE_BOX, source=SAMPLE_SOURCE, spot=SAMPLE_SPOT, target=SAMPLE_TARGET,
-        enter=True, delay=1.0,
         message=SAMPLE_MESSAGE, tray_promoted=True,
         updates={"check": True, "last": time.time(), "latest": None}))  # on, as it starts, and just checked
     for minute, (image, text) in enumerate(sample_clips()):
@@ -301,6 +300,11 @@ def main(argv=None):
         settle(1.0)
         shots.append((window_picture(app.history_win), "clip-history.png"))
         app.history_win.withdraw()
+        if args.all:
+            app.open_advanced()
+            settle(0.8)
+            shots.append((window_picture(app.advanced_win), "advanced-paste.png"))
+            app.advanced_win.withdraw()
         shots.append((picker_picture(app, plat, settle), "picker.png"))
         note = plat.toast(core.check_words("newest", __version__))
         settle(0.5)
