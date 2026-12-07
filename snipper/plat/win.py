@@ -264,6 +264,7 @@ ui = {
     "click_refused": "Didn't paste: Windows refused the click.", "os_name": "Windows",
     "mac_words": False, "permission_lines": False, "hand_back": False, "display_scaling": True,
     "note_corner": "bottom right",  # where toast() puts a note: above the taskbar's notification area
+    "ocr_budget_s": 2.5,  # Copy as text tries cleaned-up views of the area for this long (a read is about 0.1 s)
 }
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)

@@ -129,8 +129,8 @@ class Source:
         x, y = self.label.winfo_rootx(), self.label.winfo_rooty()
         return x, y, x + self.label.winfo_width(), y + self.label.winfo_height()
 
-    def show(self, text, bg="white"):
-        self.label.config(text=text, bg=bg)
+    def show(self, text, bg="white", fg="black"):
+        self.label.config(text=text, bg=bg, fg=fg)
 
 
 class SelfTest:
@@ -708,6 +708,17 @@ class SelfTest:
         check("an area with no words says so and leaves the clipboard alone",
               app.status.get() == "No text found in the area." and plat.clipboard_text() == got,
               (app.status.get(), plat.clipboard_text()), needs=screen)
+        # each one Windows' reader gets nothing from as it is; the cleaned-up views read it
+        for what, fg, bg in (("faint gray on gray", "#a8a8a8", "#b8b8b8"), ("dim text on dark", "#3a3a3a", "#202020"),
+                             ("red on green of the same brightness", "#d05050", "#4a9a4a")):
+            source.show("Magic Snipper 123", bg=bg, fg=fg)
+            pump(0.4)
+            plat.clear_clipboard()
+            app.run("text")
+            self.wait_idle(15)
+            got = plat.clipboard_text() or ""
+            check(f"Copy as text reads {what}", " ".join(got.split()) == "Magic Snipper 123",
+                  (got, app.status.get()), needs=screen)
         source.show("Magic Snipper 123")
 
     def section_message(self):

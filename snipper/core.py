@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1040,6 +1041,159 @@ def copied_text_message(text):
     if not text.strip():
         return "No text found in the area"
     return f"Copied {len(text):,} character{'' if len(text) == 1 else 's'}"
+
+
+def ocr_views(img):
+    """The picture as the text reader gets it, first as it is, then cleaned up the ways that let it
+    read text pages make hard to see: (name, picture) pairs, made one at a time, the ones that
+    help most first.
+
+    channel: the one color channel with the most contrast, stretched, for faint text, see-through
+    layers and colored text on a background as bright as it. open: speckle, stripes and grid lines
+    lifted off at twice the size. flatten: the background (a heavy blur of the picture) taken
+    away, for text over gradients, pictures and watermarks. sharpen: for light blur and
+    washed-out text.
+
+    >>> from PIL import Image, ImageDraw
+    >>> faint = Image.new("RGB", (60, 20), (178, 178, 178))
+    >>> ImageDraw.Draw(faint).rectangle((10, 5, 30, 12), fill=(154, 154, 154))
+    >>> views = dict(ocr_views(faint))
+    >>> list(views)
+    ['plain', 'channel', 'open', 'flatten', 'sharpen']
+    >>> views["channel"].getextrema(), views["open"].size
+    ((0, 255), (120, 40))
+    """
+    from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
+    rgb = img.convert("RGB")
+    yield "plain", rgb
+    channel = max(rgb.split(), key=lambda band: ImageStat.Stat(band).stddev[0])
+    yield "channel", ImageOps.autocontrast(channel, cutoff=1)
+    gray = ImageOps.grayscale(rgb)
+    boost = ImageOps.autocontrast(gray, cutoff=1)
+    double = boost.resize((boost.width * 2, boost.height * 2), Image.Resampling.LANCZOS)
+    yield "open", double.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+    radius = max(6, min(rgb.size) // 8)
+    background = gray.filter(ImageFilter.GaussianBlur(radius))
+    yield "flatten", ImageOps.autocontrast(ImageOps.invert(ImageChops.difference(gray, background)), cutoff=1)
+    yield "sharpen", boost.filter(ImageFilter.UnsharpMask(radius=2, percent=250, threshold=1))
+
+
+_WORDISH = re.compile(r"^(?:[$#]?\d[\d.,:/%-]*[%kKmM]?|[A-Za-z][A-Za-z'’-]*[A-Za-z]|[AaIi])$")
+_PUNCT = ".,;:!?()[]{}\"'“”‘’…"
+
+
+def reading_score(text):
+    """How much real text a reading holds: the letters in tokens that look like words or numbers,
+    less twice the letters in the junk a reader makes of noise (runs of l, I and |, one letter
+    three times running, long words with no vowel, symbol soup). Codes, addresses and other mixes
+    of letters and digits count for nothing either way, so a view that drops one doesn't win.
+
+    >>> reading_score("Quarterly revenue rose 14 percent, 1000 times.")
+    38
+    >>> reading_score("IlIl | lll ,,, rnmn")
+    -30
+    >>> reading_score("I paid $40 at jack@example.com for H8935EWUM5")
+    13
+    >>> reading_score("") == 0 and reading_score("Quarterly") > reading_score("Qu4rter1y")
+    True
+    """
+    score = 0
+    for token in text.split():
+        core = token.strip(_PUNCT)
+        if not core:
+            score -= 2 * len(token)
+            continue
+        alnum = sum(ch.isalnum() for ch in core)
+        if (alnum * 2 < len(core) or (len(core) > 1 and set(core) <= set("lI|!"))
+                or re.search(r"([a-z])\1\1", core.lower())):
+            score -= 2 * len(core)
+        elif _WORDISH.match(core):
+            alpha = re.sub(r"['’-]", "", core)
+            no_vowel = alpha.isalpha() and len(alpha) > 3 and not re.search(r"[aeiouy]", alpha, re.I)
+            score += -2 * len(core) if no_vowel else len(core)
+    return score
+
+
+def _distinct_lines(text):
+    """A reading without the lines it repeats (the same words, whatever the punctuation).
+
+    >>> _distinct_lines("Our new model\\nOur new model.\\nMembers save")
+    'Our new model\\nMembers save'
+    """
+    seen, kept = set(), []
+    for line in text.splitlines():
+        key = tuple(word for word in (token.strip(_PUNCT).lower() for token in line.split()) if word)
+        if key not in seen:
+            seen.add(key)
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def best_reading(readings):
+    """Of several (view name, text) readings of one picture, the one with the most real text
+    (reading_score). A line a reading repeats counts once: a reader sometimes sees one line twice
+    in a cleaned-up view, and that mustn't win on length. Among readings that tie, the one whose
+    words the others share most: a reader can turn a word into another real word of the same
+    length ("Snipper" into "Shipper") in one view and not the rest. After that the first wins, so
+    a page the plain picture reads well reads as before.
+
+    >>> best_reading([("plain", "IlIl lll"), ("channel", "Quarterly revenue")])
+    ('channel', 'Quarterly revenue')
+    >>> best_reading([("plain", "Our new model"), ("channel", "Our new model\\nOur new model.")])
+    ('plain', 'Our new model')
+    >>> best_reading([("plain", "Magic Shipper 123"), ("channel", "Magic Snipper 123"),
+    ...               ("open", "Magic Snipper 123")])
+    ('channel', 'Magic Snipper 123')
+    >>> best_reading([("plain", "same words"), ("channel", "same words")])
+    ('plain', 'same words')
+    """
+    distinct = [_distinct_lines(text) for _, text in readings]
+    scores = [reading_score(text) for text in distinct]
+    bags = [Counter(word for word in (token.strip(_PUNCT).lower() for token in text.split()) if word)
+            for text in distinct]
+    top, best = max(scores), None
+    for index, (name, text) in enumerate(readings):
+        if scores[index] != top:
+            continue
+        shared = sum(sum((bags[index] & bag).values()) for other, bag in enumerate(bags) if other != index)
+        if best is None or shared > best[0]:
+            best = (shared, name, text)
+    return best[1], best[2]
+
+
+def read_best(img, read, budget_s=2.5, with_view=False):
+    """Read the text in a picture with read (plat.ocr) once as it is, then in each cleaned-up view
+    (ocr_views) while time allows, and keep the reading best_reading picks. A reader that can't
+    read at all says so on the first try (OcrUnavailable); one that fails later keeps what it has.
+    with_view=True also gives the winning view's name.
+
+    >>> from PIL import Image
+    >>> def read(view):  # reads the cleaned-up gray views, gets junk from the plain color one
+    ...     return "Quarterly revenue rose" if view.mode == "L" else "IlIl lll"
+    >>> read_best(Image.new("RGB", (40, 20), "white"), read, with_view=True)
+    ('Quarterly revenue rose', 'channel')
+    >>> read_best(Image.new("RGB", (40, 20), "white"), read, budget_s=0)
+    'IlIl lll'
+    >>> def broken(view):
+    ...     raise OcrUnavailable("no reader")
+    >>> read_best(Image.new("RGB", (40, 20), "white"), broken)
+    Traceback (most recent call last):
+    ...
+    snipper.core.OcrUnavailable: no reader
+    """
+    start = time.monotonic()
+    readings = []
+    for name, view in ocr_views(img):
+        try:
+            readings.append((name, read(view)))
+        except OcrUnavailable:
+            if not readings:
+                raise
+            break
+        if time.monotonic() - start >= budget_s:
+            break
+    name, text = best_reading(readings)
+    return (text, name) if with_view else text
 
 
 # ---- watching the area ----

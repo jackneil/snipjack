@@ -1443,18 +1443,37 @@ class App:
             except core.PermissionNeeded as reason:
                 self._done(f"Couldn't copy the text: {reason}")
                 return
-            try:
-                text = plat.ocr(image)
-            except core.OcrUnavailable as reason:
-                self.flash(box, "Couldn't read the text")
-                self._done(f"Couldn't copy the text: {reason}")
-                return
-            said = core.copied_text_message(text)
-            if text.strip():
-                plat.text_to_clipboard(text)
-            self.flash(box, said)
-            self._remember(image, text)
-            self._done(f"{said}.")
+            got = {}
+
+            def work():  # one read for each cleaned-up view: off the Tk thread, so the app stays awake
+                try:
+                    got["text"] = core.read_best(image, plat.ocr, budget_s=plat.ui["ocr_budget_s"])
+                except BaseException as error:
+                    got["error"] = error
+            worker = threading.Thread(target=work, name="snipper-read-text", daemon=True)
+            worker.start()
+
+            def finish():
+                if worker.is_alive():
+                    self.root.after(50, finish)
+                    return
+                error = got.get("error")
+                if isinstance(error, core.OcrUnavailable):
+                    self.flash(box, "Couldn't read the text")
+                    self._done(f"Couldn't copy the text: {error}")
+                    return
+                if error is not None:
+                    log.error("".join(traceback.format_exception(error)))
+                    self._done(WENT_WRONG)
+                    return
+                text = got["text"]
+                said = core.copied_text_message(text)
+                if text.strip():
+                    plat.text_to_clipboard(text)
+                self.flash(box, said)
+                self._remember(image, text)
+                self._done(f"{said}.")
+            finish()
         self._hide_panel_then(read, rects=[box])
 
     def paste(self, image=None, on_done=None, remember=True, session=None):

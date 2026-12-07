@@ -96,6 +96,7 @@ ui = {
     "click_refused": "Didn't paste: macOS refused the click.", "os_name": "macOS",
     "mac_words": True, "permission_lines": True, "hand_back": True, "display_scaling": False,
     "note_corner": "top right",  # where toast() puts a note: under the menu bar, near the menu bar icon
+    "ocr_budget_s": 5.0,  # Copy as text tries cleaned-up views of the area for this long (Vision reads slower)
 }
 
 OVERLAY_LEVEL = 1000  # above the menu bar (24) and the Dock (20); a borderless window below 24 is pushed under the menu bar

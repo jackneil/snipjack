@@ -10,7 +10,7 @@ Copy the same area of your screen again and again with one key, and paste it str
 - **Copy it again with a key.** One shortcut copies that same area whenever you want, with a quick flash to show what was taken.
 - **Paste it into a chosen spot.** Pick a spot in another app (a chat box, a document), and one shortcut copies the area, clicks that spot, pastes, and presses Enter after the wait you set.
 - **Follows that window.** If the window you paste into moves, grows, gets minimized, or is closed and opened again, the paste still finds it. If some other window is in front, nothing is pasted and it tells you why.
-- **Copy the words as text.** Reads the words in the area and puts them on the clipboard as plain text.
+- **Copy the words as text.** Reads the words in the area and puts them on the clipboard as plain text. It also reads text that's hard to see: faint or tiny text, colored text on a background of the same brightness, and text behind a see-through layer, under a watermark or over a picture. It reads what's on the screen, so a page that blocks selecting or copying its text can't stop it. Text blurred until the letters run together can't be read back, and on Windows neither can text with a line struck through it.
 - **Watch and send on change.** Keeps an eye on the area and sends it to the paste spot when it changes, with a wait you choose between sends.
 - **A message with the paste.** Type a line to go in after the picture. `{time}` and `{date}` fill in when it's sent.
 - **History.** Every copy is kept (the newest 50 unless you change it), so you can copy or paste an earlier one again.
