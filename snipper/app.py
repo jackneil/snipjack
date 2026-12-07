@@ -1158,8 +1158,14 @@ class App:
         return None
 
     def _watch_sent(self, session, pasted):
-        """A send is over (on_done of its paste)."""
+        """A send is over (on_done of its paste): True sent, False failed, None held back because
+        someone kept using the keyboard or mouse, which waits like the check before a send and
+        doesn't count toward the three failed tries that stop a watch."""
         if not self._watch_current(session):
+            return
+        if pasted is None:
+            self._watch_pause(session, "Waiting to send: someone is using the keyboard or mouse.")
+            self._watch_later(session, session.interval * 1000, self._watch_look)
             return
         if pasted:
             session.sent += 1
@@ -1905,7 +1911,7 @@ class App:
                               window=None, where=core.window_words(target), point=None, back=None, mouse_back=False,
                               activated=False, pasted=False, text_put=False, seq=None, clip=None, words=None,
                               pasted_image=None, front_before=None, area_top=None, timers=[], ended=False,
-                              cancelled=False, complete=False, reading=None)
+                              cancelled=False, complete=False, reading=None, held_back=False)
         self.job = job
         if session is not None:
             session.job = job
@@ -2002,6 +2008,7 @@ class App:
         elif time.monotonic() < give_up:
             self._paste_later(job, 250, lambda j: self._paste_after_read(j, give_up))
         else:
+            job.held_back = True  # a watch waits and tries again, as it does before a send; not a failed send
             self._paste_end(job, "Didn't paste: someone kept using the keyboard or mouse while it read the words.")
 
     def _paste_go(self, job):
@@ -2239,7 +2246,7 @@ class App:
             log.error(traceback.format_exc())
         if job.on_done:
             try:
-                job.on_done(job.pasted)
+                job.on_done(None if job.held_back else job.pasted)
             except Exception:
                 log.error(traceback.format_exc())
 

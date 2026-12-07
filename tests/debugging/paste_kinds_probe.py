@@ -31,14 +31,14 @@ sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, "C:/Github/snipjack-release-harness")
 from selftest_loop import HumanWatch, idle_seconds  # noqa: E402
 
-from snipper import plat  # noqa: E402
+from snipper import core, plat  # noqa: E402
 from snipper.plat import win  # noqa: E402
 
 WIDTHS = (120, 160, 200)
 NAMES = ("ALPHA", "BRAVO", "CHARLIE")
 EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E}
 MOD_VKS = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B}
-NAMED = {"enter": 0x0D, "end": 0x23, "home": 0x24, "down": 0x28, "up": 0x26, "pagedown": 0x22, "tab": 0x09,
+NAMED = {"enter": 0x0D, "end": 0x23, "home": 0x24, "down": 0x28, "up": 0x26, "pagedown": 0x22, "tab": 0x09, "delete": 0x2E,
          "esc": 0x1B}
 
 
@@ -246,7 +246,50 @@ class Probe:
         record["read"] = ocr_order(plat.grab_window(window))
         return record
 
+    def run_teams_retest(self, watch, account):
+        """teams-send left its three pastes in the message box of a new chat with yourself (the
+        window still read "starting a new conversation"): clear that box, then send once with a
+        longer wait and see whether the placeholder goes, which only a sent message does. It types
+        only while that chat shows the placeholder (and, before clearing, the test words), so a
+        draft in any other chat is never touched. Only token counts are reported."""
+        record = {"case": "teams-retest"}
+
+        def tokens(window):
+            text = core.read_best(plat.grab_window(window), plat.ocr, budget_s=6)
+            return {t: text.count(t) for t in ("ALPHA", "caption alpha", "BRAVO", "CHARLIE",
+                                              "starting a new conversation")}
+        os.startfile(f"msteams:/l/chat/0/0?users={account}")
+        time.sleep(8)
+        window = plat.window_info(plat.foreground_window())
+        if not window or window["exe"].lower() != "ms-teams.exe":
+            record["error"] = "Teams didn't come to the front"
+            return record
+        record["before"] = before = tokens(window)
+        if not (before["starting a new conversation"] and before["ALPHA"]):
+            record["error"] = "the chat isn't the probe's new chat with its test words, so nothing was typed"
+            return record
+
+        def clear():
+            return self.keys_in(window, "ctrl+r", "ctrl+a", "delete")
+        record["cleared"] = clear()
+        time.sleep(1.5)
+        record["after_clear"] = tokens(window)
+        if record["after_clear"]["ALPHA"] or watch.mouse or watch.keys:
+            record["error"] = "the test words didn't go away (or a person used the PC), so nothing was sent"
+            return record
+        record["sent_steps"] = (self.keys_in(window, "ctrl+r") and self.step("picture", 0, window, None)
+                                and not time.sleep(1.5) and self.step("caption", 0, window, None)
+                                and not time.sleep(5.0) and plat.foreground_window() == window["id"]
+                                and press("enter"))
+        time.sleep(6)
+        record["after_send"] = after = tokens(window)
+        if after["starting a new conversation"]:  # not sent: leave the box empty again
+            record["cleared_again"] = clear()
+        return record
+
     def run_case(self, name, watch):
+        if name.startswith("teams-retest:"):
+            return self.run_teams_retest(watch, name.split(":", 1)[1])
         if name == "gdocs-under":
             return self.run_gdocs(watch)
         if name.startswith("teams-send:"):

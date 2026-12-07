@@ -89,8 +89,8 @@ Each job below says what to set: the Each paste choice on the Snip tab, and any 
 
 | To do this | Set this | Tested |
 | --- | --- | --- |
-| Keep a log of pictures in a document, each under the last, with the time | Each paste: Add it under the last one. Message: `{time}`. Then Copy and paste now, or Watch for changes. | Word and Google Docs on Windows; Word, TextEdit, Notes and Google Docs on a Mac |
-| Send a picture to a chat when something on the screen changes | Each paste: Send it. Pick the chat's message box as the paste spot, then Watch for changes. | Sending: Teams on Windows. Watch: the self-test's own window |
+| Keep a log of pictures in a document, each under the last, with the time | Each paste: Add it under the last one. Message: `{time}`. Then Copy and paste now, or Watch for changes. | Word and Google Docs on Windows; Word, TextEdit and Google Docs on a Mac |
+| Send a picture to a chat when something on the screen changes | Each paste: Send it. Pick the chat's message box as the paste spot, then Watch for changes. | The self-test's own window |
 | Send in a chat where Enter only starts a new line | Each paste: Send it. Advanced, Send with: Ctrl+Enter (Command+Enter on a Mac), whatever the chat sends with. | The self-test's own window |
 | Put each picture on a new PowerPoint slide | Pick the paste spot on the slide itself (not the list of slides). Each paste: Just put it in. Advanced, Before each paste, press: Ctrl+M. | PowerPoint on Windows |
 | Log a number from the screen down an Excel column | Pick the paste spot in the Excel window, then click the first empty cell. Each paste: Send it (Enter moves down a row). Advanced: Paste: the words in it; Keep my cursor on; Wait before sending: 0. No message (in Excel, Shift+Enter moves up a cell). | Excel on Windows |

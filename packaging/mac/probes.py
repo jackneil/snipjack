@@ -587,40 +587,31 @@ def probe_pasteclean(say, seconds):
     say("Notes: not open" if notes is None else f"Notes: {_notes_rows_naming(notes['pid'])} rows name the test note")
 
 
-def _notes_delete(pid, say):
-    """Delete the probe's note and nothing else: select the one row in Notes' list that names
-    NOTE_TITLE, check the note then open starts with NOTE_TITLE, put the keyboard in the list and
-    press Edit > Delete (with the list focused it deletes the selected note). True when no row
-    names the test note afterwards. Says what it did."""
+def _notes_delete(notes, say):
+    """Delete the probe's note and nothing else: click the one row in Notes' list that names
+    NOTE_TITLE (the list then has the keyboard), check the note then open starts with NOTE_TITLE,
+    and press Delete, which in the list deletes the selected note. True when no row names the test
+    note afterwards. Says what it did."""
     import ApplicationServices as AX
+    from snipper.plat import mac
+    pid = notes["pid"]
     rows = _notes_rows(pid)
     if len(rows) != 1:
         say(f"  Notes: {len(rows)} rows name the test note, so nothing was deleted")
         return False
-    AX.AXUIElementSetAttributeValue(rows[0], AX.kAXSelectedAttribute, True)
+    _, point = AX.AXValueGetValue(_ax_value(rows[0], AX.kAXPositionAttribute), AX.kAXValueCGPointType, None)
+    _, extent = AX.AXValueGetValue(_ax_value(rows[0], AX.kAXSizeAttribute), AX.kAXValueCGSizeType, None)
+    mac.activate(notes)
+    time.sleep(0.8)
+    if not mac.click(round(point.x + extent.width / 2), round(point.y + extent.height / 2), expect=notes["id"]):
+        say("  Notes: the click on the test note's row didn't go in, so nothing was deleted")
+        return False
     time.sleep(1.5)
-    if not _notes_showing_test_note(pid):
+    if not _notes_showing_test_note(pid) or mac.foreground_window() != notes["id"]:
         say("  Notes: the note open isn't the test note, so nothing was deleted")
         return False
-    listing = _ax_value(rows[0], AX.kAXParentAttribute)
-    if listing is not None:
-        AX.AXUIElementSetAttributeValue(listing, AX.kAXFocusedAttribute, True)
-    time.sleep(0.5)
-    menu_bar = _ax_value(AX.AXUIElementCreateApplication(pid), AX.kAXMenuBarAttribute)
-    items, stack = [], [menu_bar] if menu_bar is not None else []
-    while stack:
-        element = stack.pop()
-        if _ax_value(element, AX.kAXRoleAttribute) == "AXMenuItem" and _ax_text(element).strip() == "Delete":
-            items.append(element)
-        stack.extend(_ax_children(element))
-    if len(items) != 1:
-        say(f"  Notes: the menu bar had {len(items)} Delete items, so nothing was deleted")
-        return False
-    if not _notes_showing_test_note(pid):  # checked again right before it acts
-        say("  Notes: the note open changed, so nothing was deleted")
-        return False
-    AX.AXUIElementPerformAction(items[0], AX.kAXPressAction)
-    time.sleep(2.0)
+    mac._post(mac._keys(0x33, 0))  # Delete (the key over Return): in the list it deletes the selected note
+    time.sleep(3.0)
     left = _notes_rows_naming(pid)
     if left:
         say(f"  Notes: after Delete, {left} rows still name the test note")
@@ -643,7 +634,7 @@ def probe_notesclean(say, seconds):
             recent = "Recently Deleted" in " ".join(_ax_text(c) for c in [element, *_ax_children(element)])
         stack.extend(_ax_children(element))
     say(f"Notes: {_notes_rows_naming(notes['pid'])} rows name the test note; Recently Deleted showing: {recent}")
-    say(f"Notes: test note deleted {_notes_delete(notes['pid'], say)}")
+    say(f"Notes: test note deleted {_notes_delete(notes, say)}")
 
 
 def mac_escape():
@@ -802,7 +793,7 @@ def _notes_run(say, mac):
         time.sleep(2)
         say(f"Notes with cmd+down: {'all keys went in' if done else 'stopped early'}; {_read_order(mac, notes)}")
     finally:
-        say(f"  Notes: test note deleted {_notes_delete(notes['pid'], say)}")
+        say(f"  Notes: test note deleted {_notes_delete(notes, say)}")
 
 
 def main(argv, folder=None):
