@@ -20,6 +20,8 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     apps         who has the keyboard with Safari, Chrome, VS Code and Claude each opened in front
     launcher     nobody may have the keyboard while a launcher (Command+Space) is open over VS Code
     locked [s]   screen_locked() once a second (lock the screen meanwhile)
+    covered      is a Chrome window copied as it is now while another window covers all of it: a
+                 throwaway profile shows a ticking clock, and two copies 2 s apart must differ
 """
 import os
 import subprocess
@@ -30,7 +32,8 @@ from pathlib import Path
 
 from snipper import core
 
-PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked")
+PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
+          "covered")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -330,6 +333,67 @@ def probe_locked(say, seconds):
         time.sleep(1)
 
 
+CLOCK_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>SnipClock test</title></head>
+<body style="margin:0;background:white;font:bold 120px Helvetica;display:flex;align-items:center;justify-content:center;height:100vh">
+<div id="t"></div><script>
+function tick(){document.getElementById('t').textContent=new Date().toTimeString().slice(0,8);}
+tick();setInterval(tick,200);</script></body></html>"""
+
+
+def probe_covered(say, seconds):
+    """A covered browser window: Chrome, in a throwaway profile, shows a ticking clock; a second
+    Chrome window covers all of it; two copies of the clock window 2 s apart must still differ."""
+    import tempfile
+
+    from PIL import ImageChops
+
+    from snipper.plat import mac
+    folder = Path(tempfile.mkdtemp(prefix="snipclock-"))
+    page = folder / "clock.html"
+    page.write_text(CLOCK_PAGE, encoding="utf-8")
+    cover = folder / "cover.html"
+    cover.write_text("<body style='background:#556677'></body>", encoding="utf-8")
+
+    def chrome(where, size, url):
+        subprocess.run(["open", "-na", "Google Chrome", "--args", f"--user-data-dir={folder / 'profile'}",
+                        "--no-first-run", "--no-default-browser-check", "--new-window",
+                        f"--window-position={where}", f"--window-size={size}", url],
+                       capture_output=True, timeout=30, check=False)
+
+    def clock():
+        return next((w for w in mac._windows() if "SnipClock test" in w["title"]), None)
+
+    def ticking(label):
+        window = clock()
+        if window is None:
+            say(f"{label}: the clock window isn't on the screen")
+            return
+        try:
+            first = mac.grab_window(window).convert("RGB")
+            time.sleep(2)
+            second = mac.grab_window(window).convert("RGB")
+            changed = first.size == second.size and ImageChops.difference(first, second).getbbox() is not None
+            say(f"{label}: two copies 2 s apart differ: {changed}")
+        except core.WindowNotDrawn as error:
+            say(f"{label}: WindowNotDrawn {error.why}")
+
+    chrome("300,200", "900,420", page.as_uri())
+    time.sleep(6)
+    window = clock()
+    say(f"clock window found: {window is not None}")
+    if window is None:
+        return
+    ticking("uncovered")
+    chrome("250,150", "1000,520", cover.as_uri())
+    time.sleep(3)
+    left, top, right, bottom = window["rect"]
+    under = mac.window_at((left + right) // 2, (top + bottom) // 2)
+    say(f"covered fully: {under is not None and under['id'] != window['id']}")
+    time.sleep(30)
+    ticking("covered 30 s")
+    subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
 def main(argv, folder=None):
     """Run the probe argv names; its lines go to out_path (the second hotkey process prints them
     for the first). Returns the exit code."""
@@ -352,7 +416,7 @@ def main(argv, folder=None):
         try:
             {"idle": probe_idle, "hotkey": probe_hotkey, "focus": probe_focus, "at": probe_at,
              "layout": probe_layout, "keys": probe_keys, "paste": probe_paste, "apps": probe_apps, "launcher": probe_launcher,
-             "locked": probe_locked}[name](say, seconds)
+             "locked": probe_locked, "covered": probe_covered}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

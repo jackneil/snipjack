@@ -234,6 +234,7 @@ from ..update import UpdateError
 
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
+    "grab_window", "windows_front_to_back",
     "screen_locked", "idle_seconds", "last_injected", "default_instance",
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
     "clipboard_seq",
@@ -264,6 +265,7 @@ ui = {
     "click_refused": "Didn't paste: Windows refused the click.", "os_name": "Windows",
     "mac_words": False, "permission_lines": False, "hand_back": False, "display_scaling": True,
     "note_corner": "bottom right",  # where toast() puts a note: above the taskbar's notification area
+    "ocr_budget_s": 2.5,  # Copy as text tries cleaned-up views of the area for this long (a read is about 0.1 s)
 }
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -411,6 +413,19 @@ user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.DrawTextW.argtypes = [wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(wintypes.RECT), wintypes.UINT]
 user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT]
 user32.SystemParametersInfoW.restype = wintypes.BOOL
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, wintypes.LPVOID,
+                            wintypes.LPVOID, wintypes.UINT]
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT,
+                                       wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
 dwmapi = ctypes.WinDLL("dwmapi")
 dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
 dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
@@ -512,6 +527,142 @@ def grab(bbox=None):
         raise
     except Exception as error:
         raise OSError(f"the screen couldn't be copied: {error}") from error
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+
+def _frame(hwnd):
+    """The part of a window a person sees, (left, top, right, bottom): its rect without the
+    invisible resize border Windows 10 and 11 add around it."""
+    rect = wintypes.RECT()
+    if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:  # EXTENDED_FRAME_BOUNDS
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+PRINT_WAIT_S = 3.0  # how long a copy of a window waits for its app to draw it (it takes 20 to 40 ms)
+_printing = {}  # window id -> the helper still waiting for that window's app to draw
+
+
+def grab_window(window):
+    """A picture of one window as its app draws it, even under other windows, in pixels: the part
+    a person sees (_frame). Raises core.WindowNotDrawn when the window is closed, minimized, hidden
+    or on another desktop ("hidden"), its app isn't answering ("busy"), or its app draws nothing for it
+    off the screen ("refused"), and OSError when Windows can't make the picture.
+
+    >>> grab_window({"id": 0})
+    Traceback (most recent call last):
+    ...
+    snipper.core.WindowNotDrawn: closed
+    """
+    hwnd = window.get("id")
+    if not hwnd or not user32.IsWindow(hwnd):
+        raise core.WindowNotDrawn("closed")
+    if user32.IsIconic(hwnd) or _cloaked(hwnd) or not user32.IsWindowVisible(hwnd):  # minimized, elsewhere, to the tray
+        raise core.WindowNotDrawn("hidden")
+    outer, frame = wintypes.RECT(), _frame(hwnd)
+    if frame is None or not user32.GetWindowRect(hwnd, ctypes.byref(outer)):
+        raise core.WindowNotDrawn("closed")
+    width, height = outer.right - outer.left, outer.bottom - outer.top
+    if width <= 0 or height <= 0:
+        raise core.WindowNotDrawn("hidden")
+    buffer = _print_window(hwnd, width, height)
+    if buffer is None:
+        raise core.WindowNotDrawn("busy")
+    img = Image.frombuffer("RGB", (width, height), buffer, "raw", "BGRX", 0, 1)
+    img = img.crop((frame[0] - outer.left, frame[1] - outer.top, frame[2] - outer.left, frame[3] - outer.top))
+    if core.nothing_drawn(img):
+        raise core.WindowNotDrawn("refused")
+    return img
+
+
+def _print_window(hwnd, width, height):
+    """The window's pixels (BGRX) from PrintWindow, which has its app draw them: so they're taken
+    on a helper thread, PRINT_WAIT_S at most, or an app that stopped answering would freeze this
+    one as long as it's stuck (measured: 7.5 s for a 7.5 s hang). This thread's own windows are
+    taken here, since a helper would wait on this very thread. None when the app isn't answering:
+    asked first, too slow to draw, or still drawing for a helper from before. Raises OSError when
+    Windows can't make the picture."""
+    if user32.GetWindowThreadProcessId(hwnd, None) == kernel32.GetCurrentThreadId():
+        return _print_now(hwnd, width, height)
+    waiting = _printing.get(hwnd)
+    if waiting is not None and waiting.is_alive():
+        return None
+    answer = ctypes.c_size_t()
+    if not user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x2, 500, ctypes.byref(answer)):  # WM_NULL, SMTO_ABORTIFHUNG
+        return None
+    got = {}
+
+    def work():
+        try:
+            got["pixels"] = _print_now(hwnd, width, height)
+        except (OSError, core.WindowNotDrawn) as error:
+            got["error"] = error
+    helper = threading.Thread(target=work, name="snipper-print-window", daemon=True)
+    _printing[hwnd] = helper
+    helper.start()
+    helper.join(PRINT_WAIT_S)
+    if helper.is_alive():
+        return None
+    _printing.pop(hwnd, None)
+    if "error" in got:
+        raise got["error"]
+    return got["pixels"]
+
+
+def _print_now(hwnd, width, height):
+    """PrintWindow into a bitmap the size of the window's rect, on this thread: its pixels (BGRX).
+    Raises core.WindowNotDrawn("refused") when Windows won't print it (measured: an elevated
+    window, Task Manager, for a copy of SnipJack that isn't), OSError when the bits can't be read."""
+    screen = user32.GetDC(None)
+    dc = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
+    buffer = ctypes.create_string_buffer(width * height * 4)
+    try:
+        old = gdi32.SelectObject(dc, bitmap)
+        drawn = user32.PrintWindow(hwnd, dc, 2)  # PW_RENDERFULLCONTENT: the app's own drawing, covered or not
+        header = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+        rows = gdi32.GetDIBits(dc, bitmap, 0, height, buffer, ctypes.byref(header), 0)
+        gdi32.SelectObject(dc, old)
+    finally:
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(dc)
+        user32.ReleaseDC(None, screen)
+    if not drawn:
+        raise core.WindowNotDrawn("refused")
+    if rows != height:
+        raise OSError("Windows couldn't make a picture of the window")
+    return buffer
+
+
+_SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"}  # the taskbars and the desktop
+
+
+def windows_front_to_back():
+    """The windows a person sees and can pick, front to back, as window_at dicts whose rect is the
+    part a person sees (_frame): shown, not minimized, not on another desktop, not click-through,
+    not a tool palette, and not the taskbar or the desktop."""
+    found = []
+
+    def each(hwnd, _lparam):
+        extended = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
+        if (user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd) and not _cloaked(hwnd)
+                and not extended & 0xA0 and _class_name(hwnd) not in _SHELL_CLASSES):  # TOOLWINDOW, TRANSPARENT
+            found.append(hwnd)
+        return True
+    user32.EnumWindows(_WNDENUMPROC(each), 0)
+    windows = []
+    for hwnd in found:
+        frame = _frame(hwnd)
+        if frame and frame[2] - frame[0] >= 20 and frame[3] - frame[1] >= 20:
+            windows.append(dict(_window_info(hwnd), rect=list(frame)))
+    return windows
 
 
 class _MONITORINFO(ctypes.Structure):

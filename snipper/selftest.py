@@ -24,8 +24,8 @@ from webbrowser import open as webbrowser_open
 
 from . import core, plat, ui
 
-SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "message", "watch", "history", "settings",
-            "updates", "autostart", "panel")
+SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "watch", "history",
+            "settings", "updates", "autostart", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 SMALL_MAC = (1280, 800)  # the smallest screen macOS 12 runs on, in points
@@ -129,8 +129,8 @@ class Source:
         x, y = self.label.winfo_rootx(), self.label.winfo_rooty()
         return x, y, x + self.label.winfo_width(), y + self.label.winfo_height()
 
-    def show(self, text, bg="white"):
-        self.label.config(text=text, bg=bg)
+    def show(self, text, bg="white", fg="black"):
+        self.label.config(text=text, bg=bg, fg=fg)
 
 
 class SelfTest:
@@ -686,7 +686,7 @@ class SelfTest:
         plat.clear_clipboard()
         app.hotkeys.fake("text")
         pump(0.3)
-        self.wait_idle()
+        self.wait_idle(15)
         got = plat.clipboard_text() or ""
         screen = ("screen",)
         check("Copy as text puts the words in the area on the clipboard", " ".join(got.split()) == "Magic Snipper 123",
@@ -697,18 +697,185 @@ class SelfTest:
         source.show("First line\nSecond line 42")
         pump(0.4)
         app.run("text")
-        self.wait_idle()
+        self.wait_idle(15)
         got = plat.clipboard_text() or ""
         check("...lines come out top to bottom", [" ".join(line.split()) for line in got.splitlines()]
               == ["First line", "Second line 42"], got, needs=screen)
         source.show("")
         pump(0.4)
         app.run("text")
-        self.wait_idle()
+        self.wait_idle(15)
         check("an area with no words says so and leaves the clipboard alone",
-              app.status.get() == "No text found in the area." and plat.clipboard_text() == got,
+              app.status.get() == "No text found." and plat.clipboard_text() == got,
               (app.status.get(), plat.clipboard_text()), needs=screen)
+        # each one Windows' reader gets nothing from as it is; the cleaned-up views read it
+        for what, fg, bg in (("faint gray on gray", "#a8a8a8", "#b8b8b8"), ("dim text on dark", "#3a3a3a", "#202020"),
+                             ("red on green of the same brightness", "#d05050", "#4a9a4a")):
+            source.show("Magic Snipper 123", bg=bg, fg=fg)
+            pump(0.4)
+            plat.clear_clipboard()
+            app.run("text")
+            self.wait_idle(15)
+            got = plat.clipboard_text() or ""
+            check(f"Copy as text reads {what}", " ".join(got.split()) == "Magic Snipper 123",
+                  (got, app.status.get()), needs=screen)
         source.show("Magic Snipper 123")
+
+    def section_source(self):
+        """The picker picks a window with a click and a whole screen with S. A picked window is
+        copied as itself, by Copy again, Copy as text and Watch, even while another window covers
+        all of it; a minimized one says so; and it won't watch the window it pastes into."""
+        from PIL import Image
+        app, check, pump = self.app, self.check, self.pump
+        screen, both = ("screen",), ("screen", "access")
+        kept = {key: app.settings()[key] for key in ("box", "source", "spot", "target", "enter", "message", "watch")}
+        source = self.ensure_source()
+        source.show("Magic Snipper 123")
+        self.to_front(source.win)
+        pump(0.4)
+        source_id = plat.tk_window_id(source.win)
+        sx, sy = source.win.winfo_rootx(), source.win.winfo_rooty()
+        cover, home = None, source.win.geometry()
+
+        def newest(before):
+            """The newest clip's size and the words in it, when there's a new one."""
+            stems = core.list_history(app.history_dir)
+            if not stems or stems == before:
+                return None, ""
+            with Image.open(app.history_dir / f"{stems[0]}.png") as picture:
+                return picture.size, " ".join(core.read_best(picture.convert("RGB"), plat.ocr).split())
+        try:
+            app.run("pick")
+            pump(2, until=lambda: app.canvas is not None)
+            pump(0.3)
+            vx, vy = app.canvas_origin
+            for event in ("<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+                app.canvas.event_generate(event, x=sx + 30 - vx, y=sy + 60 - vy, sendevent=True)
+            pump(3, until=lambda: not app.picking)
+            saved = app.settings()["source"]
+            check("a click in the picker picks the window under it, and copies it",
+                  saved["kind"] == "window" and saved["window"]["id"] == source_id
+                  and app.status.get().startswith("Window picked and copied: ") and plat.clipboard_image_size(),
+                  (saved, app.status.get()), needs=screen)
+
+            cover = tk.Toplevel(self.root)
+            cover.title("SnipJack self-test cover")
+            keep_on_top(cover)
+            cover.geometry(f"{source.win.winfo_width() + 80}x{source.win.winfo_height() + 120}+{sx - 40}+{sy - 60}")
+            tk.Label(cover, text="COVER WINDOW", font=(plat.ui["font"], 30), bg="#ffe9a8").pack(fill="both", expand=True)
+            self.helpers.append(cover)
+            self.to_front(cover)
+            pump(0.6)
+            under = plat.window_at(sx + 30, sy + 60)
+            check("the cover window is over all of the source window", under is not None and under["id"] != source_id,
+                  under, needs=screen)
+            before = core.list_history(app.history_dir)
+            app.hotkeys.fake("again")
+            pump(0.3)
+            self.wait_idle(6)
+            _size, words = newest(before)
+            check("Copy again copies the picked window as itself while another window covers it",
+                  "Magic Snipper 123" in words and "COVER" not in words, (words, app.status.get()), needs=screen)
+            plat.clear_clipboard()
+            app.hotkeys.fake("text")
+            pump(0.3)
+            self.wait_idle(15)
+            got = " ".join((plat.clipboard_text() or "").split())
+            check("Copy as text reads the picked window while another window covers it",
+                  "Magic Snipper 123" in got and "COVER" not in got, (got, app.status.get()), needs=screen)
+
+            target = self.ensure_target()
+            self.aim()
+            app.save(enter=False, message="", watch={"interval": 1, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
+            target.clear()
+            before = core.list_history(app.history_dir)
+            app.hotkeys.fake("paste")
+            pump(0.3)
+            self.wait_idle(6)
+            _size, words = newest(before)
+            check("Copy and paste now pastes the picked window as itself while another window covers it",
+                  len(target.pastes) == 1 and "Magic Snipper 123" in words and "COVER" not in words,
+                  (target.pastes, words, app.status.get()), needs=both)
+            target.clear()
+            app.hotkeys.fake("watch")
+            pump(1, until=lambda: app.watching)
+            pump(1.4)  # its first look sets the starting point
+            source.show("Changed under the cover", bg="#d6ffd6")
+            pump(6, until=lambda: app.watch_sent >= 1 and not app.busy)
+            check("Watch sends a change in the picked window while another window covers it",
+                  app.watch_sent == 1 and len(target.pastes) == 1,
+                  (app.watching, app.watch_sent, target.pastes, app.status.get()), needs=both)
+            if app.watching:
+                app.hotkeys.fake("watch")
+                pump(1, until=lambda: not app.watching)
+            source.show("Magic Snipper 123")
+            cover.destroy()
+            self.helpers.remove(cover)
+            cover = None
+            pump(0.3)
+
+            source.win.iconify()
+            pump(0.8)
+            app.hotkeys.fake("again")
+            pump(0.5)
+            check("a minimized window it copies says so, and nothing is copied",
+                  app.status.get().startswith("Didn't copy: the ") and " is minimized" in app.status.get(),
+                  app.status.get())
+            source.win.deiconify()
+            self.to_front(source.win)
+            pump(0.5)
+            app.remember_spot((sx + 30, sy + 60))
+            app.hotkeys.fake("watch")
+            pump(0.5)
+            check("it won't watch the window it pastes into",
+                  not app.watching and app.status.get().startswith("Can't watch: the window it copies is the one it "),
+                  app.status.get(), needs=screen)
+
+            source.win.geometry(f"560x220+{sx - 120}+{sy + 40}")
+            pump(0.6)
+            frame = next((w["rect"] for w in plat.windows_front_to_back() if w["id"] == source_id), None)
+            before = core.list_history(app.history_dir)
+            app.hotkeys.fake("again")
+            pump(0.3)
+            self.wait_idle(6)
+            size, words = newest(before)
+            check("a picked window that moved and changed size is copied where it is now, all of it",
+                  frame is not None and size == self.pixels(frame) and "Magic Snipper 123" in words,
+                  (frame, size, words, app.status.get()), needs=screen)
+            source.win.geometry(home)
+            pump(0.4)
+
+            app.run("pick")
+            pump(2, until=lambda: app.canvas is not None)
+            pump(0.3)
+            app.canvas.winfo_toplevel().event_generate("<KeyPress-s>", sendevent=True)
+            pump(2, until=lambda: not app.picking)
+            saved = app.settings()["source"]
+            check("S in the picker picks the whole screen under the mouse, and copies it",
+                  saved["kind"] == "screen" and app.status.get() == "Screen picked and copied.",
+                  (saved, app.status.get()), needs=screen)
+
+            self.aim()
+            app.save(source={"kind": "screen", "screen": {"rect": list(core.screen_under(plat.monitors(),
+                                                                                          *target.spot()))}})
+            app.hotkeys.fake("watch")
+            pump(0.5)
+            check("it won't watch a whole screen the window it pastes into is on",
+                  not app.watching and app.status.get().startswith(
+                      "Can't watch: the window it pastes into is on the screen it copies"), app.status.get(),
+                  needs=screen)
+        finally:
+            if app.watching:
+                app.stop_watch("Stopped watching.")
+            if cover is not None:
+                cover.destroy()
+                self.helpers.remove(cover)
+            if source.win.state() == "iconic":
+                source.win.deiconify()
+            source.win.geometry(home)
+            source.show("Magic Snipper 123")
+            app.save(**kept)
+            pump(0.3)
 
     def section_message(self):
         """A message typed in the window goes in after the picture, then Enter, then the picture
@@ -1031,7 +1198,7 @@ class SelfTest:
         app.save(history={"on": True, "keep": 3})
         app.save(box=list(source.box()))
         app.run("text")
-        self.wait_idle()
+        self.wait_idle(15)
         newest = core.list_history(app.history_dir)[0]
         words = (app.history_dir / f"{newest}.txt").read_text(encoding="utf-8") if newest else ""
         check("copied text is kept beside its picture", " ".join(words.split()) == "Magic Snipper 123", words)
@@ -1448,7 +1615,7 @@ class SelfTest:
         new = core.display_hotkey(NEW_COMBO)  # Ctrl+Alt+Shift+F3, or Control+Option+Shift+F3 on a Mac
         check("Change takes the new shortcut from the keys pressed",
               nagged == core.capture_combo("a", set())[1] and app.capture is None and saved == NEW_COMBO
-              and app.status.get() == f'"Pick a new area" is now {new}.',
+              and app.status.get() == f'"Pick what to copy" is now {new}.',
               (nagged, saved, app.status.get()))
         new_probe = plat.start_hotkeys([("pick", NEW_COMBO)], noop)
         old_probe = plat.start_hotkeys([("pick", old)], noop)
@@ -1457,10 +1624,10 @@ class SelfTest:
         check(f"...registers it with {plat.ui['os_name']} and lets the old one go",
               new_probe.failed == [NEW_COMBO] and old_probe.failed == [], (new_probe.failed, old_probe.failed))
         tray_rows = [row[1] for row in app.tray.items if row[1]] if app.tray else []
-        check("...and the tab, the Snip button, the hint line and the tray menu all show it",
-              app.shortcut_texts["pick"].get() == new and new in app.hint_text.get()
-              and app.key_texts["pick"].get() == new and any(new in text for text in tray_rows),
-              (app.shortcut_texts["pick"].get(), app.key_texts["pick"].get(), app.hint_text.get(), tray_rows))
+        check("...and the tab, the Snip button and the tray menu all show it",
+              app.shortcut_texts["pick"].get() == new and app.key_texts["pick"].get() == new
+              and any(new in text for text in tray_rows),
+              (app.shortcut_texts["pick"].get(), app.key_texts["pick"].get(), tray_rows))
         app.hotkeys.fake("pick")
         pump(2, until=lambda: app.canvas is not None)
         opened = app.canvas is not None
@@ -1483,7 +1650,7 @@ class SelfTest:
         changed = app.set_shortcut("again", NEW_COMBO)
         check("a shortcut this app already uses for something else is refused",
               not changed and app.status.get() == (
-                  f'{new} is already the shortcut for "Pick a new area". '
+                  f'{new} is already the shortcut for "Pick what to copy". '
                   f"Kept {core.display_hotkey(again)}.") and app.settings()["hotkeys"]["again"] == again,
               (changed, app.status.get()))
         app.change_shortcut("again")

@@ -66,6 +66,7 @@ from ..update import UpdateError
 
 __all__ = [
     "set_dpi_aware", "set_app_id", "system_dpi", "virtual_screen", "primary_size", "monitors", "grab",
+    "grab_window", "windows_front_to_back",
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
     "clipboard_seq",
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
@@ -96,6 +97,7 @@ ui = {
     "click_refused": "Didn't paste: macOS refused the click.", "os_name": "macOS",
     "mac_words": True, "permission_lines": True, "hand_back": True, "display_scaling": False,
     "note_corner": "top right",  # where toast() puts a note: under the menu bar, near the menu bar icon
+    "ocr_budget_s": 5.0,  # Copy as text tries cleaned-up views of the area for this long (Vision reads slower)
 }
 
 OVERLAY_LEVEL = 1000  # above the menu bar (24) and the Dock (20); a borderless window below 24 is pushed under the menu bar
@@ -612,11 +614,46 @@ def grab(bbox=None):
     else:
         left, top, right, bottom = (int(v) for v in bbox)
         width, height = right - left, bottom - top
+    return _screencapture(["-R", f"{left},{top},{width},{height}"], width)
+
+
+def grab_window(window):
+    """A picture of one window as it is drawn, even under other windows (screencapture -l takes the
+    window server's own copy of it), without its shadow, in pixels, saying its dpi. Raises
+    core.PermissionNeeded("screen") without Screen Recording, core.WindowNotDrawn when the window
+    is closed, or minimized or on another Space ("hidden": nothing of it is drawn), and OSError
+    when screencapture fails."""
+    import Quartz
+    if not Quartz.CGPreflightScreenCaptureAccess():
+        raise core.PermissionNeeded("screen")
+    number = int(window.get("id") or 0)
+    entries = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, number) if number else None
+    entry = next((e for e in entries or [] if int(e.get("kCGWindowNumber", 0)) == number), None)
+    if entry is None:
+        raise core.WindowNotDrawn("closed")
+    if not entry.get("kCGWindowIsOnscreen"):
+        raise core.WindowNotDrawn("hidden")
+    left, _top, right, _bottom = bounds_rect(entry.get("kCGWindowBounds") or {})
+    img = _screencapture(["-o", "-l", str(number)], right - left)
+    if core.nothing_drawn(img):
+        raise core.WindowNotDrawn("refused")
+    return img
+
+
+def windows_front_to_back():
+    """The windows a person sees and can pick, front to back, as window_at dicts: the ordinary
+    ones (layer 0) on the screen. The app leaves out its own windows by id."""
+    return _windows()
+
+
+def _screencapture(where, width):
+    """screencapture's picture of where (its -R rect or -l window arguments), saying its dpi for a
+    width in points; screencapture's own PNG is kept for the clipboard."""
     fd, path = tempfile.mkstemp(prefix="snipper-grab-", suffix=".png")
     os.close(fd)
     try:
-        done = subprocess.run(["/usr/sbin/screencapture", "-x", "-t", "png", "-R", f"{left},{top},{width},{height}",
-                               path], capture_output=True, timeout=30)
+        done = subprocess.run(["/usr/sbin/screencapture", "-x", "-t", "png", *where, path],
+                              capture_output=True, timeout=30)
         data = Path(path).read_bytes()
     except subprocess.TimeoutExpired as error:
         raise OSError("screencapture didn't finish in 30 seconds") from error

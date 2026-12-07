@@ -6,16 +6,20 @@ instance names, and the box and spot math the app layer needs.
 """
 import functools
 import json
+import logging
 import os
 import re
 import shutil
 import sys
 import tempfile
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import APP_NAME, BUNDLE_ID, REPO
+
+log = logging.getLogger("snipper")
 
 SETTINGS_VERSION = 2
 SETTINGS_FILE = "settings.json"
@@ -27,8 +31,8 @@ HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch")
 ACTIVE_HOTKEYS = HOTKEY_ACTIONS
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
                    "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
-ACTION_NAMES = {"pick": "Pick a new area", "again": "Copy the area again", "paste": "Copy and paste now",
-                "panel": "Open this window", "text": "Copy as text", "watch": "Watch the area"}
+ACTION_NAMES = {"pick": "Pick what to copy", "again": "Copy again", "paste": "Copy and paste now",
+                "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes"}
 NESTED = ("hotkeys", "history", "watch", "updates")
 IMPORT_KEYS = ("box", "spot", "target", "enter", "delay")  # tray_promoted stays behind: own tray entry
 
@@ -370,7 +374,7 @@ def hotkey_clash(hotkeys, action, combo):
 def clash_message(combo, other):
     """
     >>> clash_message("ctrl+alt+a", "pick")
-    'Ctrl+Alt+A is already the shortcut for "Pick a new area".'
+    'Ctrl+Alt+A is already the shortcut for "Pick what to copy".'
     """
     return f'{display_hotkey(combo)} is already the shortcut for "{ACTION_NAMES[other]}".'
 
@@ -466,28 +470,17 @@ def _shown(hotkeys, action):
         return None
 
 
-_HINT_WORDS = (("paste", "copies and pastes"), ("again", "only copies"), ("text", "copies the words"),
-               ("watch", "watches the area"), ("pick", "picks a new area"))
+def shortcuts_note():
+    """The words under the Shortcuts tab's list: how a shortcut is changed, and the other way in.
 
-
-def shortcuts_hint(hotkeys):
-    """The line on the Shortcuts tab that says, in plain words, what each shortcut does.
-
-    >>> shortcuts_hint(DEFAULT_HOTKEYS)
-    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+W watches the area, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
-    >>> shortcuts_hint({"paste": "ctrl+shift+f8"})
-    'From anywhere: Ctrl+Shift+F8 copies and pastes. The tray icon opens this window.'
-    >>> shortcuts_hint({})
-    'The tray icon opens this window.'
-    >>> set_mac_words(True); shortcuts_hint({"panel": "ctrl+alt+p"}); set_mac_words(False)
-    'Control+Option+P or the menu bar icon opens this window.'
+    >>> shortcuts_note()
+    'Click a shortcut or its Change button, then press the new keys while holding Ctrl, Alt or Win. If another app already uses those keys, the old shortcut stays. The tray icon opens this window too.'
+    >>> set_mac_words(True); shortcuts_note(); set_mac_words(False)
+    'Click a shortcut or its Change button, then press the new keys while holding Control, Option or Command. If another app already uses those keys, the old shortcut stays. The menu bar icon opens this window too.'
     """
-    parts = [f"{shown} {what}" for action, what in _HINT_WORDS
-             if action in ACTIVE_HOTKEYS and (shown := _shown(hotkeys, action))]
-    panel = _shown(hotkeys, "panel")
     icon = "menu bar icon" if _MAC_WORDS else "tray icon"
-    tail = f"{panel} or the {icon} opens this window." if panel else f"The {icon} opens this window."
-    return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
+    return (f"Click a shortcut or its Change button, then press the new keys while holding {modifier_words()}. "
+            f"If another app already uses those keys, the old shortcut stays. The {icon} opens this window too.")
 
 
 def tray_menu(hotkeys, watching=False, versions=()):
@@ -498,10 +491,10 @@ def tray_menu(hotkeys, watching=False, versions=()):
     ('Open SnipJack', 'panel')
     ("Show what's picked", 'show')
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
-    ('Copy the area\\tCtrl+Alt+C', 'again')
+    ('Copy again\\tCtrl+Alt+C', 'again')
     ('Copy as text\\tCtrl+Alt+T', 'text')
-    ('Watch the area\\tCtrl+Alt+W', 'watch')
-    ('Pick a new area\\tCtrl+Alt+A', 'pick')
+    ('Watch for changes\\tCtrl+Alt+W', 'watch')
+    ('Pick what to copy\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
     ('SnipJack 1.1.0', None)
@@ -515,8 +508,8 @@ def tray_menu(hotkeys, watching=False, versions=()):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
-            row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
-            row("Stop watching" if watching else "Watch the area", "watch"), row("Pick a new area", "pick"),
+            row("Copy and paste now", "paste"), row("Copy again", "again"), row("Copy as text", "text"),
+            row("Stop watching" if watching else "Watch for changes", "watch"), row("Pick what to copy", "pick"),
             ("Clip history", "history"), *([None, *versions] if versions else []), None, (f"Quit {APP_NAME}", "quit")]
 
 
@@ -607,7 +600,9 @@ def default_settings():
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
+    ['version', 'box', 'source', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
+    >>> s["source"]
+    {'kind': 'area'}
     >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["updates"]
     ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"]
@@ -615,7 +610,8 @@ def default_settings():
     >>> default_settings()["hotkeys"] is s["hotkeys"]
     False
     """
-    return {"version": SETTINGS_VERSION, "box": None, "spot": None, "target": None, "enter": True,
+    return {"version": SETTINGS_VERSION, "box": None, "source": {"kind": "area"}, "spot": None, "target": None,
+            "enter": True,
             "delay": 1.0, "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
@@ -726,6 +722,29 @@ def _target(value):
             "id": saved_id if isinstance(saved_id, int) and not isinstance(saved_id, bool) else None}
 
 
+def _source(value):
+    """What it copies: {"kind": "area"} (the box), {"kind": "window", "window": a target_record}
+    or {"kind": "screen", "screen": {"rect": [left, top, right, bottom]}}. Anything else is the
+    area, so a settings file from before windows and screens could be picked copies its box.
+
+    >>> _source({"kind": "window", "window": {"exe": "a.exe", "cls": "X", "title": "t", "rect": [0, 0, 9, 9], "id": 4}})
+    {'kind': 'window', 'window': {'exe': 'a.exe', 'cls': 'X', 'title': 't', 'rect': [0, 0, 9, 9], 'id': 4}}
+    >>> _source({"kind": "screen", "screen": {"rect": [0, 0, 2560, 1440]}})
+    {'kind': 'screen', 'screen': {'rect': [0, 0, 2560, 1440]}}
+    >>> _source(None), _source({"kind": "window", "window": "junk"}), _source({"kind": "screen"})
+    ({'kind': 'area'}, {'kind': 'area'}, {'kind': 'area'})
+    """
+    if isinstance(value, dict):
+        window = _target(value.get("window")) if value.get("kind") == "window" else None
+        if window:
+            return {"kind": "window", "window": window}
+        screen = value.get("screen") if value.get("kind") == "screen" else None
+        rect = _box_list(screen.get("rect")) if isinstance(screen, dict) else None
+        if rect:
+            return {"kind": "screen", "screen": {"rect": rect}}
+    return {"kind": "area"}
+
+
 def normalize(raw):
     """Settings v2 with every key present and of the right type; a value of the wrong type gets
     its default. A dict with none of the keys only v2 has is a v1 file and is migrated. Unknown
@@ -760,6 +779,7 @@ def normalize(raw):
             out[key] = value
     out["version"] = SETTINGS_VERSION
     out["box"] = _box_list(out["box"])
+    out["source"] = _source(out["source"])
     out["spot"] = _spot_dict(out["spot"])
     out["target"] = _target(out["target"])
     out["enter"] = _flag(out["enter"], True)
@@ -899,12 +919,15 @@ def import_settings(src, dest):
     >>> _ = old.write_text(json.dumps({"box": [1, 2, 30, 40], "spot": [5, 6], "enter": False,
     ...                                "tray_promoted": True, "junk": 1}))
     >>> dest = folder / "new" / "settings.json"
-    >>> save_settings(dest, {"version": 2, "hotkeys": {"pick": "ctrl+shift+q"}})
+    >>> save_settings(dest, {"version": 2, "hotkeys": {"pick": "ctrl+shift+q"},
+    ...                      "source": {"kind": "screen", "screen": {"rect": [0, 0, 1920, 1080]}}})
     >>> import_settings(old, dest)
     (['box', 'spot', 'enter'], ['tray_promoted'])
     >>> s = load_settings(dest)
     >>> s["box"], s["spot"], s["enter"], s["hotkeys"]["pick"], s["tray_promoted"], "junk" in s
     ([1, 2, 30, 40], {'x': 5, 'y': 6}, False, 'ctrl+shift+q', False, False)
+    >>> s["source"]  # the box it brought is what it copies
+    {'kind': 'area'}
     >>> _ = old.write_text("[1, 2]")
     >>> import_settings(old, dest)
     Traceback (most recent call last):
@@ -919,6 +942,8 @@ def import_settings(src, dest):
     left_out = [key for key in ("tray_promoted",) if key in raw]
     settings = load_settings(dest)
     settings.update({key: picked[key] for key in carried})
+    if "box" in carried:
+        settings["source"] = {"kind": "area"}
     save_settings(dest, settings)
     return carried, left_out
 
@@ -1004,6 +1029,52 @@ class PermissionNeeded(Exception):
         super().__init__(permission_off(what))
 
 
+class WindowNotDrawn(Exception):
+    """A window SnipJack copies has no picture to give. .why is "closed", "hidden" (minimized, or
+    on another desktop), "busy" (its app isn't answering) or "refused" (its app draws nothing for
+    it off the screen); window_not_drawn says it in words."""
+
+    def __init__(self, why):
+        self.why = why
+        super().__init__(why)
+
+
+def window_not_drawn(window, why):
+    """Why a copy of a window got nothing, after "Didn't copy: " and the like.
+
+    >>> window_not_drawn({"exe": "chrome.exe", "title": "Inbox"}, "hidden")
+    "the Chrome window 'Inbox' is minimized, hidden or on another desktop, so there's nothing to copy."
+    >>> window_not_drawn({"exe": "chrome.exe", "title": ""}, "closed")
+    'the Chrome window it copies is closed. Open it, or pick what to copy again.'
+    >>> window_not_drawn({"exe": "game.exe", "title": ""}, "refused")
+    "the Game window can't be copied while other windows cover it. Bring it to the front, or pick an area."
+    >>> window_not_drawn({"exe": "game.exe", "title": ""}, "busy")
+    "the Game window isn't answering just now, so it can't be copied. Try again in a moment."
+    """
+    words = window_words(window)
+    if why == "closed":
+        return f"{words} it copies is closed. Open it, or pick what to copy again."
+    if why == "hidden":
+        return f"{words} is minimized, hidden or on another desktop, so there's nothing to copy."
+    if why == "busy":
+        return f"{words} isn't answering just now, so it can't be copied. Try again in a moment."
+    return f"{words} can't be copied while other windows cover it. Bring it to the front, or pick an area."
+
+
+def nothing_drawn(img):
+    """True for a picture with nothing in it: every pixel black, which is what Windows gives for a
+    window whose app only draws what's on the screen.
+
+    >>> from PIL import Image
+    >>> nothing_drawn(Image.new("RGB", (8, 8))), nothing_drawn(Image.new("RGB", (8, 8), (0, 0, 1)))
+    (True, False)
+    """
+    return all(high == 0 for _low, high in img.convert("RGB").getextrema())
+
+
+SMALL_PICTURE = 1_000_000  # pixels: below this the text reader misses small print, so it reads a doubled copy
+
+
 def ocr_scale(width, height, max_side=10000):
     """How much to scale a picture before reading text from it: small ones are doubled (the
     reader misses small print), ones past the reader's size limit are shrunk to fit.
@@ -1013,7 +1084,7 @@ def ocr_scale(width, height, max_side=10000):
     """
     if max(width, height) > max_side:
         return max_side / max(width, height)
-    if width * height < 1_000_000 and max(width, height) * 2 <= max_side:
+    if width * height < SMALL_PICTURE and max(width, height) * 2 <= max_side:
         return 2
     return 1
 
@@ -1035,11 +1106,197 @@ def copied_text_message(text):
     >>> copied_text_message("abc"), copied_text_message("a" * 1234), copied_text_message("x")
     ('Copied 3 characters', 'Copied 1,234 characters', 'Copied 1 character')
     >>> copied_text_message("  \\n ")
-    'No text found in the area'
+    'No text found'
     """
     if not text.strip():
-        return "No text found in the area"
+        return "No text found"
     return f"Copied {len(text):,} character{'' if len(text) == 1 else 's'}"
+
+
+def ocr_views(img):
+    """The picture as the text reader gets it, first as it is, then cleaned up the ways that let it
+    read text pages make hard to see: (name, picture) pairs, made one at a time, the ones that
+    help most first.
+
+    channel: the one color channel with the most contrast, stretched, for faint text, see-through
+    layers and colored text on a background as bright as it. open: speckle, stripes and grid lines
+    lifted off at twice the size (only for a SMALL_PICTURE: a big area's text isn't small, and
+    doubling it costs seconds and hundreds of megabytes). flatten: the background (a heavy blur of
+    the picture) taken away, for text over gradients, pictures and watermarks. sharpen: for light
+    blur and washed-out text.
+
+    >>> from PIL import Image, ImageDraw
+    >>> faint = Image.new("RGB", (60, 20), (178, 178, 178))
+    >>> ImageDraw.Draw(faint).rectangle((10, 5, 30, 12), fill=(154, 154, 154))
+    >>> views = dict(ocr_views(faint))
+    >>> list(views)
+    ['plain', 'channel', 'open', 'flatten', 'sharpen']
+    >>> views["channel"].getextrema(), views["open"].size
+    ((0, 255), (120, 40))
+    >>> [name for name, _ in ocr_views(Image.new("RGB", (1000, 1000), "white"))]
+    ['plain', 'channel', 'flatten', 'sharpen']
+    """
+    from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
+    rgb = img.convert("RGB")
+    yield "plain", rgb
+    channel = max(rgb.split(), key=lambda band: ImageStat.Stat(band).stddev[0])
+    yield "channel", ImageOps.autocontrast(channel, cutoff=1)
+    gray = ImageOps.grayscale(rgb)
+    boost = ImageOps.autocontrast(gray, cutoff=1)
+    if rgb.width * rgb.height < SMALL_PICTURE:
+        double = boost.resize((boost.width * 2, boost.height * 2), Image.Resampling.LANCZOS)
+        yield "open", double.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+    radius = max(6, min(rgb.size) // 8)
+    background = gray.filter(ImageFilter.GaussianBlur(radius))
+    yield "flatten", ImageOps.autocontrast(ImageOps.invert(ImageChops.difference(gray, background)), cutoff=1)
+    yield "sharpen", boost.filter(ImageFilter.UnsharpMask(radius=2, percent=250, threshold=1))
+
+
+_WORDISH = re.compile(r"^(?:[$#€£]?\d[\d.,:/%-]*[%kKmM]?|[^\W\d_](?:[^\W\d_]|['’-])*[^\W\d_]|[AaIi])$")
+_PUNCT = ".,;:!?()[]{}\"'“”‘’…"
+_REAL_LI = {"II", "III", "Ill", "ill"}  # the words and numerals made only of l and I
+
+
+def reading_score(text):
+    """How much real text a reading holds: the letters of the tokens that look like words (in any
+    alphabet) or numbers, less twice the letters of the junk a reader makes of noise: runs of l, I
+    and |, one letter three times running, long words with no vowel. Symbols, codes, addresses and
+    other mixes count for nothing either way, so a reading never wins by dropping a dash, a
+    bullet, an accent or an operator.
+
+    >>> reading_score("Quarterly revenue rose 14 percent, 1000 times.")
+    38
+    >>> reading_score("IlIl | lll ,,, rnmn")
+    -22
+    >>> reading_score("I paid $40 at jack@example.com for H8935EWUM5")
+    13
+    >>> reading_score("Größe für Straße, café") == reading_score("Große fur Straße, cafe") == 18
+    True
+    >>> reading_score("• Henry III — x = a - b; www.example.com") == reading_score("Henry III x a b")
+    True
+    >>> reading_score("") == 0 and reading_score("Quarterly") > reading_score("Qu4rter1y")
+    True
+    """
+    score = 0
+    for token in text.split():
+        core = token.strip(_PUNCT)
+        if not core:
+            continue
+        if ((len(core) > 1 and set(core) <= set("lI|!") and core not in _REAL_LI)
+                or (core.isalpha() and re.search(r"(.)\1\1", core.lower()))):
+            score -= 2 * len(core)
+        elif _WORDISH.match(core):
+            alpha = re.sub(r"['’-]", "", core)
+            no_vowel = (alpha.isalpha() and alpha.isascii() and len(alpha) > 3
+                        and not re.search(r"[aeiouy]", alpha, re.I))
+            score += -2 * len(core) if no_vowel else len(core)
+    return score
+
+
+def _line_key(line):
+    """A line's words, lowercased and without punctuation, for telling repeated lines apart."""
+    return tuple(word for word in (token.strip(_PUNCT).lower() for token in line.split()) if word)
+
+
+def best_reading(readings):
+    """Of several (view name, text) readings of one picture, the one with the most real text
+    (reading_score), any reading with letters or digits ahead of one with none. A line counts as
+    many times as most of the readings that have it saw it (as the first of them did, when they
+    split evenly): a reader sometimes sees one line twice in a cleaned-up view (in two, when both
+    are made from the same gray picture), and that mustn't win on length, while rows that really
+    repeat (a status column) are seen repeated by most. Among readings that tie, the one whose
+    words the others share most: a reader can turn a word into another real word of the same
+    length ("Snipper" into "Shipper") in one view and not the rest. After that the first wins, so
+    a page the plain picture reads well reads as before.
+
+    >>> best_reading([("plain", "IlIl lll"), ("channel", "Quarterly revenue")])
+    ('channel', 'Quarterly revenue')
+    >>> twice = "Our new model\\nOur new model."
+    >>> best_reading([("plain", "Our new model"), ("channel", twice), ("open", "Our new model"),
+    ...               ("sharpen", twice)])
+    ('plain', 'Our new model')
+    >>> best_reading([("plain", "Pending\\nPending\\nPending\\nApproved"),
+    ...               ("open", "Pending\\nPendlng\\nPending\\nApproved")])[0]
+    'plain'
+    >>> best_reading([("plain", "Magic Shipper 123"), ("channel", "Magic Snipper 123"),
+    ...               ("open", "Magic Snipper 123")])
+    ('channel', 'Magic Snipper 123')
+    >>> best_reading([("plain", "Größe für Straße"), ("open", "Große fur Straße")])[0]
+    'plain'
+    >>> best_reading([("plain", "for (i = 0; i < n; i++) { x = a - b; }"), ("open", "for (i")])[0]
+    'plain'
+    >>> best_reading([("plain", ""), ("channel", "x + y = z")]), best_reading([("plain", "x + y = z"), ("open", "")])
+    (('channel', 'x + y = z'), ('plain', 'x + y = z'))
+    >>> best_reading([("plain", "same words"), ("channel", "same words")])
+    ('plain', 'same words')
+    """
+    lines = []
+    for _, text in readings:
+        seen = {}
+        for line in text.splitlines():
+            key = _line_key(line)
+            count, score = seen.get(key, (0, reading_score(line)))
+            seen[key] = (count + 1, score)
+        lines.append(seen)
+
+    def usual(key):
+        counts = [seen[key][0] for seen in lines if key in seen]
+        tally = Counter(counts)
+        return next(count for count in counts if tally[count] == max(tally.values()))
+    kept = [{key: min(count, usual(key)) for key, (count, _) in seen.items()} for seen in lines]
+    bags = [Counter(word for key, count in counts.items() for word in key * count) for counts in kept]
+
+    def rank(index):
+        score = sum(lines[index][key][1] * count for key, count in kept[index].items())
+        shared = sum(sum((bags[index] & bag).values()) for at, bag in enumerate(bags) if at != index)
+        return any(ch.isalnum() for ch in readings[index][1]), score, shared
+    return readings[max(range(len(readings)), key=rank)]
+
+
+def read_best(img, read, budget_s=2.5, with_view=False):
+    """Read the text in a picture with read (plat.ocr) once as it is, then in each cleaned-up view
+    (ocr_views), and keep the reading best_reading picks. A view isn't tried when the time so far
+    plus the longest read yet would pass budget_s. A reader that can't read at all says so on the
+    first try (OcrUnavailable); a view that can't be made or read later is logged, and the
+    readings already made stand. with_view=True also gives the winning view's name.
+
+    >>> from PIL import Image
+    >>> def read(view):  # reads the cleaned-up gray views, gets junk from the plain color one
+    ...     return "Quarterly revenue rose" if view.mode == "L" else "IlIl lll"
+    >>> read_best(Image.new("RGB", (40, 20), "white"), read, with_view=True)
+    ('Quarterly revenue rose', 'channel')
+    >>> read_best(Image.new("RGB", (40, 20), "white"), read, budget_s=0)
+    'IlIl lll'
+    >>> def plain_only(view):
+    ...     if view.mode == "L":
+    ...         raise OcrUnavailable("the reader went away")
+    ...     return "Quarterly revenue"
+    >>> read_best(Image.new("RGB", (40, 20), "white"), plain_only)
+    'Quarterly revenue'
+    >>> def broken(view):
+    ...     raise OcrUnavailable("no reader")
+    >>> read_best(Image.new("RGB", (40, 20), "white"), broken)
+    Traceback (most recent call last):
+    ...
+    snipper.core.OcrUnavailable: no reader
+    """
+    start, longest = time.monotonic(), 0.0
+    readings, views = [], ocr_views(img)
+    while not readings or time.monotonic() - start + longest < budget_s:
+        began = time.monotonic()
+        try:
+            found = next(views, None)
+            if found is None:
+                break
+            readings.append((found[0], read(found[1])))
+        except Exception as error:
+            if not readings:
+                raise
+            log.info(f"Copy as text kept the readings it had; the next view failed: {error!r}")
+            break
+        longest = max(longest, time.monotonic() - began)
+    name, text = best_reading(readings)
+    return (text, name) if with_view else text
 
 
 # ---- watching the area ----
@@ -1341,6 +1598,22 @@ def history_options(settings):
     return bool(history.get("on", True)), keep
 
 
+def history_count_text(count, on, keep):
+    """The line over the clip history, on the History tab and in the clip history window.
+
+    >>> history_count_text(0, True, 50), history_count_text(1, True, 50), history_count_text(6, True, 50)
+    ('No clips yet.', '1 clip kept (the newest 50).', '6 clips kept (the newest 50).')
+    >>> history_count_text(0, False, 50), history_count_text(3, False, 50)
+    ("The history is off, so copies aren't kept.", "The history is off, so copies aren't kept. 3 older clips are here.")
+    """
+    if not on:
+        older = f" {count} older clip{'' if count == 1 else 's'} {'is' if count == 1 else 'are'} here." if count else ""
+        return f"The history is off, so copies aren't kept.{older}"
+    if not count:
+        return "No clips yet."
+    return f"{count} clip{'' if count == 1 else 's'} kept (the newest {keep})."
+
+
 def autostart_args(executable, frozen, instance="main", data_dir=None):
     """The command that starts this app at sign-in, in its tray: the app itself when it's a built
     app, else the windowless Python running -m snipper.
@@ -1631,6 +1904,85 @@ def box_on_monitors(box, monitors):
     return all(on_monitors(point, monitors) for point in box_points(box))
 
 
+def window_under(windows, x, y):
+    """The first window, of windows listed front to back, whose rect holds the point, or None.
+
+    >>> wins = [{"id": 1, "rect": [100, 100, 300, 200]}, {"id": 2, "rect": [0, 0, 800, 600]}]
+    >>> window_under(wins, 150, 150)["id"], window_under(wins, 50, 50)["id"], window_under(wins, 900, 50)
+    (1, 2, None)
+    """
+    return next((w for w in windows if w.get("rect") and on_monitors((x, y), [w["rect"]])), None)
+
+
+def screen_under(monitors, x, y):
+    """The (left, top, right, bottom) of the monitor holding the point, or None.
+
+    >>> screen_under([(0, 0, 2560, 1440), (2560, 0, 4480, 1080)], 3000, 500)
+    (2560, 0, 4480, 1080)
+    """
+    return next((tuple(m) for m in monitors if on_monitors((x, y), [m])), None)
+
+
+def outline_box(box, monitors, pad=3, inset=2):
+    """Where Show what's picked draws its outline around box: pad pixels outside it, but each side
+    kept inset pixels inside the monitor that side is on, so a whole screen's outline shows and
+    never spills onto the monitor beside it.
+
+    >>> monitors = [(0, 0, 3440, 1440), (-1080, 192, 0, 2112)]
+    >>> outline_box((0, 0, 3440, 1440), monitors), outline_box((-1080, 192, 0, 2112), monitors)
+    ((2, 2, 3438, 1438), (-1078, 194, -2, 2110))
+    >>> outline_box((100, 100, 400, 300), monitors), outline_box((-200, 300, 200, 500), monitors)
+    ((97, 97, 403, 303), (-203, 297, 203, 503))
+    """
+    left, top, right, bottom = box
+    mid_x, mid_y = (left + right) // 2, (top + bottom) // 2
+    x0, y0, x1, y1 = left - pad, top - pad, right + pad, bottom + pad
+    side = screen_under(monitors, left, mid_y)
+    x0 = max(x0, side[0] + inset) if side else x0
+    side = screen_under(monitors, right - 1, mid_y)
+    x1 = min(x1, side[2] - inset) if side else x1
+    side = screen_under(monitors, mid_x, top)
+    y0 = max(y0, side[1] + inset) if side else y0
+    side = screen_under(monitors, mid_x, bottom - 1)
+    y1 = min(y1, side[3] - inset) if side else y1
+    return x0, y0, x1, y1
+
+
+def tag_spot(box, monitors, room=40, inset=16):
+    """Where Show what's picked puts its words for box, as (x, y, anchor): above it, else below
+    it, else inside its top (a whole screen), with room measured on the monitor of that side.
+
+    >>> monitors = [(0, 0, 3440, 1440), (-1080, 192, 0, 2112)]
+    >>> tag_spot((100, 200, 400, 300), monitors), tag_spot((100, 10, 400, 300), monitors)
+    ((97, 190, 'sw'), (97, 310, 'nw'))
+    >>> tag_spot((0, 0, 3440, 1440), monitors), tag_spot((-1080, 192, 0, 2112), monitors)
+    ((16, 16, 'nw'), (-1064, 208, 'nw'))
+    """
+    left, top, right, bottom = box
+    mid_x = (left + right) // 2
+    home = screen_under(monitors, left, top) or screen_under(monitors, mid_x, (top + bottom) // 2)
+    x = max(left - 3, home[0] + 4) if home else left - 3
+    above = screen_under(monitors, mid_x, top)
+    if above is None or top - above[1] > room:
+        return x, top - 10, "sw"
+    below = screen_under(monitors, mid_x, bottom - 1)
+    if below is None or below[3] - bottom > room:
+        return x, bottom + 10, "nw"
+    return (max(left, home[0]) if home else left) + inset, (max(top, home[1]) if home else top) + inset, "nw"
+
+
+def find_screen(rect, monitors):
+    """The monitor a saved screen is now: the one with the same top-left corner, which stays put
+    when the resolution changes. None once no monitor starts there.
+
+    >>> find_screen([0, 0, 2560, 1440], [(0, 0, 1920, 1080), (1920, 0, 3840, 1080)])
+    (0, 0, 1920, 1080)
+    >>> find_screen([2560, 0, 4480, 1080], [(0, 0, 2560, 1440)]) is None
+    True
+    """
+    return next((tuple(m) for m in monitors if tuple(m[:2]) == tuple(rect[:2])), None)
+
+
 def choose_window(windows, target, exclude=(), strict=False):
     """The window a paste should go to, from windows listed front to back, or None. Titles are
     compared after normalize_title. It never falls back to some other window of the same app.
@@ -1705,19 +2057,49 @@ def app_name(target):
     return name[:1].upper() + name[1:]
 
 
-def window_words(target):
-    """The paste spot's window in words, for the status line.
+_TITLE_SEPARATORS = (" - ", " — ", " – ", " | ")  # Firefox ends its titles with an em dash
+
+
+def title_without_app(title, app):
+    """A window title without a last part that names its app, which the words around it name
+    already: "Sales dashboard - Google Chrome" in Chrome is "Sales dashboard". For showing only;
+    finding a window again goes by the whole title.
+
+    >>> title_without_app("Sales dashboard - Google Chrome", "Chrome")
+    'Sales dashboard'
+    >>> title_without_app("app.py - snipjack - Visual Studio Code", "Code")
+    'app.py - snipjack'
+    >>> title_without_app("Notes — Mozilla Firefox", "Firefox"), title_without_app("Notepad", "Notepad")
+    ('Notes', 'Notepad')
+    >>> title_without_app("Budget - Q3", "Excel"), title_without_app(" - Notepad", "Notepad")
+    ('Budget - Q3', ' - Notepad')
+    """
+    low = app.lower()
+    for separator in _TITLE_SEPARATORS:
+        head, found, tail = title.rpartition(separator)
+        if found and head.strip() and low in tail.lower():
+            return head.strip()
+    return title
+
+
+def window_words(target, missing="the window"):
+    """A window in words, the same way everywhere: its app, then its title without the unread
+    count and without the app's own name. Lowercase, for the middle of a sentence; missing when
+    there is no window.
 
     >>> window_words({"exe": "slack.exe", "title": "(3) general"})
     "the Slack window 'general'"
-    >>> window_words({"exe": "notepad.exe", "title": ""}), window_words(None)
-    ('the Notepad window', 'the window')
+    >>> window_words({"exe": "chrome.exe", "title": "Sales dashboard - Google Chrome"})
+    "the Chrome window 'Sales dashboard'"
+    >>> window_words({"exe": "notepad.exe", "title": ""}), window_words(None), window_words(None, "something else")
+    ('the Notepad window', 'the window', 'something else')
     """
     if not target:
-        return "the window"
-    title = normalize_title(target.get("title"))
+        return missing
+    app = app_name(target)
+    title = title_without_app(normalize_title(target.get("title")), app)
     shown = f" '{title[:40]}{'…' if len(title) > 40 else ''}'" if title else ""
-    return f"the {app_name(target)} window{shown}"
+    return f"the {app} window{shown}"
 
 
 def not_open_message(target):
@@ -1815,25 +2197,6 @@ def same_window_kind(now, saved):
     return bool(now and saved) and (now["exe"], now["cls"]) == (saved.get("exe"), saved.get("cls"))
 
 
-def describe(target):
-    """A window in a few words: its app, and its title when it has one.
-
-    >>> describe(None), describe({"exe": "notepad.exe", "title": ""})
-    ('nothing', 'notepad')
-    >>> describe({"exe": "chrome.exe", "title": "  Inbox  "})
-    'chrome (Inbox)'
-    >>> describe({"exe": "chrome.exe", "title": "x" * 50})
-    'chrome (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…)'
-    """
-    if not target:
-        return "nothing"
-    name = Path(target.get("exe") or "?").stem
-    title = (target.get("title") or "").strip()
-    if not title:
-        return name
-    return f"{name} ({title[:40]}{'…' if len(title) > 40 else ''})"
-
-
 def area_text(box):
     """The panel's line for the copy area.
 
@@ -1843,13 +2206,60 @@ def area_text(box):
     return f"{box[2] - box[0]} × {box[3] - box[1]} at {box[0]}, {box[1]}" if box else "Not picked yet"
 
 
+def source_text(source, box, monitors=()):
+    """The panel's line for what it copies: the area's size and place, the window, or the screen.
+
+    >>> source_text({"kind": "area"}, (10, 20, 330, 260)), source_text({"kind": "area"}, None)
+    ('320 × 240 at 10, 20', 'Not picked yet')
+    >>> source_text({"kind": "window", "window": {"exe": "chrome.exe", "title": "(2) Inbox"}}, None)
+    "The Chrome window 'Inbox'"
+    >>> source_text({"kind": "screen", "screen": {"rect": [2560, 0, 4480, 1080]}}, None,
+    ...             [(0, 0, 2560, 1440), (2560, 0, 4480, 1080)])
+    'Screen 2, 1920 × 1080'
+    >>> source_text({"kind": "screen", "screen": {"rect": [5000, 0, 6000, 900]}}, None, [(0, 0, 2560, 1440)])
+    "A screen that isn't connected now"
+    """
+    if source["kind"] == "window":
+        words = window_words(source["window"])
+        return words[:1].upper() + words[1:]
+    if source["kind"] == "screen":
+        rect = find_screen(source["screen"]["rect"], monitors)
+        if rect is None:
+            return "A screen that isn't connected now"
+        number = [tuple(m) for m in monitors].index(rect) + 1
+        return f"Screen {number}, {rect[2] - rect[0]} × {rect[3] - rect[1]}"
+    return area_text(box)
+
+
+def source_rect(source, box, monitors):
+    """Where what it copies is, for the Snip tab's picture: the area, the window where it was
+    picked, or the screen (None once that screen isn't connected).
+
+    >>> source_rect({"kind": "area"}, (10, 20, 330, 260), [])
+    (10, 20, 330, 260)
+    >>> source_rect({"kind": "window", "window": {"rect": [0, 0, 800, 600]}}, None, [])
+    (0, 0, 800, 600)
+    >>> source_rect({"kind": "screen", "screen": {"rect": [0, 0, 2560, 1440]}}, None, [(0, 0, 1920, 1080)])
+    (0, 0, 1920, 1080)
+    """
+    if source["kind"] == "window":
+        rect = source["window"].get("rect")
+        return tuple(rect) if rect else None
+    if source["kind"] == "screen":
+        return find_screen(source["screen"]["rect"], monitors)
+    return box
+
+
 def spot_text(spot, target):
     """The panel's line for the paste spot.
 
-    >>> spot_text((500, 600), {"exe": "notepad.exe", "title": ""}), spot_text(None, None)
-    ('notepad at 500, 600', 'Not picked yet')
+    >>> spot_text((500, 600), {"exe": "notepad.exe", "title": "Team notes - Notepad"}), spot_text(None, None)
+    ("The Notepad window 'Team notes' at 500, 600", 'Not picked yet')
     """
-    return f"{describe(target)} at {spot[0]}, {spot[1]}" if spot and target else "Not picked yet"
+    if not (spot and target):
+        return "Not picked yet"
+    words = window_words(target)
+    return f"{words[:1].upper()}{words[1:]} at {spot[0]}, {spot[1]}"
 
 
 def button_keys(hotkeys, action):

@@ -1,14 +1,16 @@
-"""SnipJack: copy an area of the screen, and paste it into another window.
+"""SnipJack: copy an area of the screen, a window or a whole screen, and paste it into another
+window.
 
 Shortcuts, from anywhere (the defaults; settings.json can change them):
-  Ctrl+Alt+A  drag a box over the screen; that area is copied and remembered
-  Ctrl+Alt+C  copy the remembered area again (a quick white flash shows it)
-  Ctrl+Alt+V  copy the area, click the remembered paste spot, paste, and press
+  Ctrl+Alt+A  pick what to copy: drag over an area, click a window, or press S
+              for the whole screen; it's copied and remembered
+  Ctrl+Alt+C  copy it again (a quick white flash shows it)
+  Ctrl+Alt+V  copy it, click the remembered paste spot, paste, and press
               Enter after the wait you set (when that box is ticked)
   Ctrl+Alt+P  open the SnipJack window, where all of this is set up
               (clicking its tray icon does too; right-click it for Quit)
 
-"Show what's picked" (in the window and the tray menu) outlines the copy area
+"Show what's picked" (in the window and the tray menu) outlines what it copies
 in red and rings the paste spot in blue for a few seconds. Everything picked
 is kept in settings.json in the data folder, so it survives restarts.
 
@@ -21,7 +23,7 @@ a moved or switched window never gets a stray Enter.
         so it runs beside a copy that is already running
 """
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 APP_NAME = "SnipJack"
 BUNDLE_ID = "com.jackmd.snipjack"
 TEAM_ID = "H8935EWUM5"  # the Apple developer team the Mac app is signed by; an update must be too
