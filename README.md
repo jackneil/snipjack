@@ -48,7 +48,7 @@ Whatever you pick is copied to the clipboard at once, kept in the history, and r
 
 **An area** stays where you drew it, whatever window is there.
 
-Copying never changes anything on the screen, and a web page you copy can't tell: the picture comes from the system, the way a screenshot does, and the page gets no event for it. On Windows, copying a whole window asks its app to draw it, the same request the app gets whenever its window needs drawing again (on a Mac the system keeps its own copy, so the app isn't asked). If that app isn't answering, SnipJack doesn't wait on it: it copies the window from the screen when nothing covers it, and otherwise says so.
+Copying never changes anything on the screen, and a web page you copy can't tell: the picture comes from the system, the way a screenshot does, and the page gets no event for it. On Windows, copying a whole window asks its app to draw it, the same request the app gets whenever its window needs drawing again. If that app isn't answering, SnipJack doesn't wait on it: it copies the window from the screen when nothing covers it, and otherwise says so.
 
 ## The Snip tab
 
@@ -86,12 +86,12 @@ Watch for changes (Ctrl+Alt+W) looks at what you picked every few seconds and se
 
 Watch sends only when it's safe to:
 
-- It won't start without something to copy, a paste spot, and the window it pastes into open. It won't watch a window it also pastes into, or a whole screen the window it pastes into is on.
+- It won't start without something to copy, a paste spot, and the window it pastes into open. It won't watch a window it also pastes into, or a whole screen the window it pastes into is on (so on a computer with one screen, watch an area or a window, not the whole screen).
 - While the window it pastes into, or SnipJack's own window, covers a watched area, it pauses instead of sending a picture of itself. So does a watched screen while the window it pastes into is moved onto it. A watched window is copied as itself, so other windows over it don't matter.
 - It waits until you've left the keyboard and mouse alone for a few seconds, and leaves out Enter if you touch them during a send.
 - Afterwards it puts back on top the window that showed a watched area, and gives the keyboard back to the window you were in.
 - It waits at least the time you set between sends. A change in that time goes out, once, when the wait is over.
-- While a watched window is minimized, or the screen is locked, it pauses, and goes on when it can see again.
+- While a watched window is minimized or its app isn't answering, or the screen is locked, it pauses, and goes on when it can see again.
 
 It stops, and says why, when the window it pastes into closes or its title changes (a chat that renames itself right after a send is fine), when the window it watches closes, after 100 sends (change that under Settings, Stop after), and when you pick something new to copy or a new paste spot. While it watches, the tray icon (the menu bar icon on a Mac) gets a red dot.
 

@@ -602,7 +602,7 @@ def _print_window(hwnd, width, height):
     def work():
         try:
             got["pixels"] = _print_now(hwnd, width, height)
-        except OSError as error:
+        except (OSError, core.WindowNotDrawn) as error:
             got["error"] = error
     helper = threading.Thread(target=work, name="snipper-print-window", daemon=True)
     _printing[hwnd] = helper
@@ -617,7 +617,9 @@ def _print_window(hwnd, width, height):
 
 
 def _print_now(hwnd, width, height):
-    """PrintWindow into a bitmap the size of the window's rect, on this thread: its pixels (BGRX)."""
+    """PrintWindow into a bitmap the size of the window's rect, on this thread: its pixels (BGRX).
+    Raises core.WindowNotDrawn("refused") when Windows won't print it (measured: an elevated
+    window, Task Manager, for a copy of SnipJack that isn't), OSError when the bits can't be read."""
     screen = user32.GetDC(None)
     dc = gdi32.CreateCompatibleDC(screen)
     bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
@@ -632,7 +634,9 @@ def _print_now(hwnd, width, height):
         gdi32.DeleteObject(bitmap)
         gdi32.DeleteDC(dc)
         user32.ReleaseDC(None, screen)
-    if not drawn or rows != height:
+    if not drawn:
+        raise core.WindowNotDrawn("refused")
+    if rows != height:
         raise OSError("Windows couldn't make a picture of the window")
     return buffer
 

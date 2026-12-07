@@ -205,17 +205,17 @@ class App:
         return SimpleNamespace(kind="area", rect=core.valid_box(settings["box"], plat.monitors()), window=None,
                                why=None)
 
-    def grab_picked(self, picked):
+    def grab_picked(self, picked, fallback=("refused", "busy")):
         """The picture of what picked_now found. Raises core.PermissionNeeded, OSError, and
         core.WindowNotDrawn for a window with no picture to give; a window whose app draws nothing
         for it off the screen, or isn't answering, is taken from the screen instead, when nothing
-        covers it."""
+        covers it (for the reasons in fallback)."""
         if picked.kind != "window":
             return plat.grab(picked.rect)
         try:
             return plat.grab_window(picked.window)
         except core.WindowNotDrawn as error:
-            rect = self._uncovered(picked.window["id"]) if error.why in ("refused", "busy") else None
+            rect = self._uncovered(picked.window["id"]) if error.why in fallback else None
             if rect is None:
                 raise
             self._clear_cards([rect])
@@ -1025,7 +1025,10 @@ class App:
         live = plat.window_info(session.source["id"])
         if live is None or not core.same_window_kind(live, session.source):
             raise core.WindowNotDrawn("closed")
-        return self.grab_picked(SimpleNamespace(kind="window", rect=None, window=live, why=None))
+        # an app that isn't answering pauses the watch: a picture from the screen now and from the
+        # app next time would differ by how they're made, and look like a change
+        return self.grab_picked(SimpleNamespace(kind="window", rect=None, window=live, why=None),
+                                fallback=("refused",))
 
     @staticmethod
     def _on_screen(window, screen):
