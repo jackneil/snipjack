@@ -94,6 +94,21 @@ CASES = [
     ("pictures", "big-gradient", "font-size:30px; background: linear-gradient(90deg, #111, #eee)", None),
     ("plain", "plain-28", "font-size:28px", None),
 ]
+ACCENTS = ["Größe für Straße, café crème brûlée.", "Zoë and José will review the résumé.", "Ça coûte 12 € à Montréal."]
+BULLETS = ["• Review the chart — then sign it", "• Send it to Zoë and José by 5:30", "– Totals: 4 × 3 = 12 & 7 + 8 = 15"]
+CODE = ["for (i = 0; i < n; i++) { x = a - b; }", "if (a && b || !c) return x * 2;", "# total = sum(rows) / len(rows)"]
+ROWS = ["Status: Pending", "Status: Pending", "Status: Approved", "Status: Pending", "Status: Pending"]
+MONO = "font-family: Consolas, 'Courier New', monospace"
+MIXED = [  # kind, name, CSS for the text box, its own lines: text a page doesn't hide, that must read as before
+    ("mixed", "accents", "font-size:16px", ACCENTS),
+    ("mixed", "bullets", "font-size:16px", BULLETS),
+    ("mixed", "code", f"font-size:15px; {MONO}", CODE),
+    ("mixed", "rows", "font-size:16px", ROWS),
+    ("mixed-faint", "accents-faint", "font-size:16px; color:#9a9a9a; background:#b2b2b2", ACCENTS),
+    ("mixed-faint", "bullets-faint", "font-size:16px; color:#dedede", BULLETS),
+    ("mixed-faint", "code-faint", f"font-size:15px; {MONO}; color:#9a9a9a; background:#b2b2b2", CODE),
+    ("mixed-faint", "rows-faint", "font-size:16px; color:#dedede", ROWS),
+]
 NOISE = [  # kind, name, the plain case drawn on, what's done to it
     ("noise", "speckle-5", "plain-16", "speckle", 0.05),
     ("noise", "speckle-15", "plain-16", "speckle", 0.15),
@@ -103,22 +118,24 @@ NOISE = [  # kind, name, the plain case drawn on, what's done to it
 ]
 
 
-def shot_height(text_css):
-    """How tall a case's shot is: three lines at its font size, line height 1.5, and the padding.
+def shot_height(text_css, lines=3):
+    """How tall a case's shot is: its lines at its font size, line height 1.5, and the padding.
 
-    >>> shot_height("font-size:16px"), shot_height("color:#777; font-size: 30px")
-    (104, 167)
+    >>> shot_height("font-size:16px"), shot_height("color:#777; font-size: 30px"), shot_height("font-size:16px", 5)
+    (104, 167, 152)
     """
     size = re.search(r"font-size:\s*(\d+)px", text_css)
-    return 28 + round(3 * 1.5 * (int(size.group(1)) if size else 16)) + 4
+    return 28 + round(lines * 1.5 * (int(size.group(1)) if size else 16)) + 4
 
 
 def page(text_css, layer_css, lines):
     """One case as an HTML page: the lines in a box that fills the shot, and a layer over them when
     there is one. The styles sit in a <style> block, so a quote inside one (an SVG layer) can't end
     an attribute early."""
+    from html import escape
     layer = "<div class='layer'></div>" if layer_css else ""
-    return ("<!doctype html><html><head><style>"
+    lines = [escape(line) for line in lines]
+    return ("<!doctype html><html><head><meta charset='utf-8'><style>"
             "body { margin: 0; background: #fff; }"
             ".box { position: absolute; inset: 0; padding: 14px 18px; font-family: Arial, sans-serif; "
             f"line-height: 1.5; color: #000; background: #fff; {text_css} }}"
@@ -132,16 +149,18 @@ def make(out):
         sys.exit(f"no Chrome at {CHROME}: make the cases on Windows and copy the folder over")
     from PIL import Image
     truth = {}
+    every = [(kind, name, text_css, layer_css, [LINES[(index + k) % len(LINES)] for k in range(3)])
+             for index, (kind, name, text_css, layer_css) in enumerate(CASES)]
+    every += [(kind, name, text_css, None, lines) for kind, name, text_css, lines in MIXED]
     with tempfile.TemporaryDirectory() as tmp:
-        for index, (kind, name, text_css, layer_css) in enumerate(CASES):
-            lines = [LINES[(index + k) % len(LINES)] for k in range(3)]
+        for kind, name, text_css, layer_css, lines in every:
             html = Path(tmp) / f"{name}.html"
             html.write_text(page(text_css, layer_css, lines), encoding="utf-8")
             png = out / f"{name}.png"
             subprocess.run([str(CHROME), "--headless=new", "--disable-gpu", "--hide-scrollbars",
                             "--force-device-scale-factor=1", f"--user-data-dir={Path(tmp) / 'profile'}",
-                            f"--window-size=840,{shot_height(text_css)}", f"--screenshot={png}", html.as_uri()],
-                           check=True, capture_output=True, timeout=60)
+                            f"--window-size=840,{shot_height(text_css, len(lines))}", f"--screenshot={png}",
+                            html.as_uri()], check=True, capture_output=True, timeout=60)
             truth[name] = {"kind": kind, "text": "\n".join(lines)}
     rng = random.Random(7)
     for kind, name, base, how, amount in NOISE:

@@ -1448,31 +1448,37 @@ class App:
             def work():  # one read for each cleaned-up view: off the Tk thread, so the app stays awake
                 try:
                     got["text"] = core.read_best(image, plat.ocr, budget_s=plat.ui["ocr_budget_s"])
-                except BaseException as error:
+                except Exception as error:
                     got["error"] = error
             worker = threading.Thread(target=work, name="snipper-read-text", daemon=True)
             worker.start()
 
-            def finish():
+            def finish():  # on the Tk thread; whatever goes wrong, the app is never left busy
                 if worker.is_alive():
                     self.root.after(50, finish)
                     return
-                error = got.get("error")
-                if isinstance(error, core.OcrUnavailable):
-                    self.flash(box, "Couldn't read the text")
-                    self._done(f"Couldn't copy the text: {error}")
-                    return
-                if error is not None:
-                    log.error("".join(traceback.format_exception(error)))
+                try:
+                    error = got.get("error")
+                    if isinstance(error, core.OcrUnavailable):
+                        self.flash(box, "Couldn't read the text")
+                        self._done(f"Couldn't copy the text: {error}")
+                        return
+                    if error is not None:
+                        raise error
+                    text = got["text"]
+                    said = core.copied_text_message(text)
+                    if text.strip():
+                        try:
+                            plat.text_to_clipboard(text)
+                        except OSError:
+                            self._done("Couldn't copy the text: the clipboard was busy. Try again.")
+                            return
+                    self.flash(box, said)
+                    self._remember(image, text)
+                    self._done(f"{said}.")
+                except Exception as failure:
+                    log.error("".join(traceback.format_exception(failure)))
                     self._done(WENT_WRONG)
-                    return
-                text = got["text"]
-                said = core.copied_text_message(text)
-                if text.strip():
-                    plat.text_to_clipboard(text)
-                self.flash(box, said)
-                self._remember(image, text)
-                self._done(f"{said}.")
             finish()
         self._hide_panel_then(read, rects=[box])
 

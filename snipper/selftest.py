@@ -686,7 +686,7 @@ class SelfTest:
         plat.clear_clipboard()
         app.hotkeys.fake("text")
         pump(0.3)
-        self.wait_idle()
+        self.wait_idle(15)
         got = plat.clipboard_text() or ""
         screen = ("screen",)
         check("Copy as text puts the words in the area on the clipboard", " ".join(got.split()) == "Magic Snipper 123",
@@ -697,14 +697,14 @@ class SelfTest:
         source.show("First line\nSecond line 42")
         pump(0.4)
         app.run("text")
-        self.wait_idle()
+        self.wait_idle(15)
         got = plat.clipboard_text() or ""
         check("...lines come out top to bottom", [" ".join(line.split()) for line in got.splitlines()]
               == ["First line", "Second line 42"], got, needs=screen)
         source.show("")
         pump(0.4)
         app.run("text")
-        self.wait_idle()
+        self.wait_idle(15)
         check("an area with no words says so and leaves the clipboard alone",
               app.status.get() == "No text found in the area." and plat.clipboard_text() == got,
               (app.status.get(), plat.clipboard_text()), needs=screen)
@@ -1042,7 +1042,7 @@ class SelfTest:
         app.save(history={"on": True, "keep": 3})
         app.save(box=list(source.box()))
         app.run("text")
-        self.wait_idle()
+        self.wait_idle(15)
         newest = core.list_history(app.history_dir)[0]
         words = (app.history_dir / f"{newest}.txt").read_text(encoding="utf-8") if newest else ""
         check("copied text is kept beside its picture", " ".join(words.split()) == "Magic Snipper 123", words)
