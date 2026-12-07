@@ -33,7 +33,7 @@ from pathlib import Path
 from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
-          "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean")
+          "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -509,10 +509,10 @@ def _ax_value(element, attribute):
     return None if error else value
 
 
-def _notes_rows_naming(pid):
-    """How many rows in Notes' list name NOTE_TITLE (counted, nothing else read out)."""
+def _notes_rows(pid):
+    """The rows in Notes' list that name NOTE_TITLE (nothing else is read out)."""
     import ApplicationServices as AX
-    stack, count, seen = [AX.AXUIElementCreateApplication(pid)], 0, 0
+    stack, rows, seen = [AX.AXUIElementCreateApplication(pid)], [], 0
     while stack and seen < 20000:
         element = stack.pop()
         seen += 1
@@ -523,10 +523,30 @@ def _notes_rows_naming(pid):
                 texts.append(_ax_text(part))
                 if depth < 4:
                     inside.extend((child, depth + 1) for child in _ax_children(part))
-            count += NOTE_TITLE in " ".join(texts)
+            if NOTE_TITLE in " ".join(texts):
+                rows.append(element)
             continue
         stack.extend(_ax_children(element))
-    return count
+    return rows
+
+
+def _notes_rows_naming(pid):
+    """How many rows in Notes' list name NOTE_TITLE."""
+    return len(_notes_rows(pid))
+
+
+def _notes_showing_test_note(pid):
+    """True when the note open in Notes' editor starts with NOTE_TITLE: only that is compared,
+    nothing of the note is read out."""
+    import ApplicationServices as AX
+    stack = [AX.AXUIElementCreateApplication(pid)]
+    while stack:
+        element = stack.pop()
+        if _ax_value(element, AX.kAXRoleAttribute) == "AXTextArea":
+            if str(_ax_value(element, AX.kAXValueAttribute) or "").lstrip().startswith(NOTE_TITLE):
+                return True
+        stack.extend(_ax_children(element))
+    return False
 
 
 def _notes_new_note_is_focused(pid):
@@ -568,44 +588,62 @@ def probe_pasteclean(say, seconds):
 
 
 def _notes_delete(pid, say):
-    """Delete the probe's note and nothing else: find the row in Notes' list whose text names
-    NOTE_TITLE, open that row's own menu (AXShowMenu) and press its Delete. Says what it did."""
+    """Delete the probe's note and nothing else: select the one row in Notes' list that names
+    NOTE_TITLE, check the note then open starts with NOTE_TITLE, put the keyboard in the list and
+    press Edit > Delete (with the list focused it deletes the selected note). True when no row
+    names the test note afterwards. Says what it did."""
     import ApplicationServices as AX
-    app = AX.AXUIElementCreateApplication(pid)
-    rows, stack = [], [app]
-    while stack and len(rows) < 2000:
-        element = stack.pop()
-        error, role = AX.AXUIElementCopyAttributeValue(element, AX.kAXRoleAttribute, None)
-        if not error and role == "AXRow":
-            inside, texts = [(element, 0)], []
-            while inside:
-                part, depth = inside.pop()
-                texts.append(_ax_text(part))
-                if depth < 4:
-                    inside.extend((child, depth + 1) for child in _ax_children(part))
-            if NOTE_TITLE in " ".join(texts):
-                rows.append(element)
-                continue
-        stack.extend(_ax_children(element))
+    rows = _notes_rows(pid)
     if len(rows) != 1:
         say(f"  Notes: {len(rows)} rows name the test note, so nothing was deleted")
         return False
-    AX.AXUIElementPerformAction(rows[0], "AXShowMenu")
-    time.sleep(1.0)
-    menus, stack = [], [app]
+    AX.AXUIElementSetAttributeValue(rows[0], AX.kAXSelectedAttribute, True)
+    time.sleep(1.5)
+    if not _notes_showing_test_note(pid):
+        say("  Notes: the note open isn't the test note, so nothing was deleted")
+        return False
+    listing = _ax_value(rows[0], AX.kAXParentAttribute)
+    if listing is not None:
+        AX.AXUIElementSetAttributeValue(listing, AX.kAXFocusedAttribute, True)
+    time.sleep(0.5)
+    menu_bar = _ax_value(AX.AXUIElementCreateApplication(pid), AX.kAXMenuBarAttribute)
+    items, stack = [], [menu_bar] if menu_bar is not None else []
     while stack:
         element = stack.pop()
-        error, role = AX.AXUIElementCopyAttributeValue(element, AX.kAXRoleAttribute, None)
-        if not error and role == "AXMenuItem" and _ax_text(element).strip() == "Delete":
-            menus.append(element)
+        if _ax_value(element, AX.kAXRoleAttribute) == "AXMenuItem" and _ax_text(element).strip() == "Delete":
+            items.append(element)
         stack.extend(_ax_children(element))
-    if len(menus) != 1:
-        say(f"  Notes: the note's menu had {len(menus)} Delete items, so nothing was deleted")
-        mac_escape()
+    if len(items) != 1:
+        say(f"  Notes: the menu bar had {len(items)} Delete items, so nothing was deleted")
         return False
-    AX.AXUIElementPerformAction(menus[0], AX.kAXPressAction)
-    time.sleep(1.5)
-    return True
+    if not _notes_showing_test_note(pid):  # checked again right before it acts
+        say("  Notes: the note open changed, so nothing was deleted")
+        return False
+    AX.AXUIElementPerformAction(items[0], AX.kAXPressAction)
+    time.sleep(2.0)
+    left = _notes_rows_naming(pid)
+    if left:
+        say(f"  Notes: after Delete, {left} rows still name the test note")
+    return left == 0
+
+
+def probe_notesclean(say, seconds):
+    """Delete the probe's own test note (the one row naming NOTE_TITLE) and say whether it's gone;
+    it also says whether the list showing is Recently Deleted. Nothing else is read out."""
+    import ApplicationServices as AX
+    from snipper.plat import mac
+    notes = next((w for w in mac._windows() if w["cls"] == "com.apple.Notes"), None)
+    if notes is None:
+        say("Notes: not open")
+        return
+    stack, recent = [AX.AXUIElementCreateApplication(notes["pid"])], False
+    while stack and not recent:
+        element = stack.pop()
+        if _ax_value(element, AX.kAXRoleAttribute) == "AXRow" and _ax_value(element, AX.kAXSelectedAttribute):
+            recent = "Recently Deleted" in " ".join(_ax_text(c) for c in [element, *_ax_children(element)])
+        stack.extend(_ax_children(element))
+    say(f"Notes: {_notes_rows_naming(notes['pid'])} rows name the test note; Recently Deleted showing: {recent}")
+    say(f"Notes: test note deleted {_notes_delete(notes['pid'], say)}")
 
 
 def mac_escape():
@@ -792,7 +830,8 @@ def main(argv, folder=None):
              "locked": probe_locked, "covered": probe_covered, "pastekinds": probe_pastekinds,
              "pastekinds2": lambda s, n: probe_pastekinds(s, n, parts=("pages", "notes", "docs")),
              "pastekinds3": lambda s, n: probe_pastekinds(s, n, parts=("textedit", "word", "notes", "docs")),
-             "pasteclean": probe_pasteclean}[name](say, seconds)
+             "pasteclean": probe_pasteclean, "notesclean": probe_notesclean,
+             "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",))}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

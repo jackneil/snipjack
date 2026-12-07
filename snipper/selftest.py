@@ -200,7 +200,8 @@ class SelfTest:
         for helper in covering:  # kept on top, so they'd be in the picture
             helper.withdraw()
         try:
-            win.lift()
+            win.lift()  # on Windows lift alone leaves it under whatever app has the front
+            plat.activate({"id": plat.tk_window_id(win), "pid": os.getpid()})
             self.pump(0.4)
             left, top, width = win.winfo_rootx(), win.winfo_rooty(), win.winfo_width()
             picture = plat.grab((left, top, left + width, top + win.winfo_height())).convert("RGB")
