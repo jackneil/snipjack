@@ -1233,13 +1233,16 @@ class App:
 
         def chosen(combo):
             problem = core.keys_problem(combo, before=name == "before")
+            keys = self.options()[name]  # as they are now: Clear or Reset may have run while it waited
             if problem:
                 self.status.set(problem)
             elif name == "send_key":
                 self.save_paste(send_key=combo)
                 self.status.set(f"Send it now sends with {core.display_hotkey(combo, MAC)}.")
+            elif len(keys) >= core.MAX_EXTRA_KEYS:
+                self.status.set(f"That's the most keys it presses {name} a paste ({core.MAX_EXTRA_KEYS}).")
             else:
-                self.save_paste(**{name: paste[name] + [combo]})
+                self.save_paste(**{name: keys + [combo]})
                 self.status.set(f"Each paste now presses {self.paste_keys_shown[name].get()} {name} it.")
         prompt = {"send_key": "Press the key that sends, with any keys you hold for it (like Ctrl+Enter).",
                   "before": "Press the key to press before each paste, with any keys you hold for it.",
@@ -1430,8 +1433,9 @@ class App:
             self.show_panel()
 
     def _hide_panel_then(self, step, rects=None):
-        """Get this app's own windows (the window, the clip history) and any flash still showing out
-        of the way of what we copy or click; they come back when the action is done (_done)."""
+        """Get this app's own windows (the window, the clip history, Advanced paste settings) and any
+        flash still showing out of the way of what we copy or click; they come back when the action
+        is done (_done)."""
         self.reshow = False
         self.rehide = []
         wait = FLASH_SETTLE_MS if self._clear_cards(rects) else 0  # a message card left on the area would be copied too
@@ -1441,12 +1445,12 @@ class App:
             self.reshow = True
             self.trace["panel_aside"] = True
             wait = WITHDRAW_SETTLE_MS
-        history = self.history_win
-        if history is not None and history.winfo_exists() and history.state() == "normal" and (
-                rects is None or any(self._covers(rect, history) for rect in rects)):
-            plat.withdraw_now(history)
-            self.rehide.append(history)
-            wait = WITHDRAW_SETTLE_MS
+        for side in (self.history_win, self.advanced_win):
+            if side is not None and side.winfo_exists() and side.state() == "normal" and (
+                    rects is None or any(self._covers(rect, side) for rect in rects)):
+                plat.withdraw_now(side)
+                self.rehide.append(side)
+                wait = WITHDRAW_SETTLE_MS
         if wait:
             self.root.after(wait, lambda: self._guarded(step))
         else:
@@ -1555,8 +1559,9 @@ class App:
             if window and window.get("layer", 0) != 0:  # a Mac panel or launcher; find_window never looks there
                 self._done(f"{FLOATING_SPOT}{note}")
                 return
+            before = self.saved_spot()[1]
             target = self.remember_spot(point, window)
-            guess = core.guess_paste_kind(target)
+            guess = core.kind_for_new_spot(before, target)
             if guess is not None:
                 self.save_paste(kind=guess)
         except Exception:
@@ -1893,7 +1898,7 @@ class App:
         self.trace = {}
         box = picked.rect if picked.kind != "window" else None  # what a watch send puts back on top of
         message = core.fill_message(template, datetime.now())
-        steps = core.paste_steps(options, message=bool(message), end_key=core.end_key(MAC))
+        steps = core.paste_steps(options, message=bool(message), end_key=core.end_key(target, MAC))
         job = SimpleNamespace(box=box, picked=picked, image=image, spot=spot, target=target, session=session,
                               strict=session is not None, options=options, steps=steps, message=message,
                               on_done=on_done, remember=remember, deadline=time.time() + 3, started=time.monotonic(),
@@ -1982,8 +1987,22 @@ class App:
                 self._paste_end(job, "Didn't paste: no words could be read in what it copied.", alert=True)
                 return
             job.words = got["text"]
-            self._paste_go(job)
+            self._paste_after_read(job, time.monotonic() + (30 if job.session is not None else 3))
         self._paste_later(job, 50, finish)
+
+    def _paste_after_read(self, job, give_up):
+        """Reading the words takes seconds, so before the window comes forward and the click goes
+        in, keys and mouse buttons must be up again, and a watch send waits, as it did before it
+        started, until no one has touched the keyboard or mouse for IDLE_BEFORE_SEND_S."""
+        busy = plat.modifiers_down() or plat.buttons_down() or (job.session is not None and not core.person_idle(
+            self.idle(), time.monotonic(), IDLE_BEFORE_SEND_S, plat.last_injected()))
+        if not busy:
+            job.started = time.monotonic()  # what a watch send's touched-since rule counts from
+            self._paste_go(job)
+        elif time.monotonic() < give_up:
+            self._paste_later(job, 250, lambda j: self._paste_after_read(j, give_up))
+        else:
+            self._paste_end(job, "Didn't paste: someone kept using the keyboard or mouse while it read the words.")
 
     def _paste_go(self, job):
         """What goes in first onto the clipboard (and the picture into the history), then the
@@ -1999,11 +2018,11 @@ class App:
             self._remember(job.image, job.words)
         if not self._paste_window(job):
             return
-        job.back = plat.cursor()
-        self.trace.update(back=job.back, click=job.point)
-        if job.steps[0][0] != "click":
+        if job.steps[0][0] != "click":  # Keep my cursor: no click, so the mouse is left where it is
             self._paste_later(job, KEYS_SETTLE_MS, lambda j: self._paste_step(j, 0))
             return
+        job.back = plat.cursor()
+        self.trace.update(back=job.back, click=job.point)
         if not plat.click(*job.point, expect=job.window["id"]):
             under = plat.window_at(*job.point)
             if under is None or under["id"] != job.window["id"]:
@@ -2085,7 +2104,7 @@ class App:
         here and the status says what was done and why it stopped. A watch send leaves out its send
         key when someone used the keyboard or mouse since it started (the new line of Add it under
         the last one isn't a send, and goes in anyway)."""
-        kind = job.steps[index][0]
+        kind, value = job.steps[index]
         if self.test_hook is not None:
             self.test_hook({"picture": "image", "send": "enter", "line": "enter"}.get(kind, kind))
         why = None
@@ -2102,7 +2121,7 @@ class App:
             why = "a key was held down."
         elif plat.clipboard_seq() != job.seq:
             why = "something else changed the clipboard."
-        elif kind == "send" and job.session is not None and core.person_touched(
+        elif (kind == "send" or (kind == "keys" and core.might_send(value))) and job.session is not None and core.person_touched(
                 self.idle(), time.monotonic(), job.started, plat.last_injected()):
             why = "someone used the keyboard or mouse after the send started."
         if why is None:
@@ -2432,7 +2451,7 @@ class App:
         paste = self.options()
         try:
             width = int(float(self.width_var.get()))
-        except ValueError:
+        except (ValueError, OverflowError):
             width = paste["max_width"] or 0
         self.save_paste(wait=core.clamp_delay(self.wait_var.get(), fallback=paste["wait"]),
                         max_width=max(width, core.MIN_MAX_WIDTH) if width > 0 else None,

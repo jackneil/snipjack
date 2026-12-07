@@ -33,7 +33,7 @@ from pathlib import Path
 from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
-          "covered", "pastekinds", "pastekinds2", "pasteclean")
+          "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -397,6 +397,7 @@ def probe_covered(say, seconds):
 PASTE_NAMES = ("ALPHA", "BRAVO", "CHARLIE")
 NOTE_TITLE = "SnipJack test (delete me)"
 UNDER = ["click", "end", "picture", "shift+enter", "caption", "enter"]  # Add it under the last one
+PARAS = tuple(f"PARA{i:02d}" for i in range(1, 21))  # a long document, so the end key has somewhere to go
 
 
 def _probe_picture(index):
@@ -420,7 +421,10 @@ def _read_order(mac, window):
         return f"not read: the window is {why}"
     counts = {name: text.count(name) for name in PASTE_NAMES}
     counts.update({f"caption {n.lower()}": text.lower().count(f"caption {n.lower()}") for n in PASTE_NAMES})
-    return f"order {sorted((n for n in PASTE_NAMES if n in text), key=text.index)} counts {counts}"
+    tokens = sorted((t for t in PARAS + PASTE_NAMES if t in text), key=text.index)
+    paras_after = [t for t in tokens[tokens.index("ALPHA"):] if t in PARAS] if "ALPHA" in tokens else []
+    return (f"order {[t for t in tokens if t in PASTE_NAMES]}, numbered lines seen after ALPHA {paras_after}, "
+            f"last line seen {max((t for t in tokens if t in PARAS), default=None)} counts {counts}")
 
 
 def _new_window(mac, match, before, seconds=40):
@@ -637,10 +641,10 @@ def _pastekinds_in(say, mac, folder, parts):
         with zipfile.ZipFile(path, "w") as z:
             z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
             z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-            z.writestr("word/document.xml", '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Probe</w:t></w:r></w:p></w:body></w:document>')
+            z.writestr("word/document.xml", '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in PARAS) + '</w:body></w:document>')
         return path
 
-    def run(label, opener, match, end_key, spot=(0.5, 0.55), close=(), steps=UNDER, setup=None, cleanup=None,
+    def run(label, opener, match, end_key, spot=(0.5, 0.35), close=(), steps=UNDER, setup=None, cleanup=None,
             wait=40):
         before = {w["id"] for w in mac._windows()}
         opener()
@@ -672,7 +676,8 @@ def _pastekinds_in(say, mac, folder, parts):
     if "textedit" in parts:
         rtfd = folder / "probe-textedit.rtfd"
         rtfd.mkdir()
-        (rtfd / "TXT.rtf").write_text("{\\rtf1\\ansi\\ansicpg1252\\cocoartf2\n}", encoding="ascii")
+        (rtfd / "TXT.rtf").write_text("{\\rtf1\\ansi\\ansicpg1252\\cocoartf2\n" + "\\par\n".join(PARAS) + "}",
+                                      encoding="ascii")
         run("TextEdit", opens("TextEdit", rtfd),
             lambda w: w["cls"] == "com.apple.TextEdit" and "probe-textedit" in w["title"], "cmd+down")
     dont_save = [(0x02, mac._EVENT_FLAGS["cmd"])]  # Command+D: Don't Save in a save sheet
@@ -700,6 +705,10 @@ def _pastekinds_in(say, mac, folder, parts):
             mac.press_paste(window)
             time.sleep(0.5)
             mac.press_keys("enter", window)
+            time.sleep(1.5)
+            mac.text_to_clipboard("\n".join(PARAS))  # the numbered lines, as the document's text
+            time.sleep(0.2)
+            mac.press_paste(window)
             time.sleep(1.5)
 
         def trash_doc(window):
@@ -745,7 +754,12 @@ def _notes_run(say, mac):
         time.sleep(0.5)
         mac.press_keys("enter", notes)
         time.sleep(0.8)
-        notes_steps = [s for s in UNDER if s != "click"]  # the new note has the keyboard; a click could land in the list
+        mac.text_to_clipboard("\n".join(PARAS))  # the numbered lines, as the note's text
+        time.sleep(0.2)
+        mac.press_paste(notes)
+        time.sleep(1.0)
+        # no click (it could land in the list): Command+Up puts the cursor at the top instead
+        notes_steps = ["cmd+up"] + [s for s in UNDER if s != "click"]
         done = _pastes(mac, notes, None, notes_steps, "cmd+down", say)
         time.sleep(2)
         say(f"Notes with cmd+down: {'all keys went in' if done else 'stopped early'}; {_read_order(mac, notes)}")
@@ -777,6 +791,7 @@ def main(argv, folder=None):
              "layout": probe_layout, "keys": probe_keys, "paste": probe_paste, "apps": probe_apps, "launcher": probe_launcher,
              "locked": probe_locked, "covered": probe_covered, "pastekinds": probe_pastekinds,
              "pastekinds2": lambda s, n: probe_pastekinds(s, n, parts=("pages", "notes", "docs")),
+             "pastekinds3": lambda s, n: probe_pastekinds(s, n, parts=("textedit", "word", "notes", "docs")),
              "pasteclean": probe_pasteclean}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())

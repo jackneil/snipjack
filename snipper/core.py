@@ -1188,22 +1188,44 @@ _DOCUMENT_PAGES = ("Google Docs",)
 _CHAT_PAGES = ("Slack", "Microsoft Teams", "Discord", "ChatGPT", "Claude", "WhatsApp", "Messenger", "Telegram")
 
 
+def _site(title):
+    """The site a browser tab's title names in a part of its own ("Plan - Google Docs - Google
+    Chrome" names Google Docs), the last such part first; None when no part is a site's name. A
+    site named inside a page's own words ("Google Docs API question") doesn't count.
+
+    >>> _site("Plan - Google Docs - Google Chrome"), _site("Google Docs API question - Claude - Google Chrome")
+    ('Google Docs', 'Claude')
+    >>> _site("(3) WhatsApp - Microsoft\\u200b Edge"), _site("Telegram Web"), _site("how to share Google Docs - Google Search")
+    ('WhatsApp', 'Telegram', None)
+    """
+    parts = [title]
+    for separator in _TITLE_SEPARATORS:
+        parts = [piece for part in parts for piece in part.split(separator)]
+    for part in reversed(parts):
+        name = re.sub(r"^\(\d+\)\s*|\s+Web$", "", part.replace("​", "").strip()).lower()
+        for site in _DOCUMENT_PAGES + _CHAT_PAGES:
+            if name == site.lower():
+                return site
+    return None
+
+
 def guess_paste_kind(target):
     """What a paste spot's window looks like it wants, from its app (exe on Windows, bundle id on a
-    Mac) and, in a browser, the page's title: "under" for a document, "send" for a chat, None
-    when it can't tell.
+    Mac) and, in a browser, the site its title names: "under" for a document, "send" for a chat,
+    None when it can't tell. Outlook isn't guessed: a reply's title looks like a read message's,
+    and the end of a reply is under the quoted thread.
 
     >>> guess_paste_kind({"exe": "WINWORD.EXE", "cls": "OpusApp", "title": "Status log - Word"})
     'under'
     >>> guess_paste_kind({"exe": "Notes", "cls": "com.apple.Notes", "title": "Notes"})
     'under'
-    >>> guess_paste_kind({"exe": "OUTLOOK.EXE", "cls": "rctrl_renwnd32", "title": "Hello - Message (HTML) "})
-    'under'
-    >>> guess_paste_kind({"exe": "OUTLOOK.EXE", "cls": "rctrl_renwnd32", "title": "Inbox - jack - Outlook"}) is None
+    >>> guess_paste_kind({"exe": "OUTLOOK.EXE", "cls": "rctrl_renwnd32", "title": "RE: Hello - Message (HTML) "}) is None
     True
     >>> guess_paste_kind({"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "Plan - Google Docs - Google Chrome"})
     'under'
     >>> guess_paste_kind({"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "general (Channel) - Team - Slack - Google Chrome"})
+    'send'
+    >>> guess_paste_kind({"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "Google Docs API question - Claude - Google Chrome"})
     'send'
     >>> guess_paste_kind({"exe": "ms-teams.exe", "cls": "TeamsWebView", "title": "Chat | Microsoft Teams"})
     'send'
@@ -1213,29 +1235,48 @@ def guess_paste_kind(target):
     if not isinstance(target, dict):
         return None
     app = {str(target.get("exe") or "").lower(), str(target.get("cls") or "").lower()}
-    title = str(target.get("title") or "")
     if app & _BROWSERS:
-        if any(re.search(rf"\b{re.escape(name)}\b", title) for name in _DOCUMENT_PAGES):
-            return "under"
-        if any(re.search(rf"\b{re.escape(name)}\b", title) for name in _CHAT_PAGES):
-            return "send"
-        return None
-    if app & _DOCUMENT_APPS or ("outlook.exe" in app and " - Message (" in title):
+        site = _site(str(target.get("title") or ""))
+        return "under" if site in _DOCUMENT_PAGES else "send" if site in _CHAT_PAGES else None
+    if app & _DOCUMENT_APPS:
         return "under"
     if app & _CHAT_APPS:
         return "send"
     return None
 
 
-def end_key(mac):
-    """The key that goes to the end of a document, measured in Word and Google Docs on Windows and
-    in Word, TextEdit, Notes and Google Docs on a Mac (tests/debugging/paste_kinds_probe.py,
-    packaging/mac/probes.py).
+def kind_for_new_spot(before, after):
+    """The paste choice picking a new paste spot sets, or None to keep the one there is: the new
+    spot's guess, unless the old spot's app guessed the same, so a choice made on purpose for a
+    chat (Just put it in) survives picking the spot again in that chat.
 
-    >>> end_key(mac=False), end_key(mac=True)
-    ('ctrl+end', 'cmd+down')
+    >>> word = {"exe": "WINWORD.EXE", "title": "Log - Word"}
+    >>> slack = {"exe": "slack.exe", "title": "general - Slack"}
+    >>> kind_for_new_spot(None, word), kind_for_new_spot(slack, word), kind_for_new_spot(word, word)
+    ('under', 'under', None)
+    >>> kind_for_new_spot(slack, {"exe": "slack.exe", "title": "random - Slack"}), kind_for_new_spot(word, {"exe": "notepad.exe"})
+    (None, None)
     """
-    return "cmd+down" if mac else "ctrl+end"
+    guess = guess_paste_kind(after)
+    return None if guess is None or guess == guess_paste_kind(before) else guess
+
+
+_MAC_END_KEYS = {"com.microsoft.word": "cmd+end"}  # Command+Down only moves a paragraph in Word
+
+
+def end_key(target, mac):
+    """The key that goes to the end of a document in the paste spot's app: Ctrl+End on Windows;
+    Command+Down on a Mac (the text box's own key, and Google Docs'), except Word's Command+End.
+    Measured with tests/debugging/paste_kinds_probe.py and packaging/mac/probes.py.
+
+    >>> end_key({"exe": "WINWORD.EXE", "cls": "OpusApp"}, mac=False), end_key({"cls": "com.apple.Notes"}, mac=True)
+    ('ctrl+end', 'cmd+down')
+    >>> end_key({"cls": "com.microsoft.Word"}, mac=True), end_key(None, mac=True)
+    ('cmd+end', 'cmd+down')
+    """
+    if not mac:
+        return "ctrl+end"
+    return _MAC_END_KEYS.get(str((target or {}).get("cls") or "").lower(), "cmd+down")
 
 
 def paste_also(paste, mac=None):
@@ -1250,6 +1291,8 @@ def paste_also(paste, mac=None):
     'Also: presses Ctrl+M first, waits 3 seconds, sends with Ctrl+Enter, and makes pictures at most 640 pixels wide (Settings tab, Advanced).'
     >>> paste_also(dict(default_paste(), kind="plain", send_key="ctrl+enter", wait=3.0))
     ''
+    >>> paste_also(dict(default_paste(), kind="under", keep_cursor=True))
+    "Also: doesn't click the paste spot first (Settings tab, Advanced)."
     """
     keys = lambda combos: join_words([display_hotkey(c, mac) for c in combos])  # noqa: E731
     parts = []
@@ -1268,7 +1311,7 @@ def paste_also(paste, mac=None):
     if paste["kind"] == "send" and paste["send_key"] != "enter":
         parts.append(f"sends with {display_hotkey(paste['send_key'], mac)}")
     if paste["keep_cursor"]:
-        parts.append("pastes where the cursor is")
+        parts.append("doesn't click the paste spot first" if paste["kind"] == "under" else "pastes where the cursor is")
     if paste["go_back"]:
         parts.append("goes back to the window you were in")
     if paste["max_width"]:

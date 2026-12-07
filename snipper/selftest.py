@@ -995,7 +995,8 @@ class SelfTest:
             self.set_paste(kind="plain", keep_cursor=True)
             run()
             check("Keep my cursor pastes where the cursor is, with no click",
-                  len(target.pastes) == 1 and not target.clicks, (target.pastes, target.clicks), needs=both)
+                  len(target.pastes) == 1 and not target.clicks and "click_at" not in app.trace,
+                  (target.pastes, target.clicks, app.trace), needs=both)
 
             self.set_paste(kind="plain", what="words")
             run()
@@ -1024,6 +1025,22 @@ class SelfTest:
             check("Go back gives the keyboard back to the window that had it",
                   len(target.pastes) == 1 and front == plat.tk_window_id(decoy.win) == plat.foreground_window(),
                   (target.pastes, front, plat.foreground_window()), needs=both)
+
+            self.set_paste(kind="plain")
+            app.open_advanced()
+            pump(0.5)
+            shown = app.advanced_win is not None and app.advanced_win.state() == "normal"
+            app.what_var.set("both")
+            app.width_var.set("50")
+            app.keep_cursor_var.set(True)
+            app.save_advanced()
+            saved = app.options()
+            app.reset_advanced()
+            reset = app.options()
+            app.advanced_win.withdraw()
+            check("the Advanced paste settings window opens, saves its fields (a width under 100 counts as 100) "
+                  "and Reset puts them back", shown and saved["what"] == "both" and saved["max_width"] == 100
+                  and saved["keep_cursor"] and reset == dict(core.default_paste(), kind="plain"), (shown, saved, reset))
         finally:
             app.save(message="")
             self.set_paste(kind="plain")

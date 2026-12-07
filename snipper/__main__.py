@@ -248,7 +248,7 @@ def main(argv=None):
         if args.import_settings:
             return import_locked(args, folder)
         return run(args, folder)
-    except BaseException:
+    except Exception:
         if out is not None:  # the built app has no console: its traceback goes in with the results
             traceback.print_exc()
         raise

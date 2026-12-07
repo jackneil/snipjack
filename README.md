@@ -62,7 +62,7 @@ Copying never changes anything on the screen, and a web page you copy can't tell
   - **Add it under the last one:** for a document. It goes to the end, pastes the picture, puts the message on the line under it, and starts a new line, so the next paste goes under this one.
   - **Just put it in:** the picture and the message, and no key after.
 
-  Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, an Outlook message you're writing on Windows, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
+  Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
 - **Copy again, Copy as text, Watch for changes:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
 
@@ -77,7 +77,7 @@ Copy and paste now (Ctrl+Alt+V) goes in this order:
 3. It checks that the spot is on a screen and that the window is what's under it, then clicks it. (With Keep my cursor on, it doesn't click.)
 4. It pastes, the way Each paste says:
    - **Send it:** the picture, then the message, then Enter after the wait (1 second to start with).
-   - **Add it under the last one:** the key that goes to the end of a document (Ctrl+End on Windows, Command+Down on a Mac), the picture, Shift+Enter, the message, then Enter for a new line.
+   - **Add it under the last one:** the key that goes to the end of a document (Ctrl+End on Windows; Command+Down on a Mac, Command+End in Word), the picture, Shift+Enter, the message, then Enter for a new line.
    - **Just put it in:** the picture, then the message.
 5. It puts the mouse back where it was, and the picture back on the clipboard.
 
@@ -85,7 +85,7 @@ Before each keystroke, the window must still have the keyboard, no key or mouse 
 
 ## What do you want it to do?
 
-Each job below says what to set: the Each paste choice on the Snip tab, and any advanced paste settings (Settings tab, Advanced). Pick the paste spot first, then set Each paste: picking a spot in a chat or document app sets Each paste from that app. "Tested" names where it was tried for real, pasting into that app; anything else is untested there.
+Each job below says what to set: the Each paste choice on the Snip tab, and any advanced paste settings (Settings tab, Advanced). Pick the paste spot first, then set Each paste: picking a spot in a chat or document app can set Each paste from that app. "Tested" names where it was tried for real, pasting into that app; anything else is untested there.
 
 | To do this | Set this | Tested |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ Each job below says what to set: the Each paste choice on the Snip tab, and any 
 | Send a picture to a chat when something on the screen changes | Each paste: Send it. Pick the chat's message box as the paste spot, then Watch for changes. | Sending: Teams on Windows. Watch: the self-test's own window |
 | Send in a chat where Enter only starts a new line | Each paste: Send it. Advanced, Send with: Ctrl+Enter (Command+Enter on a Mac), whatever the chat sends with. | The self-test's own window |
 | Put each picture on a new PowerPoint slide | Pick the paste spot on the slide itself (not the list of slides). Each paste: Just put it in. Advanced, Before each paste, press: Ctrl+M. | PowerPoint on Windows |
-| Log a number from the screen down an Excel column | Pick the paste spot in the Excel window, then click the first empty cell. Each paste: Send it (Enter moves down a row). Advanced: Paste: the words in it; Keep my cursor on; Wait before sending: 0. | Excel on Windows |
+| Log a number from the screen down an Excel column | Pick the paste spot in the Excel window, then click the first empty cell. Each paste: Send it (Enter moves down a row). Advanced: Paste: the words in it; Keep my cursor on; Wait before sending: 0. No message (in Excel, Shift+Enter moves up a cell). | Excel on Windows |
 | Paste into an app that takes only text (Notepad, a plain text box) | Advanced, Paste: the words in it. Each paste: Just put it in. | The self-test's own window |
 | Paste where the cursor already is in a document, not at a spot | Advanced, Keep my cursor on. Each paste: Just put it in. | Word on Windows |
 | Paste without leaving the window you're working in | Advanced, Go back to the window I was in after a paste on. (Watch always does.) | The self-test's own window |
