@@ -1026,6 +1026,7 @@ class SelfTest:
             check("Go back gives the keyboard back to the window that had it",
                   len(target.pastes) == 1 and front == plat.tk_window_id(decoy.win) == plat.foreground_window(),
                   (target.pastes, front, plat.foreground_window()), needs=both)
+            decoy.win.destroy()  # on Windows it stays on top, over the window the panel section looks at
 
             self.set_paste(kind="plain")
             app.open_advanced()
