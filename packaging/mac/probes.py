@@ -33,7 +33,7 @@ from pathlib import Path
 from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
-          "covered")
+          "covered", "pastekinds")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -394,6 +394,270 @@ def probe_covered(say, seconds):
     subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
 
 
+PASTE_NAMES = ("ALPHA", "BRAVO", "CHARLIE")
+NOTE_TITLE = "SnipJack test (delete me)"
+UNDER = ["click", "end", "picture", "shift+enter", "caption", "enter"]  # Add it under the last one
+
+
+def _probe_picture(index):
+    """A test picture: a color, a width and a word, big enough for the text reader to find."""
+    from PIL import Image, ImageDraw, ImageFont
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 22)
+    except OSError:
+        font = ImageFont.load_default()
+    img = Image.new("RGB", (160 + 40 * index, 44), ("#ffd6d6", "#d6ffd6", "#d6d6ff")[index])
+    ImageDraw.Draw(img).text((8, 8), PASTE_NAMES[index], fill="black", font=font)
+    return img
+
+
+def _read_order(mac, window):
+    """Where the three test words and their captions come in the window's text, top to bottom.
+    Only these words are reported, never anything else the window shows."""
+    text = core.read_best(mac.grab_window(window), mac.ocr, budget_s=6)
+    counts = {name: text.count(name) for name in PASTE_NAMES}
+    counts.update({f"caption {n.lower()}": text.lower().count(f"caption {n.lower()}") for n in PASTE_NAMES})
+    return f"order {sorted((n for n in PASTE_NAMES if n in text), key=text.index)} counts {counts}"
+
+
+def _new_window(mac, match, before, seconds=40):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(1)
+        found = next((w for w in mac._windows() if w["id"] not in before and match(w)), None)
+        if found is not None:
+            return found
+    return None
+
+
+def _pastes(mac, window, point, steps, end_key, say):
+    """Three pastes the way steps say; True when every key went in."""
+    for index in range(3):
+        for step in steps:
+            if mac.foreground_window() != window["id"]:
+                say(f"  the window lost the front at paste {index + 1}, {step}")
+                return False
+            if step == "click":
+                ok = mac.click(*point, expect=window["id"])
+            elif step in ("picture", "caption"):
+                if step == "picture":
+                    mac.image_to_clipboard(_probe_picture(index))
+                else:
+                    mac.text_to_clipboard(f"caption {PASTE_NAMES[index].lower()}")
+                time.sleep(0.2)
+                ok = mac.press_paste(window)
+            else:
+                ok = mac.press_keys(end_key if step == "end" else step, window)
+            if not ok:
+                say(f"  refused at paste {index + 1}, {step}")
+                return False
+            time.sleep(1.2 if step == "picture" else 0.5)
+        time.sleep(1.0)
+    return True
+
+
+def _menu_search(mac, window, words):
+    """Google Docs' Search the menus (Option+/): type words and press Return."""
+    if mac.foreground_window() != window["id"]:
+        return False
+    mac._post(mac._keys(0x2C, mac._EVENT_FLAGS["alt"]))  # Option+/ (the slash key, ANSI 0x2C)
+    time.sleep(1.0)
+    mac.text_to_clipboard(words)
+    time.sleep(0.2)
+    mac.press_paste(window)
+    time.sleep(1.0)
+    return mac.press_keys("enter", window)
+
+
+def _close_with_cmd_w(mac, window, after=()):
+    """Command+W on window, then each key press in after (a save sheet's answer), while it's in front."""
+    if mac.foreground_window() == window["id"]:
+        mac.press_keys("cmd+w", window)
+        time.sleep(1.5)
+        for combo in after:
+            mac._post(mac._keys(*combo))
+            time.sleep(1.0)
+    return mac.window_info(window["id"]) is None
+
+
+def _ax_children(element):
+    import ApplicationServices as AX
+    error, children = AX.AXUIElementCopyAttributeValue(element, AX.kAXChildrenAttribute, None)
+    return list(children or []) if not error else []
+
+
+def _ax_text(element):
+    import ApplicationServices as AX
+    parts = []
+    for attribute in (AX.kAXTitleAttribute, AX.kAXValueAttribute, AX.kAXDescriptionAttribute):
+        error, value = AX.AXUIElementCopyAttributeValue(element, attribute, None)
+        if not error and isinstance(value, str):
+            parts.append(value)
+    return " ".join(parts)
+
+
+def _notes_delete(pid, say):
+    """Delete the probe's note and nothing else: find the row in Notes' list whose text names
+    NOTE_TITLE, open that row's own menu (AXShowMenu) and press its Delete. Says what it did."""
+    import ApplicationServices as AX
+    app = AX.AXUIElementCreateApplication(pid)
+    rows, stack = [], [app]
+    while stack and len(rows) < 2000:
+        element = stack.pop()
+        error, role = AX.AXUIElementCopyAttributeValue(element, AX.kAXRoleAttribute, None)
+        if not error and role == "AXRow":
+            inside, texts = [(element, 0)], []
+            while inside:
+                part, depth = inside.pop()
+                texts.append(_ax_text(part))
+                if depth < 4:
+                    inside.extend((child, depth + 1) for child in _ax_children(part))
+            if NOTE_TITLE in " ".join(texts):
+                rows.append(element)
+                continue
+        stack.extend(_ax_children(element))
+    if len(rows) != 1:
+        say(f"  Notes: {len(rows)} rows name the test note, so nothing was deleted")
+        return False
+    AX.AXUIElementPerformAction(rows[0], "AXShowMenu")
+    time.sleep(1.0)
+    menus, stack = [], [app]
+    while stack:
+        element = stack.pop()
+        error, role = AX.AXUIElementCopyAttributeValue(element, AX.kAXRoleAttribute, None)
+        if not error and role == "AXMenuItem" and _ax_text(element).strip() == "Delete":
+            menus.append(element)
+        stack.extend(_ax_children(element))
+    if len(menus) != 1:
+        say(f"  Notes: the note's menu had {len(menus)} Delete items, so nothing was deleted")
+        mac_escape()
+        return False
+    AX.AXUIElementPerformAction(menus[0], AX.kAXPressAction)
+    time.sleep(1.5)
+    return True
+
+
+def mac_escape():
+    from snipper.plat import mac
+    mac._post(mac._keys(0x35, 0))
+
+
+def probe_pastekinds(say, seconds):
+    """How Mac apps take three pastes the Add it under the last one way (click, the end key, the
+    picture, Shift+Return, a caption, Return), read back from the window: TextEdit (a scratch file),
+    Word (Command+End and Command+Down, each in a scratch file), Pages (a scratch file it imports),
+    Notes (a note named NOTE_TITLE, deleted after through its own row), and Google Docs in a new
+    Chrome window (named NOTE_TITLE, moved to the trash after). Only app names, counts and the
+    test words are written."""
+    import shutil
+    import tempfile
+    import zipfile
+    from snipper.plat import mac
+    if not mac.permissions()["access"] or not mac.permissions()["screen"]:
+        say("Accessibility or Screen Recording is off for this app")
+        return
+    folder = Path(tempfile.mkdtemp(prefix="snipjack-probe-"))
+
+    def docx(name):
+        path = folder / name
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+            z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+            z.writestr("word/document.xml", '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Probe</w:t></w:r></w:p></w:body></w:document>')
+        return path
+
+    def run(label, opener, match, end_key, spot=(0.5, 0.55), close=(), steps=UNDER, setup=None, cleanup=None):
+        before = {w["id"] for w in mac._windows()}
+        opener()
+        window = _new_window(mac, match, before)
+        if window is None:
+            say(f"{label}: its window never showed")
+            return
+        time.sleep(3)
+        mac.activate(window)
+        time.sleep(1)
+        window = mac.window_info(window["id"]) or window
+        left, top, right, bottom = window["rect"]
+        point = (round(left + (right - left) * spot[0]), round(top + (bottom - top) * spot[1]))
+        try:
+            if setup is not None:
+                setup(window)
+            done = _pastes(mac, window, point, steps, end_key, say)
+            time.sleep(2)
+            say(f"{label} with {end_key}: {'all keys went in' if done else 'stopped early'}; {_read_order(mac, window)}")
+        finally:
+            if cleanup is not None:
+                cleanup(window)
+            else:
+                say(f"  {label}: closed {_close_with_cmd_w(mac, window, close)}")
+
+    def opens(app, path):
+        return lambda: subprocess.run(["open", "-a", app, str(path)], capture_output=True, timeout=30, check=False)
+
+    rtfd = folder / "probe-textedit.rtfd"
+    rtfd.mkdir()
+    (rtfd / "TXT.rtf").write_text("{\\rtf1\\ansi\\ansicpg1252\\cocoartf2\n}", encoding="ascii")
+    run("TextEdit", opens("TextEdit", rtfd), lambda w: w["cls"] == "com.apple.TextEdit" and "probe-textedit" in w["title"],
+        "cmd+down")
+    dont_save = [(0x02, mac._EVENT_FLAGS["cmd"])]  # Command+D: Don't Save in a save sheet
+    for name, key in (("probe-word-end.docx", "cmd+end"), ("probe-word-down.docx", "cmd+down")):
+        run("Word", opens("Microsoft Word", docx(name)),
+            lambda w, n=name: w["cls"] == "com.microsoft.Word" and n.split(".")[0] in w["title"], key,
+            close=dont_save)
+    delete_new = [(0x33, mac._EVENT_FLAGS["cmd"])]  # Command+Delete: Delete in a new document's save sheet
+    run("Pages", opens("Pages", docx("probe-pages.docx")),
+        lambda w: w["cls"] == "com.apple.iWork.Pages" and "probe-pages" in w["title"], "cmd+down", close=delete_new)
+
+    def new_note(window):
+        mac.press_keys("cmd+n", window)
+        time.sleep(1.5)
+        mac.text_to_clipboard(NOTE_TITLE)
+        time.sleep(0.2)
+        mac.press_paste(window)
+        time.sleep(0.5)
+        mac.press_keys("enter", window)
+        time.sleep(0.8)
+
+    def delete_note(window):
+        say(f"  Notes: test note deleted {_notes_delete(window['pid'], say)}")
+    notes_steps = [s for s in UNDER if s != "click"]  # the new note has the keyboard; a click could land in the list
+    subprocess.run(["open", "-a", "Notes"], capture_output=True, timeout=30, check=False)
+    time.sleep(3)
+    notes = next((w for w in mac._windows() if w["cls"] == "com.apple.Notes"), None)
+    if notes is None:
+        say("Notes: its window never showed")
+    else:
+        mac.activate(notes)
+        time.sleep(1)
+        try:
+            new_note(notes)
+            done = _pastes(mac, notes, None, notes_steps, "cmd+down", say)
+            time.sleep(2)
+            say(f"Notes with cmd+down: {'all keys went in' if done else 'stopped early'}; {_read_order(mac, notes)}")
+        finally:
+            delete_note(notes)
+
+    def name_doc(window):
+        _menu_search(mac, window, "rename")
+        time.sleep(1)
+        mac.text_to_clipboard(NOTE_TITLE)
+        time.sleep(0.2)
+        mac.press_paste(window)
+        time.sleep(0.5)
+        mac.press_keys("enter", window)
+        time.sleep(1.5)
+
+    def trash_doc(window):
+        trashed = _menu_search(mac, window, "move to trash")
+        time.sleep(3)
+        say(f"  Google Docs: moved to the trash {trashed}; closed {_close_with_cmd_w(mac, window)}")
+    run("Google Docs", lambda: subprocess.run(["open", "-na", "Google Chrome", "--args", "--new-window",
+                                               "https://docs.new"], capture_output=True, timeout=30, check=False),
+        lambda w: w["cls"] == "com.google.Chrome" and "Google Docs" in w["title"], "cmd+down",
+        setup=name_doc, cleanup=trash_doc)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def main(argv, folder=None):
     """Run the probe argv names; its lines go to out_path (the second hotkey process prints them
     for the first). Returns the exit code."""
@@ -416,7 +680,7 @@ def main(argv, folder=None):
         try:
             {"idle": probe_idle, "hotkey": probe_hotkey, "focus": probe_focus, "at": probe_at,
              "layout": probe_layout, "keys": probe_keys, "paste": probe_paste, "apps": probe_apps, "launcher": probe_launcher,
-             "locked": probe_locked, "covered": probe_covered}[name](say, seconds)
+             "locked": probe_locked, "covered": probe_covered, "pastekinds": probe_pastekinds}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

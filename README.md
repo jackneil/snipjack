@@ -9,11 +9,12 @@ Copy part of your screen, a whole window or a whole screen again and again with 
 - **Pick what to copy once.** Drag over an area, click a window, or press S for a whole screen. It's copied right away and remembered.
 - **Copy it again with a key.** One shortcut copies the same thing again whenever you want, with a quick flash to show what was taken.
 - **Copy a window even when it's covered.** A picked window is copied as itself, even while other windows are on top of it, and it's followed when it moves or changes size.
-- **Paste it into a chosen spot.** Pick a spot in another app (a chat box, a document), and one shortcut copies, clicks that spot, pastes, and presses Enter after the wait you set.
+- **Paste it into a chosen spot.** Pick a spot in another app (a chat box, a document), and one shortcut copies, clicks that spot and pastes. Each paste is sent like a chat message, added under the last one like a document's next line, or just put in, and picking the spot picks the one that fits its app.
 - **Follows the window you paste into.** If it moves, grows, gets minimized, or is closed and opened again, the paste still finds it. If some other window is in front, nothing is pasted and it tells you why.
 - **Copy the words as text.** Reads the words in what you picked and puts them on the clipboard as plain text, even text that's hard to see.
 - **Watch and send on change.** Keeps an eye on what you picked and sends it to the paste spot when it changes, with a wait you choose between sends.
-- **A message with the paste.** Type a line to go in after the picture. `{time}` and `{date}` fill in when it's sent.
+- **A message with the paste.** Type a line to go in with the picture. `{time}` and `{date}` fill in when it's sent.
+- **Advanced paste settings for the odd app.** The key that sends, keys to press before or after each paste, pasting the words instead of the picture, and more, out of the way until you need them. [What do you want it to do?](#what-do-you-want-it-to-do) lists which to set for what.
 - **History.** Every copy is kept (the newest 50 unless you change it), so you can copy or paste an earlier one again.
 - **Your own shortcuts.** Change any shortcut on the Shortcuts tab by pressing the keys you want.
 
@@ -55,9 +56,14 @@ Copying never changes anything on the screen, and a web page you copy can't tell
 - **1, Copy from:** what it copies (an area's size and place, the window, or the screen) and the Pick button.
 - **2, Paste into:** the paste spot's app and window, and the Pick paste spot button. Click the spot where pastes should go: a chat box, a field, a document. On a Mac, a window that floats over the others (a palette, a launcher) can't be a paste spot, and it says so.
 - **The picture of your screens:** what it copies as a red box and the paste spot as a blue ring. **Show what's picked** outlines them on the real screens for a few seconds; click or press Esc to close it sooner.
-- **Message to send with it:** an optional line that goes in after the picture, as text. `{time}` and `{date}` fill in when it's sent.
-- **Press Enter, and seconds after pasting:** whether to press Enter after the paste (on by default), and how long to wait first (1 second by default, up to 60).
-- **3, Copy and paste now:** copies, clicks the paste spot, pastes, then the message and Enter.
+- **Message to send with it:** an optional line that goes in with the picture, as text. `{time}` and `{date}` fill in when it's sent.
+- **Each paste:** what happens to each paste (see Pasting):
+  - **Send it** (to start with): the picture, the message, then Enter, like sending a chat message.
+  - **Add it under the last one:** for a document. It goes to the end, pastes the picture, puts the message on the line under it, and starts a new line, so the next paste goes under this one.
+  - **Just put it in:** the picture and the message, and no key after.
+
+  Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, an Outlook message you're writing, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude) gets Send it. Any other app keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
+- **3, Copy and paste now:** copies, then pastes the way Each paste says.
 - **Copy again, Copy as text, Watch for changes:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
 
 The dark line at the bottom of the window says what the last action did, or why it didn't.
@@ -66,13 +72,16 @@ The dark line at the bottom of the window says what the last action did, or why 
 
 Copy and paste now (Ctrl+Alt+V) goes in this order:
 
-1. It copies what you picked, puts it on the clipboard and in the history.
+1. It copies what you picked, puts it on the clipboard and in the history. When the words are pasted (an advanced setting), it reads them first.
 2. It finds the paste spot's window wherever it went, brings it to the front, and follows the spot to where it is in the window now.
-3. It checks that the spot is on a screen and that the window is what's under it, then clicks it.
-4. It pastes, types the message if you have one, and presses Enter after the wait.
+3. It checks that the spot is on a screen and that the window is what's under it, then clicks it. (With Keep my cursor on, it doesn't click.)
+4. It pastes, the way Each paste says:
+   - **Send it:** the picture, then the message, then Enter after the wait (1 second to start with).
+   - **Add it under the last one:** the key that goes to the end of a document (Ctrl+End on Windows; Command+Down on a Mac, Command+End in Word), the picture, Shift+Enter, the message, then Enter for a new line.
+   - **Just put it in:** the picture, then the message.
 5. It puts the mouse back where it was, and the picture back on the clipboard.
 
-Before each keystroke, the window must still have the keyboard, no key or mouse button may be held, and the clipboard must still hold this paste. If anything else happens, it stops there and the line at the bottom says what happened. It never presses Enter in a window that didn't get the paste.
+Before each keystroke, the window must still have the keyboard, no key or mouse button may be held, and the clipboard must still hold this paste. If anything else happens, it stops there and the line at the bottom says what went in and what was skipped. Nothing that can send (Enter, or Ctrl+Enter and the like) is ever pressed before the paste, and it never presses Enter in a window that didn't get the paste. A new line inside a paste is Shift+Enter, which starts a line in a chat box instead of sending.
 
 ## Copy as text
 
@@ -88,7 +97,7 @@ Watch sends only when it's safe to:
 
 - It won't start without something to copy, a paste spot, and the window it pastes into open. It won't watch a window it also pastes into, or a whole screen the window it pastes into is on (so on a computer with one screen, watch an area or a window, not the whole screen).
 - While the window it pastes into, or SnipJack's own window, covers a watched area, it pauses instead of sending a picture of itself. So does a watched screen while the window it pastes into is moved onto it. A watched window is copied as itself, so other windows over it don't matter, except on a Mac with an app that stops drawing a covered window, like Chrome: there Watch sees no change until the window is uncovered.
-- It waits until you've left the keyboard and mouse alone for a few seconds, and leaves out Enter if you touch them during a send.
+- It waits until you've left the keyboard and mouse alone for a few seconds, and leaves out the key that sends (Enter, to start with) if you touch them during a send. With Add it under the last one, its Enter only starts the next line, so that one still goes in.
 - Afterwards it puts back on top the window that showed a watched area, and gives the keyboard back to the window you were in.
 - It waits at least the time you set between sends. A change in that time goes out, once, when the wait is over.
 - While a watched window is minimized or its app isn't answering, or the screen is locked, it pauses, and goes on when it can see again.
@@ -139,7 +148,48 @@ To change one, click it or its Change button on the Shortcuts tab and press the 
 
 Check for updates asks right then and says what it found on the line under the button. The version is at the bottom of the tab.
 
-Everything you pick and set is kept in `settings.json` in the data folder (see Privacy).
+### Advanced paste settings
+
+Under Settings, Advanced, the Advanced paste settings button opens a window of settings most people never need. They change what each paste does, on top of the Each paste choice on the Snip tab, and every one saves as you change it. When any of them changes what a paste does, a line under Each paste on the Snip tab says so. Reset advanced settings puts them all back (it keeps the Each paste choice).
+
+| Setting | What it does | Starts at |
+| --- | --- | --- |
+| Wait before sending | For Send it: how long after the paste it presses the key that sends, in seconds (0 to 60). A chat that takes a moment to load a picture needs this. | 1 second |
+| Send with | For Send it: the key that sends. Click Change and press it, with any keys you hold for it, like Ctrl+Enter for a chat where Enter only starts a new line. | Enter |
+| Before each paste, press | Up to 4 keys to press after the click and before the paste. Click Add a key and press one; Clear takes them all away. Enter (and Ctrl+Enter and the like) can't go here: in a chat box it would send whatever's already typed there. Shift+Enter can. | Nothing |
+| After it, press | Up to 4 keys to press after the paste and the message, before the key that sends. | Nothing |
+| Paste | The picture; the words in it (what Copy as text reads), as text; or both, the words on the line under the picture. If no words can be read, nothing is pasted, and the line at the bottom says so. | The picture |
+| The message goes | Where it fits the choice (right after the picture for Send it and Just put it in, on the line under it for Add it under the last one), right after the picture, on the line under it, or on the line above it. A new line here is Shift+Enter, which doesn't send in a chat box. | Where it fits the choice |
+| Make pictures at most | The widest a pasted picture can be, in pixels (100 or more; 0 for any width). It's made smaller to fit, the same shape. The clip history keeps the whole picture. | Any width |
+| Keep my cursor | Don't click the paste spot: bring its window forward and paste wherever its cursor already is. The paste spot only says which window. | Off |
+| Go back to the window I was in after a paste | After a paste from a shortcut, give the keyboard back to the window you were in, the way Watch does after each send. | Off |
+
+Everything you pick and set is kept in `settings.json` in the data folder (see Privacy). The app writes that file itself, so change settings in the app. [The settings file](#the-settings-file) lists every setting in it.
+
+## The settings file
+
+`settings.json` in the data folder holds everything you pick and set. The app writes it whole each time something changes, so change settings in the app: an edit made while it runs is written over. This table is for reading it, or for an assistant working out what's set.
+
+| Key | What it is | On screen |
+| --- | --- | --- |
+| `version` | The file's layout: 3 since 1.3.0. An older file is brought up to date when the app starts. | |
+| `source` | What it copies: `{"kind": "area"}` (the box), `{"kind": "window", "window": {...}}` or `{"kind": "screen", "screen": {"rect": [left, top, right, bottom]}}`. | Snip tab, 1 |
+| `box` | The area, `[left, top, right, bottom]` in screen pixels (points on a Mac). | Snip tab, 1 |
+| `spot`, `target` | The paste spot `{"x", "y"}` and the window it's in (its app, class and title, and where it was). | Snip tab, 2 |
+| `message` | The message to send with it; `{time}` and `{date}` fill in when it's sent. | Snip tab |
+| `paste.kind` | `"send"` (Send it), `"under"` (Add it under the last one) or `"plain"` (Just put it in). | Snip tab, Each paste |
+| `paste.wait` | Seconds before the key that sends, 0 to 60. | Advanced, Wait before sending |
+| `paste.send_key` | The key that sends, like `"enter"` or `"ctrl+enter"`. | Advanced, Send with |
+| `paste.before`, `paste.after` | Lists of up to 4 keys, like `["ctrl+m"]`. | Advanced, Before each paste, After it |
+| `paste.what` | `"picture"`, `"words"` or `"both"`. | Advanced, Paste |
+| `paste.message_at` | `"auto"` (where it fits the choice), `"after"`, `"under"` or `"above"`. | Advanced, The message goes |
+| `paste.max_width` | The widest a pasted picture can be, in pixels, or `null` for any width. | Advanced, Make pictures at most |
+| `paste.keep_cursor`, `paste.go_back` | `true` or `false`. | Advanced, Keep my cursor; Go back |
+| `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`). | Shortcuts tab |
+| `history.on`, `history.keep` | Keep a history of clips; how many. | Settings, Clip history |
+| `watch.interval`, `watch.cooldown`, `watch.threshold`, `watch.max_sends` | Seconds between looks; seconds between sends; how much has to change (0.02 is 2 percent); sends before it stops. | Settings, Watching for changes |
+| `updates.check` | Ask GitHub once a day for a newer version. (The rest of `updates` is the app's own notes.) | Settings, Check for new versions |
+| `autostart` | Start when you sign in. | Settings, Start when I sign in |
 
 ## The tray icon and its menu
 

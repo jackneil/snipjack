@@ -10,7 +10,9 @@ moment a person's key or mouse input shows up (the harness's input hook). It wri
 record a case to OUT and pictures of each document window to SHOTS, nothing from any other window.
 
 usage: <SnipJack venv python> paste_kinds_probe.py OUT SHOTS HELPER_PYTHON [IDLE] [case ...]
-cases: word-today word-under word-cursor outlook-under powerpoint-slides excel-words
+cases: word-today word-under word-cursor outlook-under powerpoint-slides excel-words gdocs-under
+(gdocs-under runs only when named: it makes a doc in the signed-in Google account, named
+"SnipJack test (delete me)", and moves it to the trash at the end)
 """
 import json
 import subprocess
@@ -40,7 +42,10 @@ def press(combo):
     """Press a key combo ("ctrl+end", "shift+enter", "enter", "ctrl+v") with SendInput; navigation
     keys carry KEYEVENTF_EXTENDEDKEY so they don't arrive as keypad keys."""
     *mods, key = combo.lower().split("+")
-    vk = NAMED.get(key) or (ord(key.upper()) if len(key) == 1 else 0x70 + int(key[1:]) - 1)
+    if key == "/":
+        vk = 0xBF  # VK_OEM_2, the slash key on a US keyboard
+    else:
+        vk = NAMED.get(key) or (ord(key.upper()) if len(key) == 1 else 0x70 + int(key[1:]) - 1)
     flags = 0x0001 if vk in EXTENDED else 0
     down = [win.INPUT(type=1, ki=win.KEYBDINPUT(wVk=MOD_VKS[m])) for m in mods]
     up = [win.INPUT(type=1, ki=win.KEYBDINPUT(wVk=MOD_VKS[m], dwFlags=win.KEYEVENTF_KEYUP)) for m in reversed(mods)]
@@ -50,9 +55,32 @@ def press(combo):
 
 
 def picture(index):
-    img = Image.new("RGB", (WIDTHS[index], 40), ("#d33", "#3a3", "#36d")[index])
-    ImageDraw.Draw(img).text((6, 12), NAMES[index], fill="white")
+    """A test picture: a color, a width and a word, big enough for the text reader to find."""
+    from PIL import ImageFont
+    try:
+        font = ImageFont.truetype("segoeuib.ttf", 22)
+    except OSError:
+        font = ImageFont.load_default()
+    img = Image.new("RGB", (WIDTHS[index] + 40, 44), ("#ffd6d6", "#d6ffd6", "#d6d6ff")[index])
+    ImageDraw.Draw(img).text((8, 8), NAMES[index], fill="black", font=font)
     return img
+
+
+CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe"
+DOC_NAME = "SnipJack test (delete me)"
+
+
+def ocr_order(img):
+    """Where the three test words and their captions come in the window's text, top to bottom:
+    only these words are reported, never anything else the window shows."""
+    from snipper import core
+    text = core.read_best(img, plat.ocr, budget_s=6)
+    found = {}
+    for name in NAMES:
+        found[name] = text.count(name)
+        found[f"caption {name.lower()}"] = text.lower().count(f"caption {name.lower()}")
+    order = sorted((n for n in NAMES if n in text), key=text.index)
+    return {"counts": found, "picture_order": order}
 
 
 CASES = {
@@ -105,7 +133,81 @@ class Probe:
             return press("ctrl+v")
         return press(step)
 
+    def keys_in(self, window, *combos):
+        """Press combos only while window has the keyboard; False (and nothing pressed) otherwise."""
+        for combo in combos:
+            if plat.foreground_window() != window["id"]:
+                return False
+            press(combo)
+            time.sleep(0.6)
+        return True
+
+    def type_in(self, window, text):
+        if plat.foreground_window() != window["id"]:
+            return False
+        plat.text_to_clipboard(text)
+        time.sleep(0.15)
+        press("ctrl+v")
+        time.sleep(0.6)
+        return True
+
+    def run_gdocs(self, watch):
+        """Google Docs in a new Chrome window: docs.new makes a doc, it's named DOC_NAME, three
+        pastes go in the Add it under way (Ctrl+End, picture, Shift+Enter, caption, Enter), the
+        window is read back, and the doc goes to the trash before the window closes."""
+        record = {"case": "gdocs-under"}
+        before = {w["id"] for w in plat.windows_front_to_back()}
+        subprocess.Popen([CHROME, "--new-window", "https://docs.new"])
+        window, end = None, time.monotonic() + 40
+        while window is None and time.monotonic() < end:
+            time.sleep(1)
+            window = next((w for w in plat.windows_front_to_back() if w["id"] not in before
+                           and w["exe"].lower() == "chrome.exe" and "Google Docs" in w["title"]), None)
+        if window is None:
+            record["error"] = "no new Google Docs window showed"
+            return record
+        try:
+            time.sleep(6)  # the page finishes loading
+            plat.activate(window)
+            time.sleep(0.8)
+            window = plat.window_info(window["id"]) or window
+            left, top, right, bottom = window["rect"]
+            point = (round(left + (right - left) * 0.5), round(top + (bottom - top) * 0.55))
+            record["named"] = (self.keys_in(window, "alt+/") and self.type_in(window, "rename")
+                               and self.keys_in(window, "enter") and self.type_in(window, DOC_NAME)
+                               and self.keys_in(window, "enter"))
+            time.sleep(1.5)
+            for index in range(3):
+                if watch.mouse or watch.keys:
+                    record["error"] = "a person used the PC, so it stopped"
+                    break
+                for step in ["click", "ctrl+end", "picture", "shift+enter", "caption", "enter"]:
+                    if plat.foreground_window() != window["id"]:
+                        record["error"] = "the Docs window lost the front"
+                        break
+                    if not self.step(step, index, window, point):
+                        record.setdefault("refused", []).append(f"{index}:{step}")
+                    time.sleep(1.2 if step == "picture" else 0.5)
+                time.sleep(1.5)
+            time.sleep(2)
+            shot = plat.grab_window(window)
+            shot.save(self.shots / "gdocs-under.png")
+            record["read"] = ocr_order(shot)
+            return record
+        finally:
+            record["trashed"] = (plat.foreground_window() == window["id"] and self.keys_in(window, "alt+/")
+                                 and self.type_in(window, "move to trash") and self.keys_in(window, "enter"))
+            time.sleep(3)
+            try:
+                plat.grab_window(window).save(self.shots / "gdocs-trashed.png")
+            except Exception:
+                pass
+            if plat.foreground_window() == window["id"]:
+                press("ctrl+w")  # the one tab of the window the probe opened (never a window that was already open)
+
     def run_case(self, name, watch):
+        if name == "gdocs-under":
+            return self.run_gdocs(watch)
         kind, where, keep_cursor, steps = CASES[name]
         record = {"case": name, "steps": steps, "keep_cursor": keep_cursor}
         opened = self.office("open", kind)
