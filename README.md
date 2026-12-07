@@ -9,7 +9,7 @@ Copy part of your screen, a whole window or a whole screen again and again with 
 - **Pick what to copy once.** Drag over an area, click a window, or press S for a whole screen. It's copied right away and remembered.
 - **Copy it again with a key.** One shortcut copies the same thing again whenever you want, with a quick flash to show what was taken.
 - **Copy a window even when it's covered.** A picked window is copied as itself, even while other windows are on top of it, and it's followed when it moves or changes size.
-- **Paste it into a chosen spot.** Pick a spot in another app (a chat box, a document), and one shortcut copies, clicks that spot and pastes. Each paste is sent like a chat message, added under the last one like a document's next line, or just put in, and picking the spot picks the one that fits its app.
+- **Paste it into a chosen spot.** Pick a spot in another app (a chat box, a document), and one shortcut copies, clicks that spot and pastes. Each paste is sent like a chat message, added under the last one like a document's next line, or just put in, and picking a spot in a well-known chat or document app picks the one that fits it.
 - **Follows the window you paste into.** If it moves, grows, gets minimized, or is closed and opened again, the paste still finds it. If some other window is in front, nothing is pasted and it tells you why.
 - **Copy the words as text.** Reads the words in what you picked and puts them on the clipboard as plain text, even text that's hard to see.
 - **Watch and send on change.** Keeps an eye on what you picked and sends it to the paste spot when it changes, with a wait you choose between sends.
@@ -62,7 +62,7 @@ Copying never changes anything on the screen, and a web page you copy can't tell
   - **Add it under the last one:** for a document. It goes to the end, pastes the picture, puts the message on the line under it, and starts a new line, so the next paste goes under this one.
   - **Just put it in:** the picture and the message, and no key after.
 
-  Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, an Outlook message you're writing, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude) gets Send it. Any other app keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
+  Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, an Outlook message you're writing on Windows, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
 - **Copy again, Copy as text, Watch for changes:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
 
@@ -85,20 +85,20 @@ Before each keystroke, the window must still have the keyboard, no key or mouse 
 
 ## What do you want it to do?
 
-Each job below says what to set: the Each paste choice on the Snip tab, and any advanced paste settings (Settings tab, Advanced). "Tested" names where it was tried for real, pasting into that app; anything else is untested there.
+Each job below says what to set: the Each paste choice on the Snip tab, and any advanced paste settings (Settings tab, Advanced). Pick the paste spot first, then set Each paste: picking a spot in a chat or document app sets Each paste from that app. "Tested" names where it was tried for real, pasting into that app; anything else is untested there.
 
 | To do this | Set this | Tested |
 | --- | --- | --- |
-| Keep a log of pictures in a document, each under the last, with the time | Each paste: Add it under the last one. Message: `{time}`. Then Copy and paste now, or Watch for changes. | Word on Windows; Word, TextEdit, Notes and Google Docs on a Mac |
-| Send a picture to a chat when something on the screen changes | Each paste: Send it. Pick the chat's message box as the paste spot, then Watch for changes. | The self-test's own window |
+| Keep a log of pictures in a document, each under the last, with the time | Each paste: Add it under the last one. Message: `{time}`. Then Copy and paste now, or Watch for changes. | Word and Google Docs on Windows; Word, TextEdit, Notes and Google Docs on a Mac |
+| Send a picture to a chat when something on the screen changes | Each paste: Send it. Pick the chat's message box as the paste spot, then Watch for changes. | Sending: Teams on Windows. Watch: the self-test's own window |
 | Send in a chat where Enter only starts a new line | Each paste: Send it. Advanced, Send with: Ctrl+Enter (Command+Enter on a Mac), whatever the chat sends with. | The self-test's own window |
-| Put each picture on a new PowerPoint slide | Each paste: Just put it in. Advanced, Before each paste, press: Ctrl+M. | PowerPoint on Windows |
-| Log a number from the screen down an Excel column | Click the first empty cell. Each paste: Send it (Enter moves down a row). Advanced: Paste: The words; Keep my cursor on; Wait before sending: 0. | Excel on Windows |
-| Paste into an app that takes only text (Notepad, a plain text box) | Advanced, Paste: The words. Each paste: Just put it in. | The self-test's own window |
-| Paste where the cursor already is in a document, not at a spot | Advanced, Keep my cursor on. Each paste: Just put it in. | The self-test's own window |
+| Put each picture on a new PowerPoint slide | Pick the paste spot on the slide itself (not the list of slides). Each paste: Just put it in. Advanced, Before each paste, press: Ctrl+M. | PowerPoint on Windows |
+| Log a number from the screen down an Excel column | Pick the paste spot in the Excel window, then click the first empty cell. Each paste: Send it (Enter moves down a row). Advanced: Paste: the words in it; Keep my cursor on; Wait before sending: 0. | Excel on Windows |
+| Paste into an app that takes only text (Notepad, a plain text box) | Advanced, Paste: the words in it. Each paste: Just put it in. | The self-test's own window |
+| Paste where the cursor already is in a document, not at a spot | Advanced, Keep my cursor on. Each paste: Just put it in. | Word on Windows |
 | Paste without leaving the window you're working in | Advanced, Go back to the window I was in after a paste on. (Watch always does.) | The self-test's own window |
 | Smaller pictures, for a chat or a narrow page | Advanced, Make pictures at most: the width in pixels. | Not tested in an app |
-| The picture and its words together | Advanced, Paste: Both. | Not tested in an app |
+| The picture and its words together | Advanced, Paste: both. | Not tested in an app |
 
 Two things to know:
 
@@ -184,19 +184,19 @@ Under Settings, Advanced, the Advanced paste settings button opens a window of s
 | After it, press | Up to 4 keys to press after the paste and the message, before the key that sends. | Nothing |
 | Paste | The picture; the words in it (what Copy as text reads), as text; or both, the words on the line under the picture. If no words can be read, nothing is pasted, and the line at the bottom says so. | The picture |
 | The message goes | Where it fits the choice (right after the picture for Send it and Just put it in, on the line under it for Add it under the last one), right after the picture, on the line under it, or on the line above it. A new line here is Shift+Enter, which doesn't send in a chat box. | Where it fits the choice |
-| Make pictures at most | The widest a pasted picture can be, in pixels (100 or more; 0 for any width). It's made smaller to fit, the same shape. The clip history keeps the whole picture. | Any width |
-| Keep my cursor | Don't click the paste spot: bring its window forward and paste wherever its cursor already is. The paste spot only says which window. | Off |
+| Make pictures at most | The widest a pasted picture can be, in pixels (100 or more, so a smaller number counts as 100; 0 for any width). It's made smaller to fit, the same shape. The clip history keeps the whole picture. | Any width |
+| Keep my cursor | Don't click the paste spot: bring its window forward and paste wherever its typing cursor already is. The paste spot only says which window. | Off |
 | Go back to the window I was in after a paste | After a paste from a shortcut, give the keyboard back to the window you were in, the way Watch does after each send. | Off |
 
-Everything you pick and set is kept in `settings.json` in the data folder (see Privacy). The app writes that file itself, so change settings in the app. [The settings file](#the-settings-file) lists every setting in it.
+Everything you pick and set is kept in `settings.json` in the data folder (see Privacy). The app writes that file itself, so change settings in the app. [The settings file](#the-settings-file) lists the settings in it.
 
 ## The settings file
 
-`settings.json` in the data folder holds everything you pick and set. The app writes it whole each time something changes, so change settings in the app: an edit made while it runs is written over. This table is for reading it, or for an assistant working out what's set.
+`settings.json` in the data folder holds everything you pick and set. The app writes it whole each time something changes, so change settings in the app: an edit made while it runs is written over. This table is for reading it, or for an assistant working out what's set. A key it doesn't list is the app's own note to itself.
 
 | Key | What it is | On screen |
 | --- | --- | --- |
-| `version` | The file's layout: 3 since 1.3.0. An older file is brought up to date when the app starts. | |
+| `version` | The file's layout: 3 since 1.3.0. The app reads an older file the new way and writes it in the new layout the next time it saves (until then it can still hold `enter` and `delay`, which became `paste.kind` and `paste.wait`). | |
 | `source` | What it copies: `{"kind": "area"}` (the box), `{"kind": "window", "window": {...}}` or `{"kind": "screen", "screen": {"rect": [left, top, right, bottom]}}`. | Snip tab, 1 |
 | `box` | The area, `[left, top, right, bottom]` in screen pixels (points on a Mac). | Snip tab, 1 |
 | `spot`, `target` | The paste spot `{"x", "y"}` and the window it's in (its app, class and title, and where it was). | Snip tab, 2 |

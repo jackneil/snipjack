@@ -70,6 +70,10 @@ def picture(index):
     return img
 
 
+# After a fresh Office document comes forward, before the first key. At 1 second, word-cursor lost
+# its first picture twice: Word, busy finishing its start, read the clipboard after the caption
+# had replaced the picture. word-under's click and Ctrl+End gave it 0.7 seconds more.
+SETTLE_S = 3.0
 CHROME = "C:/Program Files/Google/Chrome/Application/chrome.exe"
 DOC_NAME = "SnipJack test (delete me)"
 
@@ -256,7 +260,7 @@ class Probe:
                 record["error"] = "its window never showed"
                 return record
             plat.activate(window)
-            time.sleep(1.0)
+            time.sleep(SETTLE_S)
             window = plat.window_info(window["id"]) or window
             left, top, right, bottom = window["rect"]
             point = None if where is None else (round(left + (right - left) * where[0]),

@@ -1228,8 +1228,8 @@ def guess_paste_kind(target):
 
 
 def end_key(mac):
-    """The key that goes to the end of a document, measured in Word on Windows and in Word,
-    TextEdit, Notes and Google Docs on a Mac (tests/debugging/paste_kinds_probe.py,
+    """The key that goes to the end of a document, measured in Word and Google Docs on Windows and
+    in Word, TextEdit, Notes and Google Docs on a Mac (tests/debugging/paste_kinds_probe.py,
     packaging/mac/probes.py).
 
     >>> end_key(mac=False), end_key(mac=True)

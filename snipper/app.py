@@ -714,10 +714,10 @@ class App:
         spin = look.spin(row, self.width_var, 0, 10000, 100, self.save_advanced, width=6)
         spin.pack(side="left", padx=px(8))
         self._save_on_leave(spin, self.save_advanced)
-        look.words(row, text="pixels wide (0 for any width)").pack(side="left")
+        look.words(row, text="pixels wide (100 or more; 0 for any width)").pack(side="left")
 
-        heading("THE CURSOR")
-        look.check(page, "Keep my cursor: don't click the paste spot, paste where the cursor already is",
+        heading("YOUR CURSOR AND WINDOW")
+        look.check(page, "Keep my cursor: don't click the paste spot, paste where the typing cursor already is",
                    self.keep_cursor_var, self.save_advanced).pack(anchor="w")
         look.check(page, "Go back to the window I was in after a paste", self.go_back_var,
                    self.save_advanced).pack(anchor="w", pady=(px(4), 0))
@@ -2092,7 +2092,7 @@ class App:
         if job.cancelled:
             why = "the watch was stopped."
         elif plat.foreground_window() != job.window["id"]:
-            if not job.pasted:
+            if not any(done in ("picture", "words", "message") for done, _ in job.steps[:index]):
                 self._paste_end(job, "The paste spot's window wasn't in front, so nothing was pasted.", alert=True)
             else:
                 self._paste_end(job, core.paste_stopped_because(job.steps, index, job.where,
@@ -2435,7 +2435,7 @@ class App:
         except ValueError:
             width = paste["max_width"] or 0
         self.save_paste(wait=core.clamp_delay(self.wait_var.get(), fallback=paste["wait"]),
-                        max_width=width if width >= core.MIN_MAX_WIDTH else None,
+                        max_width=max(width, core.MIN_MAX_WIDTH) if width > 0 else None,
                         keep_cursor=bool(self.keep_cursor_var.get()), go_back=bool(self.go_back_var.get()),
                         what=self.what_var.get(), message_at=self.message_at_var.get())
 
