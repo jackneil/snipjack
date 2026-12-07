@@ -1893,7 +1893,7 @@ class App:
         self.trace = {}
         box = picked.rect if picked.kind != "window" else None  # what a watch send puts back on top of
         message = core.fill_message(template, datetime.now())
-        steps = core.paste_steps(options, message=bool(message), end_key=core.end_key(target, MAC))
+        steps = core.paste_steps(options, message=bool(message), end_key=core.end_key(MAC))
         job = SimpleNamespace(box=box, picked=picked, image=image, spot=spot, target=target, session=session,
                               strict=session is not None, options=options, steps=steps, message=message,
                               on_done=on_done, remember=remember, deadline=time.time() + 3, started=time.monotonic(),

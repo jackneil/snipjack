@@ -1227,20 +1227,15 @@ def guess_paste_kind(target):
     return None
 
 
-_MAC_END_KEYS = {"com.microsoft.word": "cmd+end"}  # the rest take Command+Down
+def end_key(mac):
+    """The key that goes to the end of a document, measured in Word on Windows and in Word,
+    TextEdit, Notes and Google Docs on a Mac (tests/debugging/paste_kinds_probe.py,
+    packaging/mac/probes.py).
 
-
-def end_key(target, mac):
-    """The key that goes to the end of a document in the paste spot's app.
-
-    >>> end_key({"exe": "WINWORD.EXE", "cls": "OpusApp"}, mac=False), end_key({"cls": "com.apple.Notes"}, mac=True)
+    >>> end_key(mac=False), end_key(mac=True)
     ('ctrl+end', 'cmd+down')
-    >>> end_key({"cls": "com.microsoft.Word"}, mac=True)
-    'cmd+end'
     """
-    if not mac:
-        return "ctrl+end"
-    return _MAC_END_KEYS.get(str((target or {}).get("cls") or "").lower(), "cmd+down")
+    return "cmd+down" if mac else "ctrl+end"
 
 
 def paste_also(paste, mac=None):

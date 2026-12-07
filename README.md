@@ -77,7 +77,7 @@ Copy and paste now (Ctrl+Alt+V) goes in this order:
 3. It checks that the spot is on a screen and that the window is what's under it, then clicks it. (With Keep my cursor on, it doesn't click.)
 4. It pastes, the way Each paste says:
    - **Send it:** the picture, then the message, then Enter after the wait (1 second to start with).
-   - **Add it under the last one:** the key that goes to the end of a document (Ctrl+End on Windows; Command+Down on a Mac, Command+End in Word), the picture, Shift+Enter, the message, then Enter for a new line.
+   - **Add it under the last one:** the key that goes to the end of a document (Ctrl+End on Windows, Command+Down on a Mac), the picture, Shift+Enter, the message, then Enter for a new line.
    - **Just put it in:** the picture, then the message.
 5. It puts the mouse back where it was, and the picture back on the clipboard.
 
@@ -89,7 +89,7 @@ Each job below says what to set: the Each paste choice on the Snip tab, and any 
 
 | To do this | Set this | Tested |
 | --- | --- | --- |
-| Keep a log of pictures in a document, each under the last, with the time | Each paste: Add it under the last one. Message: `{time}`. Then Copy and paste now, or Watch for changes. | Word on Windows |
+| Keep a log of pictures in a document, each under the last, with the time | Each paste: Add it under the last one. Message: `{time}`. Then Copy and paste now, or Watch for changes. | Word on Windows; Word, TextEdit, Notes and Google Docs on a Mac |
 | Send a picture to a chat when something on the screen changes | Each paste: Send it. Pick the chat's message box as the paste spot, then Watch for changes. | The self-test's own window |
 | Send in a chat where Enter only starts a new line | Each paste: Send it. Advanced, Send with: Ctrl+Enter (Command+Enter on a Mac), whatever the chat sends with. | The self-test's own window |
 | Put each picture on a new PowerPoint slide | Each paste: Just put it in. Advanced, Before each paste, press: Ctrl+M. | PowerPoint on Windows |
