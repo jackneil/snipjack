@@ -552,8 +552,8 @@ _printing = {}  # window id -> the helper still waiting for that window's app to
 
 def grab_window(window):
     """A picture of one window as its app draws it, even under other windows, in pixels: the part
-    a person sees (_frame). Raises core.WindowNotDrawn when the window is closed, minimized or on
-    another desktop ("hidden"), its app isn't answering ("busy"), or its app draws nothing for it
+    a person sees (_frame). Raises core.WindowNotDrawn when the window is closed, minimized, hidden
+    or on another desktop ("hidden"), its app isn't answering ("busy"), or its app draws nothing for it
     off the screen ("refused"), and OSError when Windows can't make the picture.
 
     >>> grab_window({"id": 0})
@@ -564,7 +564,7 @@ def grab_window(window):
     hwnd = window.get("id")
     if not hwnd or not user32.IsWindow(hwnd):
         raise core.WindowNotDrawn("closed")
-    if user32.IsIconic(hwnd) or _cloaked(hwnd):
+    if user32.IsIconic(hwnd) or _cloaked(hwnd) or not user32.IsWindowVisible(hwnd):  # minimized, elsewhere, to the tray
         raise core.WindowNotDrawn("hidden")
     outer, frame = wintypes.RECT(), _frame(hwnd)
     if frame is None or not user32.GetWindowRect(hwnd, ctypes.byref(outer)):

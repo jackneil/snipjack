@@ -42,9 +42,9 @@ Press Ctrl+Alt+A (Control+Option+A on a Mac), or click Pick on the Snip tab. The
 
 Whatever you pick is copied to the clipboard at once, kept in the history, and remembered for next time, even after a restart.
 
-**A window** is copied as its app draws it, so other windows on top of it don't get in the picture, and neither does anything of SnipJack's own. It's followed by itself: moved, resized, or with a new title (a browser's title changes with its tab), it's still the same window. If it's closed and opened again with the same title, it's found again. While it's minimized, or on another desktop, nothing can be copied, and it says so. A few apps draw their window only on the screen; such a window is copied from the screen when nothing covers it, and otherwise it tells you to bring it to the front.
+**A window** is copied as its app draws it, so other windows on top of it don't get in the picture, and neither does anything of SnipJack's own. It's followed by itself: moved, resized, or with a new title (a browser's title changes with its tab), it's still the same window. If it's closed and opened again with the same title, it's found again. While it's minimized, hidden away (to the tray, say) or on another desktop, nothing can be copied, and it says so. A few apps draw their window only on the screen; such a window is copied from the screen when nothing covers it, and otherwise it tells you to bring it to the front.
 
-**A screen** is remembered by where its top-left corner is, so a change of resolution doesn't matter. If that screen isn't connected, it says so.
+**A screen** is remembered by where its top-left corner is, so it's found again after the main screen's resolution changes. If no screen starts there any more (unplugged, or moved in the display settings), it says so, and you pick it again.
 
 **An area** stays where you drew it, whatever window is there.
 
@@ -86,8 +86,8 @@ Watch for changes (Ctrl+Alt+W) looks at what you picked every few seconds and se
 
 Watch sends only when it's safe to:
 
-- It won't start without something to copy, a paste spot, and the window it pastes into open. It won't watch a window it also pastes into.
-- While the window it pastes into, or SnipJack's own window, covers a watched area, it pauses instead of sending a picture of itself. A watched window is copied as itself, so other windows over it don't matter.
+- It won't start without something to copy, a paste spot, and the window it pastes into open. It won't watch a window it also pastes into, or a whole screen the window it pastes into is on.
+- While the window it pastes into, or SnipJack's own window, covers a watched area, it pauses instead of sending a picture of itself. So does a watched screen while the window it pastes into is moved onto it. A watched window is copied as itself, so other windows over it don't matter.
 - It waits until you've left the keyboard and mouse alone for a few seconds, and leaves out Enter if you touch them during a send.
 - Afterwards it puts back on top the window that showed a watched area, and gives the keyboard back to the window you were in.
 - It waits at least the time you set between sends. A change in that time goes out, once, when the wait is over.

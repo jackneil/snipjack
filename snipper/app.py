@@ -30,6 +30,7 @@ HINT_SPOT = "Click the box you want it pasted into.  Esc or right-click cancels.
 WENT_WRONG = f"Something went wrong. The details are in {core.LOG_FILE}."
 FLOATING_SPOT = "That's a window floating over the others; pick a spot in an ordinary window."
 TARGET_COVERS = "Paused: the window it pastes into is covering the area. Move it off the area to keep watching."
+TARGET_ON_SCREEN = "Paused: the window it pastes into is on the screen it watches. Move it to another screen to keep watching."
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"  # the self-test points this at a stub
 MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
 WATCH_SETTLE_MS = 600  # after a watch send, the wait before the area is looked at again
@@ -217,18 +218,18 @@ class App:
             rect = self._uncovered(picked.window["id"]) if error.why in ("refused", "busy") else None
             if rect is None:
                 raise
+            self._clear_cards([rect])
             return plat.grab(rect)
 
     def _uncovered(self, window_id):
-        """The window's frame when no other window is over any of it (this app's own don't count:
-        they're put aside before a copy), else None."""
-        mine, above = self.own_windows(), []
+        """The window's frame when no other window is over any of it, this app's own included (a
+        copy puts them aside first; a watch doesn't), else None."""
+        above = []
         for window in plat.windows_front_to_back():
             if window["id"] == window_id:
                 rect = tuple(window["rect"])
                 return None if any(core.rects_overlap(rect, other) for other in above) else rect
-            if window["id"] not in mine:
-                above.append(window["rect"])
+            above.append(window["rect"])
         return None
 
     def saved_spot(self):
@@ -830,6 +831,11 @@ class App:
             self.show_panel("Can't watch: the window it copies is the one it pastes into. "
                             "Pick another paste spot, or something else to copy.")
             return
+        if picked.kind == "screen" and self._on_screen(window, picked.rect):
+            self.show_panel("Can't watch: the window it pastes into is on the screen it copies, so every send "
+                            "would change what it watches. Pick an area or a window to copy, or a paste spot "
+                            "on another screen.")
+            return
         box = picked.rect if picked.kind != "window" else None
         settings = self.settings()
         interval, cooldown, threshold, max_sends = core.watch_numbers(settings["watch"])
@@ -1021,9 +1027,18 @@ class App:
             raise core.WindowNotDrawn("closed")
         return self.grab_picked(SimpleNamespace(kind="window", rect=None, window=live, why=None))
 
+    @staticmethod
+    def _on_screen(window, screen):
+        """True when the middle of the window is on the screen (left, top, right, bottom)."""
+        rect = window.get("rect")
+        return bool(rect) and core.on_monitors(((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2), [screen])
+
     def _watch_cover(self, session, window):
-        """Why the area can't be watched just now, or None: the window it pastes into, or one of this
-        app's own, is over a corner or the middle of it."""
+        """Why the area or screen can't be watched just now, or None: the window it pastes into is
+        on the screen it watches, or it or one of this app's own is over a corner or the middle of
+        the area."""
+        if session.picked.kind == "screen" and self._on_screen(window, session.box):
+            return TARGET_ON_SCREEN
         mine = self.own_windows()
         for point in core.box_points(session.box):
             under = plat.window_at(*point)
@@ -1032,7 +1047,7 @@ class App:
             if under["id"] == window["id"]:
                 return TARGET_COVERS
             if under["id"] in mine:
-                return "Paused: this app's window is covering the area."
+                return "Paused: this app's window is covering what it watches."
         return None
 
     def _watch_sent(self, session, pasted):
@@ -1353,14 +1368,16 @@ class App:
 
         def chosen(pick, crop):
             if not pick:
-                self._done(f"Cancelled.{note}")
+                self._done("Cancelled. Watching stopped." if note else "Cancelled.")
                 return
             if pick["kind"] == "window":
-                self.save(source={"kind": "window", "window": core.target_record(pick["window"])})
-                said = f"Window picked and copied: {core.window_words(pick['window'])}.{note}"
+                window = pick["window"]
+                self.save(source={"kind": "window", "window": core.target_record(window)})
+                picked = SimpleNamespace(kind="window", rect=tuple(window["rect"]), window=window, why=None)
+                said = f"Window picked and copied: {core.window_words(window)}.{note}"
                 # once the overlay is gone, in case its app draws it only on the screen
                 self.root.after(200, lambda: self._guarded(
-                    lambda: self._copy(self.picked_now(), said, "Window picked, but not copied", note)))
+                    lambda: self._copy(picked, said, "Window picked, but not copied", note)))
                 return
             rect = pick["rect"]
             clip = crop(rect)
@@ -1385,7 +1402,7 @@ class App:
 
         def chosen(point, crop):
             if not point:
-                self._done(f"Cancelled.{note}")
+                self._done("Cancelled. Watching stopped." if note else "Cancelled.")
                 return
             self.root.after(200, lambda: self._save_spot(point, note))  # let the overlay vanish first
         self.picking = True
@@ -1521,6 +1538,9 @@ class App:
                 finish({"kind": "area", "rect": box})
                 return
             x, y = inside(event, canvas)
+            if max(abs(x - start["x"]), abs(y - start["y"])) >= 3:  # a drag too thin to be an area
+                finish(None)
+                return
             window = core.window_under(windows, x + ox, y + oy)
             screen = None if window else core.screen_under(plat.monitors(), x + ox, y + oy)
             if window is not None:
@@ -1618,8 +1638,8 @@ class App:
                 why = core.window_not_drawn(picked.window, error.why)
             except OSError:
                 log.error(traceback.format_exc())
-                why = ("the screen couldn't be copied just now." if image is None
-                       else "the clipboard was busy. Try again.")
+                why = (f"the {'window' if picked.kind == 'window' else 'screen'} couldn't be copied just now."
+                       if image is None else "the clipboard was busy. Try again.")
         if why is not None:
             self._done(f"{failed}: {why}{note}")
             return
@@ -1650,7 +1670,8 @@ class App:
                 return
             except OSError:
                 log.error(traceback.format_exc())
-                self._done("Couldn't copy the text: the screen couldn't be copied just now.")
+                self._done(f"Couldn't copy the text: the {'window' if picked.kind == 'window' else 'screen'} "
+                           "couldn't be copied just now.")
                 return
             got = {}
 
@@ -1773,7 +1794,8 @@ class App:
                 return
             except OSError:
                 log.error(traceback.format_exc())
-                self._paste_end(job, "Didn't paste: the screen couldn't be copied just now.", alert=True)
+                self._paste_end(job, f"Didn't paste: the {'window' if job.picked.kind == 'window' else 'screen'} "
+                                     "couldn't be copied just now.", alert=True)
                 return
         try:
             plat.image_to_clipboard(job.image)
@@ -2035,7 +2057,7 @@ class App:
 
     def _draw_picks(self, picked, spot, target, seconds):
         red, blue = ui.RED, ui.BLUE
-        box = picked.rect
+        box, monitors = picked.rect, plat.monitors()
         words = {"area": "Copies from here", "window": "Copies this window", "screen": "Copies this screen"}[picked.kind]
         self.front = plat.remember_front()
         tops = []
@@ -2055,15 +2077,10 @@ class App:
                                  label)
 
             if box and core.rects_overlap(box, (vx, vy, vx + vw, vy + vh)):
-                left, top_, right, bottom = box[0] - vx, box[1] - vy, box[2] - vx, box[3] - vy
-                canvas.create_rectangle(max(left - 3, 2), max(top_ - 3, 2), min(right + 3, vw - 2),
-                                        min(bottom + 3, vh - 2), outline=red, width=4)
-                if top_ > 40:
-                    tag(max(left - 3, 4), top_ - 10, words, red, "sw")
-                elif bottom + 40 < vh:
-                    tag(max(left - 3, 4), bottom + 10, words, red, "nw")
-                else:  # a whole screen, or a window as tall as one: inside its top
-                    tag(max(left, 0) + 16, max(top_, 0) + 16, words, red, "nw")
+                x0, y0, x1, y1 = core.outline_box(box, monitors)
+                canvas.create_rectangle(x0 - vx, y0 - vy, x1 - vx, y1 - vy, outline=red, width=4)
+                x, y, anchor = core.tag_spot(box, monitors)
+                tag(x - vx, y - vy, words, red, anchor)
             if spot:
                 x, y = spot[0] - vx, spot[1] - vy
                 canvas.create_oval(x - 20, y - 20, x + 20, y + 20, outline=blue, width=4)
@@ -2086,7 +2103,7 @@ class App:
                     top.destroy()
                 if not self.reshow:
                     plat.return_front(self.front)
-                self._done(f"Blue ring: pastes there. Nothing to copy: {picked.why}" if picked.why
+                self._done(f"Blue ring: pastes there. {picked.why[:1].upper()}{picked.why[1:]}" if picked.why
                            else "Red box: copies from there. Blue ring: pastes there.")
 
         for top, canvas in tops:

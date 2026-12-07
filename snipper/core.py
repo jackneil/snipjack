@@ -930,12 +930,15 @@ def import_settings(src, dest):
     >>> _ = old.write_text(json.dumps({"box": [1, 2, 30, 40], "spot": [5, 6], "enter": False,
     ...                                "tray_promoted": True, "junk": 1}))
     >>> dest = folder / "new" / "settings.json"
-    >>> save_settings(dest, {"version": 2, "hotkeys": {"pick": "ctrl+shift+q"}})
+    >>> save_settings(dest, {"version": 2, "hotkeys": {"pick": "ctrl+shift+q"},
+    ...                      "source": {"kind": "screen", "screen": {"rect": [0, 0, 1920, 1080]}}})
     >>> import_settings(old, dest)
     (['box', 'spot', 'enter'], ['tray_promoted'])
     >>> s = load_settings(dest)
     >>> s["box"], s["spot"], s["enter"], s["hotkeys"]["pick"], s["tray_promoted"], "junk" in s
     ([1, 2, 30, 40], {'x': 5, 'y': 6}, False, 'ctrl+shift+q', False, False)
+    >>> s["source"]  # the box it brought is what it copies
+    {'kind': 'area'}
     >>> _ = old.write_text("[1, 2]")
     >>> import_settings(old, dest)
     Traceback (most recent call last):
@@ -950,6 +953,8 @@ def import_settings(src, dest):
     left_out = [key for key in ("tray_promoted",) if key in raw]
     settings = load_settings(dest)
     settings.update({key: picked[key] for key in carried})
+    if "box" in carried:
+        settings["source"] = {"kind": "area"}
     save_settings(dest, settings)
     return carried, left_out
 
@@ -1049,7 +1054,7 @@ def window_not_drawn(window, why):
     """Why a copy of a window got nothing, after "Didn't copy: " and the like.
 
     >>> window_not_drawn({"exe": "chrome.exe", "title": "Inbox"}, "hidden")
-    "the Chrome window 'Inbox' is minimized or on another desktop, so there's nothing to copy."
+    "the Chrome window 'Inbox' is minimized, hidden or on another desktop, so there's nothing to copy."
     >>> window_not_drawn({"exe": "chrome.exe", "title": ""}, "closed")
     'the Chrome window it copies is closed. Open it, or pick what to copy again.'
     >>> window_not_drawn({"exe": "game.exe", "title": ""}, "refused")
@@ -1061,7 +1066,7 @@ def window_not_drawn(window, why):
     if why == "closed":
         return f"{words} it copies is closed. Open it, or pick what to copy again."
     if why == "hidden":
-        return f"{words} is minimized or on another desktop, so there's nothing to copy."
+        return f"{words} is minimized, hidden or on another desktop, so there's nothing to copy."
     if why == "busy":
         return f"{words} isn't answering just now, so it can't be copied. Try again in a moment."
     return f"{words} can't be copied while other windows cover it. Bring it to the front, or pick an area."
@@ -1911,6 +1916,54 @@ def screen_under(monitors, x, y):
     (2560, 0, 4480, 1080)
     """
     return next((tuple(m) for m in monitors if on_monitors((x, y), [m])), None)
+
+
+def outline_box(box, monitors, pad=3, inset=2):
+    """Where Show what's picked draws its outline around box: pad pixels outside it, but each side
+    kept inset pixels inside the monitor that side is on, so a whole screen's outline shows and
+    never spills onto the monitor beside it.
+
+    >>> monitors = [(0, 0, 3440, 1440), (-1080, 192, 0, 2112)]
+    >>> outline_box((0, 0, 3440, 1440), monitors), outline_box((-1080, 192, 0, 2112), monitors)
+    ((2, 2, 3438, 1438), (-1078, 194, -2, 2110))
+    >>> outline_box((100, 100, 400, 300), monitors), outline_box((-200, 300, 200, 500), monitors)
+    ((97, 97, 403, 303), (-203, 297, 203, 503))
+    """
+    left, top, right, bottom = box
+    mid_x, mid_y = (left + right) // 2, (top + bottom) // 2
+    x0, y0, x1, y1 = left - pad, top - pad, right + pad, bottom + pad
+    side = screen_under(monitors, left, mid_y)
+    x0 = max(x0, side[0] + inset) if side else x0
+    side = screen_under(monitors, right - 1, mid_y)
+    x1 = min(x1, side[2] - inset) if side else x1
+    side = screen_under(monitors, mid_x, top)
+    y0 = max(y0, side[1] + inset) if side else y0
+    side = screen_under(monitors, mid_x, bottom - 1)
+    y1 = min(y1, side[3] - inset) if side else y1
+    return x0, y0, x1, y1
+
+
+def tag_spot(box, monitors, room=40, inset=16):
+    """Where Show what's picked puts its words for box, as (x, y, anchor): above it, else below
+    it, else inside its top (a whole screen), with room measured on the monitor of that side.
+
+    >>> monitors = [(0, 0, 3440, 1440), (-1080, 192, 0, 2112)]
+    >>> tag_spot((100, 200, 400, 300), monitors), tag_spot((100, 10, 400, 300), monitors)
+    ((97, 190, 'sw'), (97, 310, 'nw'))
+    >>> tag_spot((0, 0, 3440, 1440), monitors), tag_spot((-1080, 192, 0, 2112), monitors)
+    ((16, 16, 'nw'), (-1064, 208, 'nw'))
+    """
+    left, top, right, bottom = box
+    mid_x = (left + right) // 2
+    home = screen_under(monitors, left, top) or screen_under(monitors, mid_x, (top + bottom) // 2)
+    x = max(left - 3, home[0] + 4) if home else left - 3
+    above = screen_under(monitors, mid_x, top)
+    if above is None or top - above[1] > room:
+        return x, top - 10, "sw"
+    below = screen_under(monitors, mid_x, bottom - 1)
+    if below is None or below[3] - bottom > room:
+        return x, bottom + 10, "nw"
+    return (max(left, home[0]) if home else left) + inset, (max(top, home[1]) if home else top) + inset, "nw"
 
 
 def find_screen(rect, monitors):

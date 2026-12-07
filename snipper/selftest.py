@@ -819,7 +819,7 @@ class SelfTest:
             app.hotkeys.fake("again")
             pump(0.5)
             check("a minimized window it copies says so, and nothing is copied",
-                  app.status.get().startswith("Didn't copy: the ") and " is minimized " in app.status.get(),
+                  app.status.get().startswith("Didn't copy: the ") and " is minimized" in app.status.get(),
                   app.status.get())
             source.win.deiconify()
             self.to_front(source.win)
@@ -854,6 +854,16 @@ class SelfTest:
             check("S in the picker picks the whole screen under the mouse, and copies it",
                   saved["kind"] == "screen" and app.status.get() == "Screen picked and copied.",
                   (saved, app.status.get()), needs=screen)
+
+            self.aim()
+            app.save(source={"kind": "screen", "screen": {"rect": list(core.screen_under(plat.monitors(),
+                                                                                          *target.spot()))}})
+            app.hotkeys.fake("watch")
+            pump(0.5)
+            check("it won't watch a whole screen the window it pastes into is on",
+                  not app.watching and app.status.get().startswith(
+                      "Can't watch: the window it pastes into is on the screen it copies"), app.status.get(),
+                  needs=screen)
         finally:
             if app.watching:
                 app.stop_watch("Stopped watching.")
