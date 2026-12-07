@@ -97,7 +97,8 @@ def sample_desktop(size, origin, windows):
         bar = max(28, (bottom - top) // 16)
         draw.rectangle((left, top, right, bottom), fill="white", outline="#9aa4ae", width=2)
         draw.rectangle((left, top, right, top + bar), fill="#e9ecef")
-        draw.text((left + bar // 2, top + bar // 2), window["title"], fill="#222222", font=font(bar // 2), anchor="lm")
+        shown = window["title"].removesuffix(" - Google Chrome")  # Chrome's tab shows the page's title alone
+        draw.text((left + bar // 2, top + bar // 2), shown, fill="#222222", font=font(bar // 2), anchor="lm")
         inside = bar // 2
         if window["page"] == "chart":
             draw.text((left + inside, top + bar + inside), "Weekly sign-ups", fill="#222222", font=font(bar * 2 // 3))

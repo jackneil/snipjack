@@ -120,7 +120,7 @@ These work from any app.
 | Watch for changes | Ctrl+Alt+W | Control+Option+W |
 | Open the window | Ctrl+Alt+P | Control+Option+P |
 
-To change one, click its Change button on the Shortcuts tab and press the new keys, holding Ctrl, Alt or Win (Control, Option or Command on a Mac). If another app already uses those keys, or another SnipJack shortcut does, the old shortcut stays and the line at the bottom says why. If a shortcut can't be claimed when the app starts, a line on the window says which.
+To change one, click it or its Change button on the Shortcuts tab and press the new keys, holding Ctrl, Alt or Win (Control, Option or Command on a Mac). If another app already uses those keys, or another SnipJack shortcut does, the old shortcut stays and the line at the bottom says why. If a shortcut can't be claimed when the app starts, a line on the window says which.
 
 ## Settings
 

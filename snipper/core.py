@@ -470,28 +470,17 @@ def _shown(hotkeys, action):
         return None
 
 
-_HINT_WORDS = (("paste", "copies and pastes"), ("again", "only copies"), ("text", "copies the words"),
-               ("watch", "watches for changes"), ("pick", "picks what to copy"))
+def shortcuts_note():
+    """The words under the Shortcuts tab's list: how a shortcut is changed, and the other way in.
 
-
-def shortcuts_hint(hotkeys):
-    """The line on the Shortcuts tab that says, in plain words, what each shortcut does.
-
-    >>> shortcuts_hint(DEFAULT_HOTKEYS)
-    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+W watches for changes, Ctrl+Alt+A picks what to copy. Ctrl+Alt+P or the tray icon opens this window.'
-    >>> shortcuts_hint({"paste": "ctrl+shift+f8"})
-    'From anywhere: Ctrl+Shift+F8 copies and pastes. The tray icon opens this window.'
-    >>> shortcuts_hint({})
-    'The tray icon opens this window.'
-    >>> set_mac_words(True); shortcuts_hint({"panel": "ctrl+alt+p"}); set_mac_words(False)
-    'Control+Option+P or the menu bar icon opens this window.'
+    >>> shortcuts_note()
+    'Click a shortcut or its Change button, then press the new keys while holding Ctrl, Alt or Win. If another app already uses those keys, the old shortcut stays. The tray icon opens this window too.'
+    >>> set_mac_words(True); shortcuts_note(); set_mac_words(False)
+    'Click a shortcut or its Change button, then press the new keys while holding Control, Option or Command. If another app already uses those keys, the old shortcut stays. The menu bar icon opens this window too.'
     """
-    parts = [f"{shown} {what}" for action, what in _HINT_WORDS
-             if action in ACTIVE_HOTKEYS and (shown := _shown(hotkeys, action))]
-    panel = _shown(hotkeys, "panel")
     icon = "menu bar icon" if _MAC_WORDS else "tray icon"
-    tail = f"{panel} or the {icon} opens this window." if panel else f"The {icon} opens this window."
-    return f"From anywhere: {', '.join(parts)}. {tail}" if parts else tail
+    return (f"Click a shortcut or its Change button, then press the new keys while holding {modifier_words()}. "
+            f"If another app already uses those keys, the old shortcut stays. The {icon} opens this window too.")
 
 
 def tray_menu(hotkeys, watching=False, versions=()):
@@ -1609,6 +1598,22 @@ def history_options(settings):
     return bool(history.get("on", True)), keep
 
 
+def history_count_text(count, on, keep):
+    """The line over the clip history, on the History tab and in the clip history window.
+
+    >>> history_count_text(0, True, 50), history_count_text(1, True, 50), history_count_text(6, True, 50)
+    ('No clips yet.', '1 clip kept (the newest 50).', '6 clips kept (the newest 50).')
+    >>> history_count_text(0, False, 50), history_count_text(3, False, 50)
+    ("The history is off, so copies aren't kept.", "The history is off, so copies aren't kept. 3 older clips are here.")
+    """
+    if not on:
+        older = f" {count} older clip{'' if count == 1 else 's'} {'is' if count == 1 else 'are'} here." if count else ""
+        return f"The history is off, so copies aren't kept.{older}"
+    if not count:
+        return "No clips yet."
+    return f"{count} clip{'' if count == 1 else 's'} kept (the newest {keep})."
+
+
 def autostart_args(executable, frozen, instance="main", data_dir=None):
     """The command that starts this app at sign-in, in its tray: the app itself when it's a built
     app, else the windowless Python running -m snipper.
@@ -2052,19 +2057,49 @@ def app_name(target):
     return name[:1].upper() + name[1:]
 
 
-def window_words(target):
-    """The paste spot's window in words, for the status line.
+_TITLE_SEPARATORS = (" - ", " — ", " – ", " | ")  # Firefox ends its titles with an em dash
+
+
+def title_without_app(title, app):
+    """A window title without a last part that names its app, which the words around it name
+    already: "Sales dashboard - Google Chrome" in Chrome is "Sales dashboard". For showing only;
+    finding a window again goes by the whole title.
+
+    >>> title_without_app("Sales dashboard - Google Chrome", "Chrome")
+    'Sales dashboard'
+    >>> title_without_app("app.py - snipjack - Visual Studio Code", "Code")
+    'app.py - snipjack'
+    >>> title_without_app("Notes — Mozilla Firefox", "Firefox"), title_without_app("Notepad", "Notepad")
+    ('Notes', 'Notepad')
+    >>> title_without_app("Budget - Q3", "Excel"), title_without_app(" - Notepad", "Notepad")
+    ('Budget - Q3', ' - Notepad')
+    """
+    low = app.lower()
+    for separator in _TITLE_SEPARATORS:
+        head, found, tail = title.rpartition(separator)
+        if found and head.strip() and low in tail.lower():
+            return head.strip()
+    return title
+
+
+def window_words(target, missing="the window"):
+    """A window in words, the same way everywhere: its app, then its title without the unread
+    count and without the app's own name. Lowercase, for the middle of a sentence; missing when
+    there is no window.
 
     >>> window_words({"exe": "slack.exe", "title": "(3) general"})
     "the Slack window 'general'"
-    >>> window_words({"exe": "notepad.exe", "title": ""}), window_words(None)
-    ('the Notepad window', 'the window')
+    >>> window_words({"exe": "chrome.exe", "title": "Sales dashboard - Google Chrome"})
+    "the Chrome window 'Sales dashboard'"
+    >>> window_words({"exe": "notepad.exe", "title": ""}), window_words(None), window_words(None, "something else")
+    ('the Notepad window', 'the window', 'something else')
     """
     if not target:
-        return "the window"
-    title = normalize_title(target.get("title"))
+        return missing
+    app = app_name(target)
+    title = title_without_app(normalize_title(target.get("title")), app)
     shown = f" '{title[:40]}{'…' if len(title) > 40 else ''}'" if title else ""
-    return f"the {app_name(target)} window{shown}"
+    return f"the {app} window{shown}"
 
 
 def not_open_message(target):
@@ -2162,25 +2197,6 @@ def same_window_kind(now, saved):
     return bool(now and saved) and (now["exe"], now["cls"]) == (saved.get("exe"), saved.get("cls"))
 
 
-def describe(target):
-    """A window in a few words: its app, and its title when it has one.
-
-    >>> describe(None), describe({"exe": "notepad.exe", "title": ""})
-    ('nothing', 'notepad')
-    >>> describe({"exe": "chrome.exe", "title": "  Inbox  "})
-    'chrome (Inbox)'
-    >>> describe({"exe": "chrome.exe", "title": "x" * 50})
-    'chrome (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…)'
-    """
-    if not target:
-        return "nothing"
-    name = Path(target.get("exe") or "?").stem
-    title = (target.get("title") or "").strip()
-    if not title:
-        return name
-    return f"{name} ({title[:40]}{'…' if len(title) > 40 else ''})"
-
-
 def area_text(box):
     """The panel's line for the copy area.
 
@@ -2237,10 +2253,13 @@ def source_rect(source, box, monitors):
 def spot_text(spot, target):
     """The panel's line for the paste spot.
 
-    >>> spot_text((500, 600), {"exe": "notepad.exe", "title": ""}), spot_text(None, None)
-    ('notepad at 500, 600', 'Not picked yet')
+    >>> spot_text((500, 600), {"exe": "notepad.exe", "title": "Team notes - Notepad"}), spot_text(None, None)
+    ("The Notepad window 'Team notes' at 500, 600", 'Not picked yet')
     """
-    return f"{describe(target)} at {spot[0]}, {spot[1]}" if spot and target else "Not picked yet"
+    if not (spot and target):
+        return "Not picked yet"
+    words = window_words(target)
+    return f"{words[:1].upper()}{words[1:]} at {spot[0]}, {spot[1]}"
 
 
 def button_keys(hotkeys, action):

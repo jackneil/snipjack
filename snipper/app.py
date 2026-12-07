@@ -14,7 +14,7 @@ import tkinter as tk
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import font as tkfont, messagebox, ttk
 from types import SimpleNamespace
 
 import certifi
@@ -94,7 +94,6 @@ class App:
         self.spot_text = tk.StringVar(master=root)
         self.enter_var = tk.BooleanVar(master=root)
         self.delay_var = tk.StringVar(master=root)
-        self.hint_text = tk.StringVar(master=root)
         self.message_var = tk.StringVar(master=root)
         self.history_dir = self.folder / core.HISTORY_DIR
         self.history_win = self.history_inner = None
@@ -589,12 +588,8 @@ class App:
         return messagebox.askyesno(APP_NAME, question, parent=self.history_win or self.panel or self.root)
 
     def _refresh_history_count(self):
-        count = len(core.list_history(self.history_dir))
-        on, keep = core.history_options(self.settings())
-        if not on:
-            self.history_count.set(f"The history is off, so copies aren't kept. {count} older clips are here.")
-        else:
-            self.history_count.set(f"{count} clip{'' if count == 1 else 's'} kept (the newest {keep}).")
+        self.history_count.set(core.history_count_text(len(core.list_history(self.history_dir)),
+                                                       *core.history_options(self.settings())))
         if self.panel is not None and self.panel.state() == "normal":
             self._tab_opened(self.notebook.index("current"))
 
@@ -1214,13 +1209,12 @@ class App:
             self._hotkeys_changed()
 
     def _hotkeys_changed(self):
-        """Show the current shortcuts everywhere they're listed: the tab, the hint, the tray menu."""
+        """Show the current shortcuts everywhere they're listed: the tab, the buttons, the tray menu."""
         hotkeys = self.settings()["hotkeys"]
         for action, shown in self.shortcut_texts.items():
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
         for action, shown in self.key_texts.items():
             shown.set(core.button_keys(hotkeys, action))
-        self.hint_text.set(core.shortcuts_hint(hotkeys))
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
 
@@ -1422,7 +1416,7 @@ class App:
             log.error(traceback.format_exc())
             self._done(WENT_WRONG)
             return
-        self._done(f"Paste spot saved: {core.describe(target)}.{note}")
+        self._done(f"Paste spot saved: {core.window_words(target)}.{note}")
 
     def remember_spot(self, point, window=None):
         """Save point as the paste spot, with the window under it (window, when the caller already
@@ -1751,7 +1745,7 @@ class App:
                               strict=session is not None, enter=enter, delay=delay,
                               message=core.fill_message(template, datetime.now()), on_done=on_done,
                               remember=remember, deadline=time.time() + 3, started=time.monotonic(),
-                              window=None, where=core.describe(target), point=None, back=None, mouse_back=False,
+                              window=None, where=core.window_words(target), point=None, back=None, mouse_back=False,
                               activated=False, pasted=False, text_put=False, seq=None, front_before=None,
                               area_top=None, timers=[], ended=False, cancelled=False, complete=False)
         self.job = job
@@ -1816,8 +1810,8 @@ class App:
         if not plat.click(*job.point, expect=job.window["id"]):
             under = plat.window_at(*job.point)
             if under is None or under["id"] != job.window["id"]:
-                self._paste_end(job, f"Didn't paste: {core.describe(under)} covered the paste spot in "
-                                     f"{job.where} just before the click.", alert=True)
+                self._paste_end(job, f"Didn't paste: {core.window_words(under, missing='something else')} covered "
+                                     f"the paste spot in {job.where} just before the click.", alert=True)
             else:
                 self._paste_end(job, plat.ui["click_refused"], alert=True)
             return
@@ -1836,23 +1830,23 @@ class App:
         if job.session is not None and job.box is not None:
             job.area_top = self._area_top(job.box, exclude={window["id"], *mine})
         if not plat.activate(window):
-            self._paste_end(job, f"Didn't paste: {core.describe(window)} wouldn't come to the front.", alert=True)
+            self._paste_end(job, f"Didn't paste: {core.window_words(window)} wouldn't come to the front.", alert=True)
             return False
         job.activated = True
         window = plat.window_info(window["id"]) or window  # its size once restored
         point = core.follow_spot(job.spot, job.target.get("rect"), window.get("rect"))
         if not core.on_monitors(point, plat.monitors()):
-            self._paste_end(job, f"Didn't paste: the paste spot in {core.describe(window)} is off the screen. "
+            self._paste_end(job, f"Didn't paste: the paste spot in {core.window_words(window)} is off the screen. "
                                  "Move the window back, or pick the spot again.", alert=True)
             return False
         under = plat.window_at(*point)
         if under is None or under["id"] != window["id"]:
             self.trace.update(covered_by=under and under["id"], own=sorted(self.own_windows()),
                               panel_state=self.panel and self.panel.state())
-            self._paste_end(job, f"Didn't paste: {core.describe(under)} covers the paste spot in "
-                                 f"{core.describe(window)}.", alert=True)
+            self._paste_end(job, f"Didn't paste: {core.window_words(under, missing='something else')} covers "
+                                 f"the paste spot in {core.window_words(window)}.", alert=True)
             return False
-        job.window, job.where, job.point = window, core.describe(window), point
+        job.window, job.where, job.point = window, core.window_words(window), point
         return True
 
     def own_windows(self):
@@ -2092,7 +2086,7 @@ class App:
                 canvas.create_line(x, y - 32, x, y - 8, fill=blue, width=3)
                 canvas.create_line(x, y + 8, x, y + 32, fill=blue, width=3)
                 right_side = x + 460 < vw
-                tag(x + 28 if right_side else x - 28, y - 28, f"Pastes here: {core.describe(target)}", blue,
+                tag(x + 28 if right_side else x - 28, y - 28, f"Pastes here: {core.window_words(target)}", blue,
                     "sw" if right_side else "se")
             plat.overlay_shown(top, screen, "show")
             tops.append((top, canvas))
@@ -2415,20 +2409,17 @@ class App:
                 row=row + 1, column=0, sticky="w", pady=px(10))
             shown = self.shortcut_texts.setdefault(action, tk.StringVar(master=self.root))
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
-            tk.Label(f, textvariable=shown, font=look.button, bg=ui.FIELD, fg=ui.INK, bd=0, padx=px(10), pady=px(4),
-                     anchor="w", highlightthickness=max(1, px(1)), highlightbackground=ui.RULE).grid(
-                row=row + 1, column=1, sticky="we", padx=(px(12), px(10)))
+            keys = tk.Label(f, textvariable=shown, font=look.button, bg=ui.FIELD, fg=ui.INK, bd=0, padx=px(10),
+                            pady=px(4), anchor="w", cursor="hand2", highlightthickness=max(1, px(1)),
+                            highlightbackground=ui.RULE)
+            keys.grid(row=row + 1, column=1, sticky="we", padx=(px(12), px(10)))
+            keys.bind("<Button-1>", lambda _event, a=action: self.change_shortcut(a))  # it looks like a field: act like one
             ui.Button(f, look, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
                 row=row + 1, column=2, sticky="e")
         last = 1 + len(core.ACTIVE_HOTKEYS) * 2
         look.rule(f).grid(row=last, column=0, columnspan=3, sticky="we")
-        look.words(f, kind="small", fg=ui.MUTED, wrap=wrap,
-                   text=f"Change one, then press the new keys while holding {core.modifier_words()}. If another "
-                        "app already uses those keys, the old shortcut stays.").grid(
+        look.words(f, kind="small", fg=ui.MUTED, wrap=wrap, text=core.shortcuts_note()).grid(
             row=last + 1, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
-        self.hint_text.set(core.shortcuts_hint(hotkeys))
-        look.words(f, textvariable=self.hint_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(
-            row=last + 2, column=0, columnspan=3, sticky="w", pady=(px(6), 0))
 
     def _tab_history(self, f, wrap):
         px, look = self.px, self.look
@@ -2462,7 +2453,16 @@ class App:
             inside.grid(row=row + 2, column=0, sticky="we")
             return inside
 
+        watch_rows = (("Look at it every", "interval", core.WATCH_MIN_INTERVAL_S, 3600, 1, "seconds"),
+                      ("Wait at least", "cooldown", core.WATCH_MIN_COOLDOWN_S, 86400, 5, "seconds between sends"),
+                      ("Send when", "percent", 0.1, 100, 0.5, "percent of it changes"),
+                      ("Stop after", "max_sends", 1, 100000, 10, "sends"))
+        keep_words = "Keep the newest"
+        measure = tkfont.Font(root=self.root, font=look.text).measure
+        before_width = max(measure(text) for text in (keep_words, *(row[0] for row in watch_rows)))
+
         def number(inside, row, before, variable, low, high, by, after, save):
+            inside.grid_columnconfigure(0, minsize=before_width)  # the boxes in one column, across sections
             look.words(inside, text=before).grid(row=row, column=0, sticky="w", pady=px(3))
             spin = look.spin(inside, variable, low, high, by, save)
             spin.grid(row=row, column=1, sticky="w", padx=px(10), pady=px(3))
@@ -2471,11 +2471,7 @@ class App:
 
         self._show_watch_numbers(self.settings()["watch"])
         watch = section(0, "WATCHING FOR CHANGES")
-        for row, (before, key, low, high, by, after) in enumerate((
-                ("Look at it every", "interval", core.WATCH_MIN_INTERVAL_S, 3600, 1, "seconds"),
-                ("Wait at least", "cooldown", core.WATCH_MIN_COOLDOWN_S, 86400, 5, "seconds between sends"),
-                ("Send when", "percent", 0.1, 100, 0.5, "percent of it changes"),
-                ("Stop after", "max_sends", 1, 100000, 10, "sends"))):
+        for row, (before, key, low, high, by, after) in enumerate(watch_rows):
             number(watch, row, before, self.watch_vars[key], low, high, by, after, self.save_watch)
 
         on, keep = core.history_options(self.settings())
@@ -2484,7 +2480,7 @@ class App:
         history = section(3, "CLIP HISTORY")
         look.check(history, "Keep a history of clips", self.history_on_var, self.save_history_options).grid(
             row=0, column=0, columnspan=3, sticky="w")
-        number(history, 1, "Keep the newest", self.history_keep_var, 1, 1000, 10, "clips", self.save_history_options)
+        number(history, 1, keep_words, self.history_keep_var, 1, 1000, 10, "clips", self.save_history_options)
 
         self.updates_var.set(bool(self.settings()["updates"].get("check")))
         self.autostart_var.set(plat.autostart_enabled(self.names["autostart"]))
