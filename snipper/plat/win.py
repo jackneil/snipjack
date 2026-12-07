@@ -421,6 +421,9 @@ gdi32.DeleteDC.argtypes = [wintypes.HDC]
 gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, wintypes.LPVOID,
                             wintypes.LPVOID, wintypes.UINT]
 user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT,
+                                       wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+user32.SendMessageTimeoutW.restype = ctypes.c_size_t
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowLongW.restype = wintypes.LONG
 dwmapi = ctypes.WinDLL("dwmapi")
@@ -543,11 +546,15 @@ def _frame(hwnd):
     return rect.left, rect.top, rect.right, rect.bottom
 
 
+PRINT_WAIT_S = 3.0  # how long a copy of a window waits for its app to draw it (it takes 20 to 40 ms)
+_printing = {}  # window id -> the helper still waiting for that window's app to draw
+
+
 def grab_window(window):
     """A picture of one window as its app draws it, even under other windows, in pixels: the part
     a person sees (_frame). Raises core.WindowNotDrawn when the window is closed, minimized or on
-    another desktop ("hidden"), or its app draws nothing for it off the screen ("refused"), and
-    OSError when Windows can't make the picture.
+    another desktop ("hidden"), its app isn't answering ("busy"), or its app draws nothing for it
+    off the screen ("refused"), and OSError when Windows can't make the picture.
 
     >>> grab_window({"id": 0})
     Traceback (most recent call last):
@@ -565,6 +572,52 @@ def grab_window(window):
     width, height = outer.right - outer.left, outer.bottom - outer.top
     if width <= 0 or height <= 0:
         raise core.WindowNotDrawn("hidden")
+    buffer = _print_window(hwnd, width, height)
+    if buffer is None:
+        raise core.WindowNotDrawn("busy")
+    img = Image.frombuffer("RGB", (width, height), buffer, "raw", "BGRX", 0, 1)
+    img = img.crop((frame[0] - outer.left, frame[1] - outer.top, frame[2] - outer.left, frame[3] - outer.top))
+    if core.nothing_drawn(img):
+        raise core.WindowNotDrawn("refused")
+    return img
+
+
+def _print_window(hwnd, width, height):
+    """The window's pixels (BGRX) from PrintWindow, which has its app draw them: so they're taken
+    on a helper thread, PRINT_WAIT_S at most, or an app that stopped answering would freeze this
+    one as long as it's stuck (measured: 7.5 s for a 7.5 s hang). This thread's own windows are
+    taken here, since a helper would wait on this very thread. None when the app isn't answering:
+    asked first, too slow to draw, or still drawing for a helper from before. Raises OSError when
+    Windows can't make the picture."""
+    if user32.GetWindowThreadProcessId(hwnd, None) == kernel32.GetCurrentThreadId():
+        return _print_now(hwnd, width, height)
+    waiting = _printing.get(hwnd)
+    if waiting is not None and waiting.is_alive():
+        return None
+    answer = ctypes.c_size_t()
+    if not user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 0x2, 500, ctypes.byref(answer)):  # WM_NULL, SMTO_ABORTIFHUNG
+        return None
+    got = {}
+
+    def work():
+        try:
+            got["pixels"] = _print_now(hwnd, width, height)
+        except OSError as error:
+            got["error"] = error
+    helper = threading.Thread(target=work, name="snipper-print-window", daemon=True)
+    _printing[hwnd] = helper
+    helper.start()
+    helper.join(PRINT_WAIT_S)
+    if helper.is_alive():
+        return None
+    _printing.pop(hwnd, None)
+    if "error" in got:
+        raise got["error"]
+    return got["pixels"]
+
+
+def _print_now(hwnd, width, height):
+    """PrintWindow into a bitmap the size of the window's rect, on this thread: its pixels (BGRX)."""
     screen = user32.GetDC(None)
     dc = gdi32.CreateCompatibleDC(screen)
     bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
@@ -581,11 +634,7 @@ def grab_window(window):
         user32.ReleaseDC(None, screen)
     if not drawn or rows != height:
         raise OSError("Windows couldn't make a picture of the window")
-    img = Image.frombuffer("RGB", (width, height), buffer, "raw", "BGRX", 0, 1)
-    img = img.crop((frame[0] - outer.left, frame[1] - outer.top, frame[2] - outer.left, frame[3] - outer.top))
-    if core.nothing_drawn(img):
-        raise core.WindowNotDrawn("refused")
-    return img
+    return buffer
 
 
 _SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"}  # the taskbars and the desktop

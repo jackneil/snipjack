@@ -38,6 +38,8 @@ Press Ctrl+Alt+A (Control+Option+A on a Mac), or click Pick on the Snip tab. The
 - **Click where there's no window** (the desktop), or **press S**, to copy that whole screen.
 - **Esc or a right-click** cancels and keeps what you had.
 
+![Picking a window: the window under the mouse is outlined and named](docs/images/picker.png)
+
 Whatever you pick is copied to the clipboard at once, kept in the history, and remembered for next time, even after a restart.
 
 **A window** is copied as its app draws it, so other windows on top of it don't get in the picture, and neither does anything of SnipJack's own. It's followed by itself: moved, resized, or with a new title (a browser's title changes with its tab), it's still the same window. If it's closed and opened again with the same title, it's found again. While it's minimized, or on another desktop, nothing can be copied, and it says so. A few apps draw their window only on the screen; such a window is copied from the screen when nothing covers it, and otherwise it tells you to bring it to the front.
@@ -46,7 +48,7 @@ Whatever you pick is copied to the clipboard at once, kept in the history, and r
 
 **An area** stays where you drew it, whatever window is there.
 
-Copying never changes anything on the screen, and the app being copied isn't asked and can't tell: SnipJack takes the picture from the system, the way a screenshot does.
+Copying never changes anything on the screen, and a web page you copy can't tell: the picture comes from the system, the way a screenshot does, and the page gets no event for it. On Windows, copying a whole window asks its app to draw it, the same request the app gets whenever its window needs drawing again (on a Mac the system keeps its own copy, so the app isn't asked). If that app isn't answering, SnipJack doesn't wait on it: it copies the window from the screen when nothing covers it, and otherwise says so.
 
 ## The Snip tab
 
@@ -151,6 +153,8 @@ On Windows, SnipJack sits in the tray at the bottom right; clicking its icon ope
 - Quit SnipJack
 
 Check for updates and Update, chosen in the menu, say how they're going in a small note by the menu (at the bottom right above the taskbar on Windows, at the top right under the menu bar on a Mac) and leave the window shut. The note goes away by itself.
+
+![A note by the menu](docs/images/note.png)
 
 ## First run on a Mac
 

@@ -735,7 +735,15 @@ class SelfTest:
         pump(0.4)
         source_id = plat.tk_window_id(source.win)
         sx, sy = source.win.winfo_rootx(), source.win.winfo_rooty()
-        cover = None
+        cover, home = None, source.win.geometry()
+
+        def newest(before):
+            """The newest clip's size and the words in it, when there's a new one."""
+            stems = core.list_history(app.history_dir)
+            if not stems or stems == before:
+                return None, ""
+            with Image.open(app.history_dir / f"{stems[0]}.png") as picture:
+                return picture.size, " ".join(core.read_best(picture.convert("RGB"), plat.ocr).split())
         try:
             app.run("pick")
             pump(2, until=lambda: app.canvas is not None)
@@ -765,10 +773,7 @@ class SelfTest:
             app.hotkeys.fake("again")
             pump(0.3)
             self.wait_idle(6)
-            stems, words = core.list_history(app.history_dir), ""
-            if stems and stems != before:
-                with Image.open(app.history_dir / f"{stems[0]}.png") as picture:
-                    words = " ".join(core.read_best(picture.convert("RGB"), plat.ocr).split())
+            _size, words = newest(before)
             check("Copy again copies the picked window as itself while another window covers it",
                   "Magic Snipper 123" in words and "COVER" not in words, (words, app.status.get()), needs=screen)
             plat.clear_clipboard()
@@ -782,6 +787,15 @@ class SelfTest:
             target = self.ensure_target()
             self.aim()
             app.save(enter=False, message="", watch={"interval": 1, "cooldown": 30, "threshold": 0.02, "max_sends": 100})
+            target.clear()
+            before = core.list_history(app.history_dir)
+            app.hotkeys.fake("paste")
+            pump(0.3)
+            self.wait_idle(6)
+            _size, words = newest(before)
+            check("Copy and paste now pastes the picked window as itself while another window covers it",
+                  len(target.pastes) == 1 and "Magic Snipper 123" in words and "COVER" not in words,
+                  (target.pastes, words, app.status.get()), needs=both)
             target.clear()
             app.hotkeys.fake("watch")
             pump(1, until=lambda: app.watching)
@@ -817,6 +831,20 @@ class SelfTest:
                   not app.watching and app.status.get().startswith("Can't watch: the window it copies is the one it "),
                   app.status.get(), needs=screen)
 
+            source.win.geometry(f"560x220+{sx - 120}+{sy + 40}")
+            pump(0.6)
+            frame = next((w["rect"] for w in plat.windows_front_to_back() if w["id"] == source_id), None)
+            before = core.list_history(app.history_dir)
+            app.hotkeys.fake("again")
+            pump(0.3)
+            self.wait_idle(6)
+            size, words = newest(before)
+            check("a picked window that moved and changed size is copied where it is now, all of it",
+                  frame is not None and size == self.pixels(frame) and "Magic Snipper 123" in words,
+                  (frame, size, words, app.status.get()), needs=screen)
+            source.win.geometry(home)
+            pump(0.4)
+
             app.run("pick")
             pump(2, until=lambda: app.canvas is not None)
             pump(0.3)
@@ -834,6 +862,7 @@ class SelfTest:
                 self.helpers.remove(cover)
             if source.win.state() == "iconic":
                 source.win.deiconify()
+            source.win.geometry(home)
             source.show("Magic Snipper 123")
             app.save(**kept)
             pump(0.3)

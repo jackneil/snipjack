@@ -1037,8 +1037,8 @@ class PermissionNeeded(Exception):
 
 class WindowNotDrawn(Exception):
     """A window SnipJack copies has no picture to give. .why is "closed", "hidden" (minimized, or
-    on another desktop) or "refused" (its app draws nothing for it off the screen);
-    window_not_drawn says it in words."""
+    on another desktop), "busy" (its app isn't answering) or "refused" (its app draws nothing for
+    it off the screen); window_not_drawn says it in words."""
 
     def __init__(self, why):
         self.why = why
@@ -1054,12 +1054,16 @@ def window_not_drawn(window, why):
     'the Chrome window it copies is closed. Open it, or pick what to copy again.'
     >>> window_not_drawn({"exe": "game.exe", "title": ""}, "refused")
     "the Game window can't be copied while other windows cover it. Bring it to the front, or pick an area."
+    >>> window_not_drawn({"exe": "game.exe", "title": ""}, "busy")
+    "the Game window isn't answering just now, so it can't be copied. Try again in a moment."
     """
     words = window_words(window)
     if why == "closed":
         return f"{words} it copies is closed. Open it, or pick what to copy again."
     if why == "hidden":
         return f"{words} is minimized or on another desktop, so there's nothing to copy."
+    if why == "busy":
+        return f"{words} isn't answering just now, so it can't be copied. Try again in a moment."
     return f"{words} can't be copied while other windows cover it. Bring it to the front, or pick an area."
 
 

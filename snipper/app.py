@@ -207,13 +207,14 @@ class App:
     def grab_picked(self, picked):
         """The picture of what picked_now found. Raises core.PermissionNeeded, OSError, and
         core.WindowNotDrawn for a window with no picture to give; a window whose app draws nothing
-        for it off the screen is taken from the screen instead, when nothing covers it."""
+        for it off the screen, or isn't answering, is taken from the screen instead, when nothing
+        covers it."""
         if picked.kind != "window":
             return plat.grab(picked.rect)
         try:
             return plat.grab_window(picked.window)
         except core.WindowNotDrawn as error:
-            rect = self._uncovered(picked.window["id"]) if error.why == "refused" else None
+            rect = self._uncovered(picked.window["id"]) if error.why in ("refused", "busy") else None
             if rect is None:
                 raise
             return plat.grab(rect)
@@ -1291,9 +1292,21 @@ class App:
             self.rehide.append(history)
             wait = WITHDRAW_SETTLE_MS
         if wait:
-            self.root.after(wait, step)
+            self.root.after(wait, lambda: self._guarded(step))
         else:
             step()
+
+    def _guarded(self, step):
+        """Run a step of an action later; whatever it raises ends the action with a plain status
+        (the log has the details), so the app is never left picking or busy."""
+        try:
+            step()
+        except Exception:
+            log.error(traceback.format_exc())
+            if self.job is not None and not self.job.ended:
+                self._paste_end(self.job, WENT_WRONG)
+            else:
+                self._done(WENT_WRONG)
 
     def _clear_flash(self, handle=None):
         """Take down the flash on screen (only if it is still handle, when given); True if there was one."""
@@ -1346,7 +1359,8 @@ class App:
                 self.save(source={"kind": "window", "window": core.target_record(pick["window"])})
                 said = f"Window picked and copied: {core.window_words(pick['window'])}.{note}"
                 # once the overlay is gone, in case its app draws it only on the screen
-                self.root.after(200, lambda: self._copy(self.picked_now(), said, "Window picked, but not copied", note))
+                self.root.after(200, lambda: self._guarded(
+                    lambda: self._copy(self.picked_now(), said, "Window picked, but not copied", note)))
                 return
             rect = pick["rect"]
             clip = crop(rect)
@@ -1523,10 +1537,18 @@ class App:
             if screen is not None:
                 finish({"kind": "screen", "rect": screen})
 
+        screens = plat.overlay_screens()
+        try:  # every screen before any overlay is up, so a failed grab leaves none behind
+            shots = [plat.grab((left, top_y, left + width, top_y + height)) if frozen else None
+                     for left, top_y, width, height, _scale in screens]
+        except OSError:
+            log.error(traceback.format_exc())
+            self.overlay_tops = []
+            self._done("The picker didn't open: the screen couldn't be copied just now. Try again.")
+            return
         main = None
-        for screen in plat.overlay_screens():
+        for screen, shot in zip(screens, shots):
             left, top_y, width, height, _scale = screen
-            shot = plat.grab((left, top_y, left + width, top_y + height)) if frozen else None
             top = tk.Toplevel(self.root)
             plat.overlay_window(top, "pick")
             top.geometry(f"{width}x{height}+{left}+{top_y}")
@@ -1585,21 +1607,22 @@ class App:
     def _copy(self, picked, said, failed="Didn't copy", note=""):
         """Copy what picked_now found to the clipboard, flash it and keep it in the history; the
         status line says said, or failed and why, then note."""
-        why = picked.why
+        why, image = picked.why, None
         if why is None:
             try:
                 image = self.grab_picked(picked)
+                plat.image_to_clipboard(image)
             except core.PermissionNeeded as reason:
                 why = str(reason)
             except core.WindowNotDrawn as error:
                 why = core.window_not_drawn(picked.window, error.why)
             except OSError:
                 log.error(traceback.format_exc())
-                why = "the screen couldn't be copied just now."
+                why = ("the screen couldn't be copied just now." if image is None
+                       else "the clipboard was busy. Try again.")
         if why is not None:
             self._done(f"{failed}: {why}{note}")
             return
-        plat.image_to_clipboard(image)
         self.flash(picked.rect)
         self._remember(image)
         self._done(said)
