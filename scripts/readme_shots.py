@@ -17,6 +17,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SAMPLE_BOX = [160, 140, 800, 500]
+SAMPLE_SOURCE = {"kind": "window", "window": {"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1",
+                                              "title": "Sales dashboard - Google Chrome", "rect": [160, 140, 1100, 760],
+                                              "id": None}}
 SAMPLE_SPOT = {"x": 1180, "y": 640}
 SAMPLE_TARGET = {"exe": "Notepad.exe", "cls": "Notepad", "title": "Team notes - Notepad", "rect": None, "id": None}
 SAMPLE_MESSAGE = "Latest numbers as of {time}"
@@ -181,8 +184,10 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="snipper-readme-"))
     core.save_settings(folder / core.SETTINGS_FILE, dict(
-        core.default_settings(), box=SAMPLE_BOX, spot=SAMPLE_SPOT, target=SAMPLE_TARGET, enter=True, delay=1.0,
-        message=SAMPLE_MESSAGE, tray_promoted=True, updates={"check": False, "last": None, "latest": None}))
+        core.default_settings(), box=SAMPLE_BOX, source=SAMPLE_SOURCE, spot=SAMPLE_SPOT, target=SAMPLE_TARGET,
+        enter=True, delay=1.0,
+        message=SAMPLE_MESSAGE, tray_promoted=True,
+        updates={"check": True, "last": time.time(), "latest": None}))  # on, as it starts, and just checked
     for minute, (image, text) in enumerate(sample_clips()):
         core.save_history(folder / core.HISTORY_DIR, image, text, now=datetime(2026, 12, 4, 9, 10 + minute * 7, 12))
 

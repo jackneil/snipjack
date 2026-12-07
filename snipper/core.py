@@ -31,8 +31,8 @@ HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch")
 ACTIVE_HOTKEYS = HOTKEY_ACTIONS
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
                    "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
-ACTION_NAMES = {"pick": "Pick a new area", "again": "Copy the area again", "paste": "Copy and paste now",
-                "panel": "Open this window", "text": "Copy as text", "watch": "Watch the area"}
+ACTION_NAMES = {"pick": "Pick what to copy", "again": "Copy again", "paste": "Copy and paste now",
+                "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes"}
 NESTED = ("hotkeys", "history", "watch", "updates")
 IMPORT_KEYS = ("box", "spot", "target", "enter", "delay")  # tray_promoted stays behind: own tray entry
 
@@ -374,7 +374,7 @@ def hotkey_clash(hotkeys, action, combo):
 def clash_message(combo, other):
     """
     >>> clash_message("ctrl+alt+a", "pick")
-    'Ctrl+Alt+A is already the shortcut for "Pick a new area".'
+    'Ctrl+Alt+A is already the shortcut for "Pick what to copy".'
     """
     return f'{display_hotkey(combo)} is already the shortcut for "{ACTION_NAMES[other]}".'
 
@@ -471,14 +471,14 @@ def _shown(hotkeys, action):
 
 
 _HINT_WORDS = (("paste", "copies and pastes"), ("again", "only copies"), ("text", "copies the words"),
-               ("watch", "watches the area"), ("pick", "picks a new area"))
+               ("watch", "watches for changes"), ("pick", "picks what to copy"))
 
 
 def shortcuts_hint(hotkeys):
     """The line on the Shortcuts tab that says, in plain words, what each shortcut does.
 
     >>> shortcuts_hint(DEFAULT_HOTKEYS)
-    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+W watches the area, Ctrl+Alt+A picks a new area. Ctrl+Alt+P or the tray icon opens this window.'
+    'From anywhere: Ctrl+Alt+V copies and pastes, Ctrl+Alt+C only copies, Ctrl+Alt+T copies the words, Ctrl+Alt+W watches for changes, Ctrl+Alt+A picks what to copy. Ctrl+Alt+P or the tray icon opens this window.'
     >>> shortcuts_hint({"paste": "ctrl+shift+f8"})
     'From anywhere: Ctrl+Shift+F8 copies and pastes. The tray icon opens this window.'
     >>> shortcuts_hint({})
@@ -502,10 +502,10 @@ def tray_menu(hotkeys, watching=False, versions=()):
     ('Open SnipJack', 'panel')
     ("Show what's picked", 'show')
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
-    ('Copy the area\\tCtrl+Alt+C', 'again')
+    ('Copy again\\tCtrl+Alt+C', 'again')
     ('Copy as text\\tCtrl+Alt+T', 'text')
-    ('Watch the area\\tCtrl+Alt+W', 'watch')
-    ('Pick a new area\\tCtrl+Alt+A', 'pick')
+    ('Watch for changes\\tCtrl+Alt+W', 'watch')
+    ('Pick what to copy\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
     ('SnipJack 1.1.0', None)
@@ -519,8 +519,8 @@ def tray_menu(hotkeys, watching=False, versions=()):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
-            row("Copy and paste now", "paste"), row("Copy the area", "again"), row("Copy as text", "text"),
-            row("Stop watching" if watching else "Watch the area", "watch"), row("Pick a new area", "pick"),
+            row("Copy and paste now", "paste"), row("Copy again", "again"), row("Copy as text", "text"),
+            row("Stop watching" if watching else "Watch for changes", "watch"), row("Pick what to copy", "pick"),
             ("Clip history", "history"), *([None, *versions] if versions else []), None, (f"Quit {APP_NAME}", "quit")]
 
 
@@ -611,7 +611,9 @@ def default_settings():
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
+    ['version', 'box', 'source', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
+    >>> s["source"]
+    {'kind': 'area'}
     >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["updates"]
     ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"]
@@ -619,7 +621,8 @@ def default_settings():
     >>> default_settings()["hotkeys"] is s["hotkeys"]
     False
     """
-    return {"version": SETTINGS_VERSION, "box": None, "spot": None, "target": None, "enter": True,
+    return {"version": SETTINGS_VERSION, "box": None, "source": {"kind": "area"}, "spot": None, "target": None,
+            "enter": True,
             "delay": 1.0, "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
@@ -730,6 +733,29 @@ def _target(value):
             "id": saved_id if isinstance(saved_id, int) and not isinstance(saved_id, bool) else None}
 
 
+def _source(value):
+    """What it copies: {"kind": "area"} (the box), {"kind": "window", "window": a target_record}
+    or {"kind": "screen", "screen": {"rect": [left, top, right, bottom]}}. Anything else is the
+    area, so a settings file from before windows and screens could be picked copies its box.
+
+    >>> _source({"kind": "window", "window": {"exe": "a.exe", "cls": "X", "title": "t", "rect": [0, 0, 9, 9], "id": 4}})
+    {'kind': 'window', 'window': {'exe': 'a.exe', 'cls': 'X', 'title': 't', 'rect': [0, 0, 9, 9], 'id': 4}}
+    >>> _source({"kind": "screen", "screen": {"rect": [0, 0, 2560, 1440]}})
+    {'kind': 'screen', 'screen': {'rect': [0, 0, 2560, 1440]}}
+    >>> _source(None), _source({"kind": "window", "window": "junk"}), _source({"kind": "screen"})
+    ({'kind': 'area'}, {'kind': 'area'}, {'kind': 'area'})
+    """
+    if isinstance(value, dict):
+        window = _target(value.get("window")) if value.get("kind") == "window" else None
+        if window:
+            return {"kind": "window", "window": window}
+        screen = value.get("screen") if value.get("kind") == "screen" else None
+        rect = _box_list(screen.get("rect")) if isinstance(screen, dict) else None
+        if rect:
+            return {"kind": "screen", "screen": {"rect": rect}}
+    return {"kind": "area"}
+
+
 def normalize(raw):
     """Settings v2 with every key present and of the right type; a value of the wrong type gets
     its default. A dict with none of the keys only v2 has is a v1 file and is migrated. Unknown
@@ -764,6 +790,7 @@ def normalize(raw):
             out[key] = value
     out["version"] = SETTINGS_VERSION
     out["box"] = _box_list(out["box"])
+    out["source"] = _source(out["source"])
     out["spot"] = _spot_dict(out["spot"])
     out["target"] = _target(out["target"])
     out["enter"] = _flag(out["enter"], True)
@@ -1008,6 +1035,45 @@ class PermissionNeeded(Exception):
         super().__init__(permission_off(what))
 
 
+class WindowNotDrawn(Exception):
+    """A window SnipJack copies has no picture to give. .why is "closed", "hidden" (minimized, or
+    on another desktop) or "refused" (its app draws nothing for it off the screen);
+    window_not_drawn says it in words."""
+
+    def __init__(self, why):
+        self.why = why
+        super().__init__(why)
+
+
+def window_not_drawn(window, why):
+    """Why a copy of a window got nothing, after "Didn't copy: " and the like.
+
+    >>> window_not_drawn({"exe": "chrome.exe", "title": "Inbox"}, "hidden")
+    "the Chrome window 'Inbox' is minimized or on another desktop, so there's nothing to copy."
+    >>> window_not_drawn({"exe": "chrome.exe", "title": ""}, "closed")
+    'the Chrome window it copies is closed. Open it, or pick what to copy again.'
+    >>> window_not_drawn({"exe": "game.exe", "title": ""}, "refused")
+    "the Game window can't be copied while other windows cover it. Bring it to the front, or pick an area."
+    """
+    words = window_words(window)
+    if why == "closed":
+        return f"{words} it copies is closed. Open it, or pick what to copy again."
+    if why == "hidden":
+        return f"{words} is minimized or on another desktop, so there's nothing to copy."
+    return f"{words} can't be copied while other windows cover it. Bring it to the front, or pick an area."
+
+
+def nothing_drawn(img):
+    """True for a picture with nothing in it: every pixel black, which is what Windows gives for a
+    window whose app only draws what's on the screen.
+
+    >>> from PIL import Image
+    >>> nothing_drawn(Image.new("RGB", (8, 8))), nothing_drawn(Image.new("RGB", (8, 8), (0, 0, 1)))
+    (True, False)
+    """
+    return all(high == 0 for _low, high in img.convert("RGB").getextrema())
+
+
 SMALL_PICTURE = 1_000_000  # pixels: below this the text reader misses small print, so it reads a doubled copy
 
 
@@ -1042,10 +1108,10 @@ def copied_text_message(text):
     >>> copied_text_message("abc"), copied_text_message("a" * 1234), copied_text_message("x")
     ('Copied 3 characters', 'Copied 1,234 characters', 'Copied 1 character')
     >>> copied_text_message("  \\n ")
-    'No text found in the area'
+    'No text found'
     """
     if not text.strip():
-        return "No text found in the area"
+        return "No text found"
     return f"Copied {len(text):,} character{'' if len(text) == 1 else 's'}"
 
 
@@ -1824,6 +1890,37 @@ def box_on_monitors(box, monitors):
     return all(on_monitors(point, monitors) for point in box_points(box))
 
 
+def window_under(windows, x, y):
+    """The first window, of windows listed front to back, whose rect holds the point, or None.
+
+    >>> wins = [{"id": 1, "rect": [100, 100, 300, 200]}, {"id": 2, "rect": [0, 0, 800, 600]}]
+    >>> window_under(wins, 150, 150)["id"], window_under(wins, 50, 50)["id"], window_under(wins, 900, 50)
+    (1, 2, None)
+    """
+    return next((w for w in windows if w.get("rect") and on_monitors((x, y), [w["rect"]])), None)
+
+
+def screen_under(monitors, x, y):
+    """The (left, top, right, bottom) of the monitor holding the point, or None.
+
+    >>> screen_under([(0, 0, 2560, 1440), (2560, 0, 4480, 1080)], 3000, 500)
+    (2560, 0, 4480, 1080)
+    """
+    return next((tuple(m) for m in monitors if on_monitors((x, y), [m])), None)
+
+
+def find_screen(rect, monitors):
+    """The monitor a saved screen is now: the one with the same top-left corner, which stays put
+    when the resolution changes. None once no monitor starts there.
+
+    >>> find_screen([0, 0, 2560, 1440], [(0, 0, 1920, 1080), (1920, 0, 3840, 1080)])
+    (0, 0, 1920, 1080)
+    >>> find_screen([2560, 0, 4480, 1080], [(0, 0, 2560, 1440)]) is None
+    True
+    """
+    return next((tuple(m) for m in monitors if tuple(m[:2]) == tuple(rect[:2])), None)
+
+
 def choose_window(windows, target, exclude=(), strict=False):
     """The window a paste should go to, from windows listed front to back, or None. Titles are
     compared after normalize_title. It never falls back to some other window of the same app.
@@ -2034,6 +2131,50 @@ def area_text(box):
     ('320 × 240 at 10, 20', 'Not picked yet')
     """
     return f"{box[2] - box[0]} × {box[3] - box[1]} at {box[0]}, {box[1]}" if box else "Not picked yet"
+
+
+def source_text(source, box, monitors=()):
+    """The panel's line for what it copies: the area's size and place, the window, or the screen.
+
+    >>> source_text({"kind": "area"}, (10, 20, 330, 260)), source_text({"kind": "area"}, None)
+    ('320 × 240 at 10, 20', 'Not picked yet')
+    >>> source_text({"kind": "window", "window": {"exe": "chrome.exe", "title": "(2) Inbox"}}, None)
+    "The Chrome window 'Inbox'"
+    >>> source_text({"kind": "screen", "screen": {"rect": [2560, 0, 4480, 1080]}}, None,
+    ...             [(0, 0, 2560, 1440), (2560, 0, 4480, 1080)])
+    'Screen 2, 1920 × 1080'
+    >>> source_text({"kind": "screen", "screen": {"rect": [5000, 0, 6000, 900]}}, None, [(0, 0, 2560, 1440)])
+    "A screen that isn't connected now"
+    """
+    if source["kind"] == "window":
+        words = window_words(source["window"])
+        return words[:1].upper() + words[1:]
+    if source["kind"] == "screen":
+        rect = find_screen(source["screen"]["rect"], monitors)
+        if rect is None:
+            return "A screen that isn't connected now"
+        number = [tuple(m) for m in monitors].index(rect) + 1
+        return f"Screen {number}, {rect[2] - rect[0]} × {rect[3] - rect[1]}"
+    return area_text(box)
+
+
+def source_rect(source, box, monitors):
+    """Where what it copies is, for the Snip tab's picture: the area, the window where it was
+    picked, or the screen (None once that screen isn't connected).
+
+    >>> source_rect({"kind": "area"}, (10, 20, 330, 260), [])
+    (10, 20, 330, 260)
+    >>> source_rect({"kind": "window", "window": {"rect": [0, 0, 800, 600]}}, None, [])
+    (0, 0, 800, 600)
+    >>> source_rect({"kind": "screen", "screen": {"rect": [0, 0, 2560, 1440]}}, None, [(0, 0, 1920, 1080)])
+    (0, 0, 1920, 1080)
+    """
+    if source["kind"] == "window":
+        rect = source["window"].get("rect")
+        return tuple(rect) if rect else None
+    if source["kind"] == "screen":
+        return find_screen(source["screen"]["rect"], monitors)
+    return box
 
 
 def spot_text(spot, target):
