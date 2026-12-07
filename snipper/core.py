@@ -1,6 +1,6 @@
 """Pure logic for SnipJack: no ctypes, no Tk, no OS calls beyond plain file IO.
 
-Data folder, settings v2 (load, save, defaults, migration from the old v1 file), hotkey
+Data folder, settings (load, save, defaults, migration from the old v1 file), hotkey
 strings ("ctrl+alt+a" to a structured combo and back, plus the "Ctrl+Alt+A" display form),
 instance names, and the box and spot math the app layer needs.
 """
@@ -21,7 +21,7 @@ from . import APP_NAME, BUNDLE_ID, REPO
 
 log = logging.getLogger("snipper")
 
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 SETTINGS_FILE = "settings.json"
 LOG_FILE = "snipper.log"
 ICON_FILE = "snipper.ico"
@@ -232,6 +232,23 @@ def parse_hotkey(text):
     ...
     ValueError: None is not a shortcut
     """
+    mods, key = parse_keys(text)
+    if not mods:
+        raise ValueError(f"{text!r} needs Ctrl, Alt, Shift or Win with the key")
+    return mods, key
+
+
+def parse_keys(text):
+    """A key press for a paste to send, with or without modifiers: (modifiers, key) as
+    parse_hotkey gives them, which also needs a modifier.
+
+    >>> parse_keys("End"), parse_keys("Control+End"), parse_keys("shift+return")
+    (((), 'end'), (('ctrl',), 'end'), (('shift',), 'enter'))
+    >>> parse_keys("ctrl+alt")
+    Traceback (most recent call last):
+    ...
+    ValueError: 'ctrl+alt' has no key
+    """
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"{text!r} is not a shortcut")
     mods, keys = set(), []
@@ -247,8 +264,6 @@ def parse_hotkey(text):
     key = keys[0]
     if not _known_key(key):
         raise ValueError(f"{text!r} uses a key this app does not know: {key!r}")
-    if not mods:
-        raise ValueError(f"{text!r} needs Ctrl, Alt, Shift or Win with the key")
     return tuple(m for m in MODIFIERS if m in mods), key
 
 
@@ -285,10 +300,10 @@ def display_hotkey(combo, mac=None):
     'Ctrl+Alt+Shift+F9'
     >>> display_hotkey((("cmd",), "pagedown"))
     'Win+PageDown'
-    >>> display_hotkey("ctrl+alt+a", mac=True)
-    'Control+Option+A'
+    >>> display_hotkey("ctrl+alt+a", mac=True), display_hotkey("end"), display_hotkey("cmd+down", mac=True)
+    ('Control+Option+A', 'End', 'Command+Down')
     """
-    mods, key = combo if isinstance(combo, tuple) else parse_hotkey(combo)
+    mods, key = combo if isinstance(combo, tuple) else parse_keys(combo)
     names = _MAC_MOD_NAMES if (_MAC_WORDS if mac is None else mac) else _MOD_NAMES
     shown = NAMED_KEYS.get(key) or key.upper()
     return "+".join([names[m] for m in mods] + [shown])
@@ -323,10 +338,11 @@ def key_for_keysym(keysym):
     return low if _known_key(low) and low not in NAMED_KEYS else None
 
 
-def capture_combo(keysym, held):
+def capture_combo(keysym, held, bare=False):
     """What one key press in the Change window means, given the modifiers held: (combo, None)
     when it makes a shortcut, (None, problem) when it can't, (None, None) for a modifier on its
-    own (keep waiting for the key).
+    own (keep waiting for the key). bare: a key press for a paste to send, which needs no
+    modifier.
 
     >>> capture_combo("Control_L", set())
     (None, None)
@@ -336,13 +352,20 @@ def capture_combo(keysym, held):
     (None, 'Hold Ctrl, Alt or Win with the key.')
     >>> capture_combo("odiaeresis", {"ctrl"})
     (None, "That key can't be part of a shortcut. Try a letter, a number or F1 to F24.")
+    >>> capture_combo("End", set(), bare=True), capture_combo("Return", {"shift"}, bare=True)
+    (('end', None), ('shift+enter', None))
+    >>> capture_combo("odiaeresis", set(), bare=True)
+    (None, "That key can't be pressed by a paste. Try a letter, a number, an arrow, Home, End, Tab, Enter or an F key.")
     """
     if modifier_for_keysym(keysym):
         return None, None
     key = key_for_keysym(keysym)
     if key is None:
+        if bare:
+            return None, ("That key can't be pressed by a paste. Try a letter, a number, an arrow, Home, End, "
+                          "Tab, Enter or an F key.")
         return None, "That key can't be part of a shortcut. Try a letter, a number or F1 to F24."
-    if not held & {"ctrl", "alt", "cmd"}:
+    if not bare and not held & {"ctrl", "alt", "cmd"}:
         return None, f"Hold {modifier_words()} with the key."
     return format_hotkey((tuple(m for m in MODIFIERS if m in held), key)), None
 
@@ -384,11 +407,13 @@ def display_hotkey_or_off(combo):
 
     >>> display_hotkey_or_off("ctrl+alt+a"), display_hotkey_or_off(""), display_hotkey_or_off("zz")
     ('Ctrl+Alt+A', 'Off', 'Not usable: zz')
+    >>> display_hotkey_or_off("a")  # a key press, but no shortcut: it needs a modifier
+    'Not usable: a'
     """
     if combo in (None, ""):
         return "Off"
     try:
-        return display_hotkey(combo)
+        return display_hotkey(parse_hotkey(combo))
     except ValueError:
         return f"Not usable: {combo}"
 
@@ -461,11 +486,11 @@ def bad_hotkey_message(bad):
 
 def _shown(hotkeys, action):
     """
-    >>> _shown({"pick": "ctrl+alt+a"}, "pick"), _shown({"pick": "zz"}, "pick"), _shown({}, "pick")
-    ('Ctrl+Alt+A', None, None)
+    >>> _shown({"pick": "ctrl+alt+a"}, "pick"), _shown({"pick": "zz"}, "pick"), _shown({}, "pick"), _shown({"pick": "a"}, "pick")
+    ('Ctrl+Alt+A', None, None, None)
     """
     try:
-        return display_hotkey(hotkeys.get(action))
+        return display_hotkey(parse_hotkey(hotkeys.get(action)))
     except ValueError:
         return None
 
@@ -593,26 +618,25 @@ def note_area(corner, screen, scale=1.0):
     return (width - across, top, width, top + down)
 
 
-# ---- settings v2 ----
+# ---- settings v3 ----
 
 def default_settings():
-    """A fresh settings v2 dict; every call returns new nested dicts.
+    """A fresh settings v3 dict; every call returns new nested dicts.
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'source', 'spot', 'target', 'enter', 'delay', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
+    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
     >>> s["source"]
     {'kind': 'area'}
-    >>> s["hotkeys"]["pick"], s["enter"], s["delay"], s["history"], s["updates"]
-    ('ctrl+alt+a', True, 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
+    >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
+    ('ctrl+alt+a', 'send', 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"]
     {'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}
-    >>> default_settings()["hotkeys"] is s["hotkeys"]
-    False
+    >>> default_settings()["hotkeys"] is s["hotkeys"], default_settings()["paste"]["before"] is s["paste"]["before"]
+    (False, False)
     """
     return {"version": SETTINGS_VERSION, "box": None, "source": {"kind": "area"}, "spot": None, "target": None,
-            "enter": True,
-            "delay": 1.0, "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
+            "paste": default_paste(), "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
             "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
@@ -646,22 +670,22 @@ def _spot_dict(value):
 
 
 def migrate_v1(old):
-    """Settings v2 from the old v1 dict: carries box, spot, target, enter and delay, and
-    nothing else. tray_promoted stays behind on purpose: this app's tray icon is a new entry
-    in Windows' list, so it has to be shown once on its own.
+    """Current settings from the old v1 dict: carries box, spot, target, enter (as the paste kind)
+    and delay (as its wait), and nothing else. tray_promoted stays behind on purpose: this app's
+    tray icon is a new entry in Windows' list, so it has to be shown once on its own.
 
     >>> v1 = {"box": [10, 20, 330, 260], "spot": [500, 600], "enter": False, "delay": 2.5,
     ...       "target": {"exe": "notepad.exe", "cls": "Notepad", "title": "x"}, "tray_promoted": True,
     ...       "something": 1}
-    >>> v2 = migrate_v1(v1)
-    >>> v2["version"], v2["box"], v2["spot"], v2["enter"], v2["delay"], v2["tray_promoted"]
-    (2, [10, 20, 330, 260], {'x': 500, 'y': 600}, False, 2.5, False)
-    >>> v2["target"]
+    >>> new = migrate_v1(v1)
+    >>> new["version"], new["box"], new["spot"], new["paste"]["kind"], new["paste"]["wait"], new["tray_promoted"]
+    (3, [10, 20, 330, 260], {'x': 500, 'y': 600}, 'plain', 2.5, False)
+    >>> new["target"]
     {'exe': 'notepad.exe', 'cls': 'Notepad', 'title': 'x', 'rect': None}
-    >>> "something" in v2, v2["hotkeys"] == DEFAULT_HOTKEYS
-    (False, True)
+    >>> "something" in new, "enter" in new, new["hotkeys"] == DEFAULT_HOTKEYS
+    (False, False, True)
     >>> junk = migrate_v1({"box": "junk", "spot": [1], "target": "junk", "delay": "slow"})
-    >>> junk["box"], junk["spot"], junk["target"], junk["delay"]
+    >>> junk["box"], junk["spot"], junk["target"], junk["paste"]["wait"]
     (None, None, None, 1.0)
     >>> migrate_v1({}) == default_settings()
     True
@@ -675,14 +699,11 @@ def migrate_v1(old):
     if isinstance(target, dict):
         new["target"] = {"exe": target.get("exe", ""), "cls": target.get("cls", ""),
                          "title": target.get("title", ""), "rect": _box_list(target.get("rect"))}
-    if "enter" in old:
-        new["enter"] = bool(old["enter"])
-    if "delay" in old:
-        new["delay"] = clamp_delay(old["delay"])
+    new["paste"] = paste_settings(None, old.get("enter", True), old.get("delay", 1.0))
     return new
 
 
-V2_ONLY_KEYS = ("version", "message", "hotkeys", "history", "watch", "updates", "autostart")
+V2_ONLY_KEYS = ("version", "message", "hotkeys", "history", "watch", "updates", "autostart", "paste")
 
 
 def _flag(value, default):
@@ -746,17 +767,23 @@ def _source(value):
 
 
 def normalize(raw):
-    """Settings v2 with every key present and of the right type; a value of the wrong type gets
-    its default. A dict with none of the keys only v2 has is a v1 file and is migrated. Unknown
-    keys and partly filled nested maps survive.
+    """Current settings with every key present and of the right type; a value of the wrong type
+    gets its default. A dict with none of the keys only v2 and later have is a v1 file and is
+    migrated. A v2 file's enter and delay become the paste kind and its wait. Unknown keys and
+    partly filled nested maps survive.
 
     >>> s = normalize({"version": 2, "hotkeys": {"pick": "ctrl+shift+q", "again": 5}, "watch": "junk", "future": [1]})
     >>> s["hotkeys"]["pick"], s["hotkeys"]["again"], s["watch"]["interval"], s["future"]
     ('ctrl+shift+q', 'ctrl+alt+c', 5.0, [1])
     >>> s = normalize({"version": 2, "box": "junk", "spot": [5, 6], "target": [1], "enter": "no", "delay": "x",
     ...                "message": 7, "history": {"on": 1, "keep": "x"}, "updates": {"last": "x", "latest": 3, "installing": 2}})
-    >>> s["box"], s["spot"], s["target"], s["enter"], s["delay"], s["message"], s["history"]
-    (None, {'x': 5, 'y': 6}, None, True, 1.0, '', {'on': True, 'keep': 50})
+    >>> s["box"], s["spot"], s["target"], s["paste"]["kind"], s["paste"]["wait"], s["message"], s["history"]
+    (None, {'x': 5, 'y': 6}, None, 'send', 1.0, '', {'on': True, 'keep': 50})
+    >>> v2 = normalize({"version": 2, "enter": False, "delay": 2.5})
+    >>> v2["version"], v2["paste"]["kind"], v2["paste"]["wait"], "enter" in v2, "delay" in v2
+    (3, 'plain', 2.5, False, False)
+    >>> normalize({"version": 3, "paste": {"kind": "under", "enter": 1}, "enter": False})["paste"]["kind"]
+    'under'
     >>> s["updates"]
     {'check': True, 'last': None, 'latest': None, 'installing': None}
     >>> normalize({"box": [1, 2, 3, 4], "spot": [5, 6]})["spot"]
@@ -782,8 +809,8 @@ def normalize(raw):
     out["source"] = _source(out["source"])
     out["spot"] = _spot_dict(out["spot"])
     out["target"] = _target(out["target"])
-    out["enter"] = _flag(out["enter"], True)
-    out["delay"] = clamp_delay(out["delay"])
+    enter, delay = out.pop("enter", True), out.pop("delay", 1.0)  # a v2 file's, kept in paste from v3 on
+    out["paste"] = paste_settings(raw.get("paste"), enter, delay)
     out["message"] = out["message"] if isinstance(out["message"], str) else ""
     out["hotkeys"] = {action: combo if isinstance(combo, str) else DEFAULT_HOTKEYS.get(action, "")
                       for action, combo in out["hotkeys"].items()}
@@ -804,7 +831,7 @@ BROKEN_SUFFIX = ".broken"
 
 
 def load_settings(path, on_broken=None):
-    """Read settings v2 from path; a missing file gives the defaults. A file that isn't settings
+    """Read the settings from path; a missing file gives the defaults. A file that isn't settings
     (cut short, not JSON, not a JSON object) is renamed to settings.json.broken, replacing an older
     one, before anything can save over it, and on_broken(why) is called; then the defaults. A file
     that can't be read right now (another program has it open) raises OSError, so nothing saves
@@ -860,7 +887,7 @@ def _replace(source, dest, tries=10):
 
 
 def save_settings(path, settings):
-    """Write settings v2 to path, making its folder if needed. The file is written whole or not at
+    """Write the settings to path, making its folder if needed. The file is written whole or not at
     all: a temporary file in the same folder is written, flushed to the disk and then renamed over
     the old one. Temporary files left by a write that was cut short are removed.
 
@@ -870,7 +897,7 @@ def save_settings(path, settings):
     >>> save_settings(path, {"version": 2, "mine": "kept"})
     >>> saved = json.loads(path.read_text())
     >>> saved["mine"], saved["version"], saved["hotkeys"]["paste"], sorted(p.name for p in path.parent.iterdir())
-    ('kept', 2, 'ctrl+alt+v', ['settings.json'])
+    ('kept', 3, 'ctrl+alt+v', ['settings.json'])
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -896,10 +923,10 @@ def update_settings(path, on_broken=None, **changes):
     >>> import tempfile
     >>> path = Path(tempfile.mkdtemp()) / "settings.json"
     >>> _ = path.write_text(json.dumps({"version": 2, "mine": "kept", "hotkeys": {"pick": "ctrl+shift+q"}}))
-    >>> _ = update_settings(path, delay=0.4, spot={"x": 1, "y": 2})
+    >>> _ = update_settings(path, message="hi", spot={"x": 1, "y": 2})
     >>> saved = json.loads(path.read_text())
-    >>> saved["mine"], saved["delay"], saved["spot"], saved["hotkeys"]["pick"], saved["hotkeys"]["watch"]
-    ('kept', 0.4, {'x': 1, 'y': 2}, 'ctrl+shift+q', 'ctrl+alt+w')
+    >>> saved["mine"], saved["message"], saved["spot"], saved["hotkeys"]["pick"], saved["hotkeys"]["watch"]
+    ('kept', 'hi', {'x': 1, 'y': 2}, 'ctrl+shift+q', 'ctrl+alt+w')
     """
     settings = load_settings(path, on_broken=on_broken)
     settings.update(changes)
@@ -924,8 +951,8 @@ def import_settings(src, dest):
     >>> import_settings(old, dest)
     (['box', 'spot', 'enter'], ['tray_promoted'])
     >>> s = load_settings(dest)
-    >>> s["box"], s["spot"], s["enter"], s["hotkeys"]["pick"], s["tray_promoted"], "junk" in s
-    ([1, 2, 30, 40], {'x': 5, 'y': 6}, False, 'ctrl+shift+q', False, False)
+    >>> s["box"], s["spot"], s["paste"]["kind"], s["hotkeys"]["pick"], s["tray_promoted"], "junk" in s
+    ([1, 2, 30, 40], {'x': 5, 'y': 6}, 'plain', 'ctrl+shift+q', False, False)
     >>> s["source"]  # the box it brought is what it copies
     {'kind': 'area'}
     >>> _ = old.write_text("[1, 2]")
@@ -941,7 +968,11 @@ def import_settings(src, dest):
     carried = [key for key in IMPORT_KEYS if key in raw]
     left_out = [key for key in ("tray_promoted",) if key in raw]
     settings = load_settings(dest)
-    settings.update({key: picked[key] for key in carried})
+    settings.update({key: picked[key] for key in carried if key in ("box", "spot", "target")})
+    if "enter" in carried:
+        settings["paste"]["kind"] = picked["paste"]["kind"]
+    if "delay" in carried:
+        settings["paste"]["wait"] = picked["paste"]["wait"]
     if "box" in carried:
         settings["source"] = {"kind": "area"}
     save_settings(dest, settings)
@@ -973,13 +1004,386 @@ def fill_message(template, now):
     return template.replace("{time}", now.strftime("%H:%M")).replace("{date}", now.strftime("%Y-%m-%d"))
 
 
-def paste_options(settings):
-    """(press Enter after pasting, seconds to wait before that Enter).
+# ---- what a paste does ----
 
-    >>> paste_options(default_settings()), paste_options({"enter": 0, "delay": "7"})
-    ((True, 1.0), (False, 7.0))
+PASTE_KINDS = ("send", "under", "plain")  # Send it, Add it under the last one, Just put it in
+PASTE_WHAT = ("picture", "words", "both")
+MESSAGE_PLACES = ("auto", "after", "under", "above")
+MAX_EXTRA_KEYS = 4
+MIN_MAX_WIDTH = 100  # pixels: the narrowest "make pictures at most N pixels wide" takes
+LINE_BREAK = "shift+enter"  # a new line inside a paste: never sends in a chat
+
+
+def default_paste():
+    """What a paste does when nothing's been changed: Send it, the picture, Enter after a second.
+
+    >>> default_paste()
+    {'kind': 'send', 'wait': 1.0, 'send_key': 'enter', 'before': [], 'after': [], 'keep_cursor': False, 'what': 'picture', 'message_at': 'auto', 'go_back': False, 'max_width': None}
     """
-    return bool(settings.get("enter", True)), clamp_delay(settings.get("delay", 1.0))
+    return {"kind": "send", "wait": 1.0, "send_key": "enter", "before": [], "after": [], "keep_cursor": False,
+            "what": "picture", "message_at": "auto", "go_back": False, "max_width": None}
+
+
+def might_send(combo):
+    """True for a key press that can send a chat message: Enter with anything but Shift alone.
+    Shift+Enter starts a new line instead.
+
+    >>> [might_send(k) for k in ("enter", "ctrl+enter", "cmd+enter", "shift+enter", "ctrl+end")]
+    [True, True, True, False, False]
+    """
+    mods, key = parse_keys(combo)
+    return key == "enter" and mods != ("shift",)
+
+
+def keys_problem(combo, before=False):
+    """Why combo can't be one of a paste's extra key presses, in plain words, or None when it can.
+    Before the paste nothing that can send is allowed: on a chat box it would send whatever's
+    already typed there.
+
+    >>> keys_problem("ctrl+m", before=True), keys_problem("enter"), keys_problem("shift+enter", before=True)
+    (None, None, None)
+    >>> keys_problem("enter", before=True)
+    "Enter can't go before the paste: in a chat box it would send whatever's already typed there."
+    >>> keys_problem("ctrl+a+b")
+    "'ctrl+a+b' has more than one key"
+    """
+    try:
+        parse_keys(combo)
+        if before and might_send(combo):
+            return (f"{display_hotkey(combo)} can't go before the paste: in a chat box it would send "
+                    "whatever's already typed there.")
+    except ValueError as problem:
+        return str(problem)
+    return None
+
+
+def _keys_list(value, before=False):
+    """Up to MAX_EXTRA_KEYS key presses as canonical strings; anything keys_problem refuses is
+    left out.
+
+    >>> _keys_list(["Ctrl+M", "junk+", 5, "enter", "tab"], before=True), _keys_list("tab")
+    (['ctrl+m', 'tab'], [])
+    >>> _keys_list(["a", "b", "c", "d", "e"])
+    ['a', 'b', 'c', 'd']
+    """
+    if not isinstance(value, list):
+        return []
+    keys = [format_hotkey(parse_keys(k)) for k in value
+            if isinstance(k, str) and keys_problem(k, before=before) is None]
+    return keys[:MAX_EXTRA_KEYS]
+
+
+def paste_settings(value, enter=True, delay=1.0):
+    """The paste settings with every key present and valid; a bad value gets its default. enter
+    and delay are a v2 file's, used when it has no paste settings yet: Enter on is Send it, off
+    is Just put it in.
+
+    >>> p = paste_settings({"kind": "under", "wait": "3", "send_key": "Ctrl+Enter", "before": ["enter", "ctrl+m"],
+    ...                     "keep_cursor": 1, "what": "both", "message_at": "above", "max_width": 640})
+    >>> p["kind"], p["wait"], p["send_key"], p["before"], p["keep_cursor"], p["what"], p["message_at"], p["max_width"]
+    ('under', 3.0, 'ctrl+enter', ['ctrl+m'], True, 'both', 'above', 640)
+    >>> p = paste_settings({"kind": "x", "send_key": "nonsense", "what": 1, "max_width": 20, "go_back": "yes"})
+    >>> p == default_paste()
+    True
+    >>> paste_settings(None, enter=False, delay=7)["kind"], paste_settings(None, enter=0, delay="x")["wait"]
+    ('plain', 1.0)
+    """
+    legacy = dict(default_paste(), kind="send" if _flag(enter, True) else "plain", wait=clamp_delay(delay))
+    raw = value if isinstance(value, dict) else {}
+    out = dict(legacy, **{k: v for k, v in raw.items() if k not in legacy})  # unknown keys survive
+    out["kind"] = raw.get("kind") if raw.get("kind") in PASTE_KINDS else legacy["kind"]
+    out["wait"] = clamp_delay(raw.get("wait"), legacy["wait"])
+    try:
+        out["send_key"] = format_hotkey(parse_keys(raw.get("send_key")))
+    except ValueError:
+        out["send_key"] = "enter"
+    out["before"] = _keys_list(raw.get("before"), before=True)
+    out["after"] = _keys_list(raw.get("after"))
+    out["keep_cursor"] = _flag(raw.get("keep_cursor"), False)
+    out["what"] = raw.get("what") if raw.get("what") in PASTE_WHAT else "picture"
+    out["message_at"] = raw.get("message_at") if raw.get("message_at") in MESSAGE_PLACES else "auto"
+    out["go_back"] = _flag(raw.get("go_back"), False)
+    width = raw.get("max_width")
+    out["max_width"] = (width if isinstance(width, int) and not isinstance(width, bool) and width >= MIN_MAX_WIDTH
+                        else None)
+    return out
+
+
+def paste_options(settings):
+    """A settings dict's paste settings, valid.
+
+    >>> paste_options(default_settings()) == default_paste()
+    True
+    >>> paste_options({"enter": 0, "delay": "7"})["kind"], paste_options({"paste": {"kind": "under"}})["kind"]
+    ('plain', 'under')
+    """
+    return paste_settings(settings.get("paste"), settings.get("enter", True), settings.get("delay", 1.0))
+
+
+def paste_steps(paste, message=False, end_key="ctrl+end"):
+    """The order one paste goes in, as (step, value) pairs, for paste settings and whether there's
+    a message:
+
+    click     the paste spot (not with keep_cursor)
+    keys      a key press (value): the extra keys, the end-of-document key, a line break
+    picture   the picture
+    words     the words in it
+    message   the message
+    wait      value seconds
+    send      the send key (value), which sends: Send it, last
+    line      Enter that starts a new line for the next paste: Add it under the last one, last
+
+    Nothing that can send comes before the picture or the words.
+
+    >>> paste_steps(default_paste())
+    [('click', None), ('picture', None), ('wait', 1.0), ('send', 'enter')]
+    >>> paste_steps(default_paste(), message=True)
+    [('click', None), ('picture', None), ('message', None), ('wait', 1.0), ('send', 'enter')]
+    >>> paste_steps(dict(default_paste(), kind="under"), message=True)
+    [('click', None), ('keys', 'ctrl+end'), ('picture', None), ('keys', 'shift+enter'), ('message', None), ('line', 'enter')]
+    >>> paste_steps(dict(default_paste(), kind="under", what="words"), end_key="cmd+down")
+    [('click', None), ('keys', 'cmd+down'), ('words', None), ('line', 'enter')]
+    >>> paste_steps(dict(default_paste(), kind="plain", keep_cursor=True, what="both", message_at="above",
+    ...                  before=["ctrl+m"], after=["tab"]), message=True)
+    [('keys', 'ctrl+m'), ('message', None), ('keys', 'shift+enter'), ('picture', None), ('keys', 'shift+enter'), ('words', None), ('keys', 'tab')]
+    >>> paste_steps(dict(default_paste(), send_key="ctrl+enter", wait=0.0, message_at="under"), message=True)
+    [('click', None), ('picture', None), ('keys', 'shift+enter'), ('message', None), ('wait', 0.0), ('send', 'ctrl+enter')]
+    """
+    kind, what = paste["kind"], paste["what"]
+    at = paste["message_at"]
+    if at == "auto":
+        at = "under" if kind == "under" else "after"
+    steps = [] if paste["keep_cursor"] else [("click", None)]
+    steps += [("keys", combo) for combo in paste["before"]]
+    if kind == "under":
+        steps.append(("keys", end_key))
+    if message and at == "above":
+        steps += [("message", None), ("keys", LINE_BREAK)]
+    if what in ("picture", "both"):
+        steps.append(("picture", None))
+    if what in ("words", "both"):
+        steps += ([("keys", LINE_BREAK)] if what == "both" else []) + [("words", None)]
+    if message and at == "after":
+        steps.append(("message", None))
+    elif message and at == "under":
+        steps += [("keys", LINE_BREAK), ("message", None)]
+    steps += [("keys", combo) for combo in paste["after"]]
+    if kind == "send":
+        steps += [("wait", paste["wait"]), ("send", paste["send_key"])]
+    elif kind == "under":
+        steps.append(("line", "enter"))
+    return steps
+
+
+_BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "arc.exe", "com.google.chrome",
+             "com.apple.safari", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.browser",
+             "company.thebrowser.browser", "com.operasoftware.opera"}
+_DOCUMENT_APPS = {"winword.exe", "onenote.exe", "com.microsoft.word", "com.microsoft.onenote.mac", "com.apple.notes",
+                  "com.apple.textedit", "com.apple.iwork.pages"}
+_CHAT_APPS = {"slack.exe", "ms-teams.exe", "teams.exe", "discord.exe", "whatsapp.exe", "telegram.exe", "signal.exe",
+              "chatgpt.exe", "claude.exe", "com.tinyspeck.slackmacgap", "com.microsoft.teams2", "com.microsoft.teams",
+              "com.hnc.discord", "com.apple.mobilesms", "net.whatsapp.whatsapp", "ru.keepcoder.telegram",
+              "org.whispersystems.signal-desktop", "com.openai.chat", "com.anthropic.claudefordesktop"}
+_DOCUMENT_PAGES = ("Google Docs",)
+_CHAT_PAGES = ("Slack", "Microsoft Teams", "Discord", "ChatGPT", "Claude", "WhatsApp", "Messenger", "Telegram")
+
+
+def guess_paste_kind(target):
+    """What a paste spot's window looks like it wants, from its app (exe on Windows, bundle id on a
+    Mac) and, in a browser, the page's title: "under" for a document, "send" for a chat, None
+    when it can't tell.
+
+    >>> guess_paste_kind({"exe": "WINWORD.EXE", "cls": "OpusApp", "title": "Status log - Word"})
+    'under'
+    >>> guess_paste_kind({"exe": "Notes", "cls": "com.apple.Notes", "title": "Notes"})
+    'under'
+    >>> guess_paste_kind({"exe": "OUTLOOK.EXE", "cls": "rctrl_renwnd32", "title": "Hello - Message (HTML) "})
+    'under'
+    >>> guess_paste_kind({"exe": "OUTLOOK.EXE", "cls": "rctrl_renwnd32", "title": "Inbox - jack - Outlook"}) is None
+    True
+    >>> guess_paste_kind({"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "Plan - Google Docs - Google Chrome"})
+    'under'
+    >>> guess_paste_kind({"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "general (Channel) - Team - Slack - Google Chrome"})
+    'send'
+    >>> guess_paste_kind({"exe": "ms-teams.exe", "cls": "TeamsWebView", "title": "Chat | Microsoft Teams"})
+    'send'
+    >>> guess_paste_kind({"exe": "notepad.exe", "cls": "Notepad", "title": "x"}) is None, guess_paste_kind(None) is None
+    (True, True)
+    """
+    if not isinstance(target, dict):
+        return None
+    app = {str(target.get("exe") or "").lower(), str(target.get("cls") or "").lower()}
+    title = str(target.get("title") or "")
+    if app & _BROWSERS:
+        if any(re.search(rf"\b{re.escape(name)}\b", title) for name in _DOCUMENT_PAGES):
+            return "under"
+        if any(re.search(rf"\b{re.escape(name)}\b", title) for name in _CHAT_PAGES):
+            return "send"
+        return None
+    if app & _DOCUMENT_APPS or ("outlook.exe" in app and " - Message (" in title):
+        return "under"
+    if app & _CHAT_APPS:
+        return "send"
+    return None
+
+
+_MAC_END_KEYS = {"com.microsoft.word": "cmd+end"}  # the rest take Command+Down
+
+
+def end_key(target, mac):
+    """The key that goes to the end of a document in the paste spot's app.
+
+    >>> end_key({"exe": "WINWORD.EXE", "cls": "OpusApp"}, mac=False), end_key({"cls": "com.apple.Notes"}, mac=True)
+    ('ctrl+end', 'cmd+down')
+    >>> end_key({"cls": "com.microsoft.Word"}, mac=True)
+    'cmd+end'
+    """
+    if not mac:
+        return "ctrl+end"
+    return _MAC_END_KEYS.get(str((target or {}).get("cls") or "").lower(), "cmd+down")
+
+
+def paste_also(paste, mac=None):
+    """The line under the paste choice that says which Advanced settings change what a paste does,
+    in plain words, or "" when none do.
+
+    >>> paste_also(default_paste())
+    ''
+    >>> paste_also(dict(default_paste(), what="words", keep_cursor=True))
+    'Also: pastes the words instead of the picture, and pastes where the cursor is (Settings tab, Advanced).'
+    >>> paste_also(dict(default_paste(), send_key="ctrl+enter", wait=3.0, before=["ctrl+m"], max_width=640))
+    'Also: presses Ctrl+M first, waits 3 seconds, sends with Ctrl+Enter, and makes pictures at most 640 pixels wide (Settings tab, Advanced).'
+    >>> paste_also(dict(default_paste(), kind="plain", send_key="ctrl+enter", wait=3.0))
+    ''
+    """
+    keys = lambda combos: join_words([display_hotkey(c, mac) for c in combos])  # noqa: E731
+    parts = []
+    if paste["before"]:
+        parts.append(f"presses {keys(paste['before'])} first")
+    if paste["what"] != "picture":
+        parts.append("pastes the words instead of the picture" if paste["what"] == "words"
+                     else "pastes the picture and its words")
+    if paste["message_at"] != "auto":
+        parts.append({"after": "puts the message right after the picture", "under": "puts the message under it",
+                      "above": "puts the message above it"}[paste["message_at"]])
+    if paste["after"]:
+        parts.append(f"then presses {keys(paste['after'])}")
+    if paste["kind"] == "send" and paste["wait"] != 1.0:
+        parts.append(f"waits {paste['wait']:g} second{'' if paste['wait'] == 1 else 's'}")
+    if paste["kind"] == "send" and paste["send_key"] != "enter":
+        parts.append(f"sends with {display_hotkey(paste['send_key'], mac)}")
+    if paste["keep_cursor"]:
+        parts.append("pastes where the cursor is")
+    if paste["go_back"]:
+        parts.append("goes back to the window you were in")
+    if paste["max_width"]:
+        parts.append(f"makes pictures at most {paste['max_width']} pixels wide")
+    if not parts:
+        return ""
+    return f"Also: {', '.join(parts[:-1]) + ', and ' + parts[-1] if len(parts) > 1 else parts[0]} (Settings tab, Advanced)."
+
+
+KIND_NAMES = {"send": "Send it", "under": "Add it under the last one", "plain": "Just put it in"}
+_GUESSED = {"under": "It looks like a document, so each paste goes under the last one.",
+            "send": "It looks like a chat, so each paste is sent."}
+
+
+def kind_guess_words(kind):
+    """What the status line adds when picking a paste spot set the paste kind from its app.
+
+    >>> kind_guess_words("under"), kind_guess_words(None)
+    ('It looks like a document, so each paste goes under the last one.', '')
+    """
+    return _GUESSED.get(kind, "")
+
+
+def step_name(step, mac=None):
+    """A paste step in plain words, for a status line; None for the click and a wait.
+
+    >>> [step_name(s) for s in (("picture", None), ("message", None), ("send", "enter"), ("keys", "ctrl+end"), ("wait", 1))]
+    ['the picture', 'the message', 'Enter', 'Ctrl+End', None]
+    """
+    kind, value = step
+    if kind in ("click", "wait"):
+        return None
+    if kind in ("picture", "words", "message"):
+        return f"the {kind}"
+    return display_hotkey(value, mac)
+
+
+def _named(steps, mac):
+    names = []
+    for step in steps:
+        name = step_name(step, mac)
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def paste_stopped(steps, done, where, why, mac=None):
+    """The status line for a paste that stopped before its step number done (counting from 0),
+    for why. Nothing pasted yet: "Didn't paste: why". Otherwise it says what went in and what
+    was skipped.
+
+    >>> steps = paste_steps(default_paste(), message=True)
+    >>> paste_stopped(steps, 1, "the Notepad window", "a key was held down.")
+    "Didn't paste: a key was held down."
+    >>> paste_stopped(steps, 2, "the Notepad window", "a key was held down.")
+    'Pasted the picture into the Notepad window, but skipped the message and Enter: a key was held down.'
+    >>> paste_stopped(steps, 4, "the Notepad window", "someone used the keyboard or mouse after the send started.")
+    'Pasted the picture and the message into the Notepad window, but skipped Enter: someone used the keyboard or mouse after the send started.'
+    """
+    went = [name for name in _named(steps[:done], mac) if name.startswith("the ")]
+    if not went:
+        return f"Didn't paste: {why}"
+    return f"Pasted {join_words(went)} into {where}, but skipped {join_words(_named(steps[done:], mac))}: {why}"
+
+
+def paste_stopped_because(steps, done, where, cause, mac=None):
+    """The status line for a paste stopped after something went in, when the cause reads as a
+    clause ("its window lost the front", "the clipboard was busy").
+
+    >>> steps = paste_steps(default_paste(), message=True)
+    >>> paste_stopped_because(steps, 2, "the Notepad window", "the clipboard was busy")
+    'Pasted the picture into the Notepad window, but the clipboard was busy, so the message and Enter were skipped.'
+    >>> paste_stopped_because(steps, 4, "the Notepad window", "its window lost the front")
+    'Pasted the picture and the message into the Notepad window, but its window lost the front, so Enter was skipped.'
+    """
+    went = [name for name in _named(steps[:done], mac) if name.startswith("the ")]
+    left = _named(steps[done:], mac)
+    return (f"Pasted {join_words(went)} into {where}, but {cause}, so {join_words(left)} "
+            f"{'was' if len(left) == 1 else 'were'} skipped.")
+
+
+def paste_done(paste, where, message=False, mac=None):
+    """The status line for a paste that went all the way through.
+
+    >>> paste_done(default_paste(), "the Notepad window", message=True)
+    'Pasted into the Notepad window with the message and pressed Enter.'
+    >>> paste_done(dict(default_paste(), kind="plain"), "the Notepad window")
+    'Pasted into the Notepad window.'
+    >>> paste_done(dict(default_paste(), kind="under", what="words"), "the Word window 'Log'")
+    "Pasted the words at the end of the Word window 'Log'."
+    >>> paste_done(dict(default_paste(), what="both", send_key="ctrl+enter"), "the Slack window")
+    'Pasted the picture and its words into the Slack window and pressed Ctrl+Enter.'
+    """
+    what = {"picture": "", "words": " the words", "both": " the picture and its words"}[paste["what"]]
+    place = "at the end of" if paste["kind"] == "under" else "into"
+    sent = f" and pressed {display_hotkey(paste['send_key'], mac)}" if paste["kind"] == "send" else ""
+    return f"Pasted{what} {place} {where}{' with the message' if message else ''}{sent}."
+
+
+def fit_width(size, max_width):
+    """The size a picture is pasted at: no wider than max_width (None for any width), the same
+    shape.
+
+    >>> fit_width((1920, 1080), 640), fit_width((300, 200), 640), fit_width((1920, 1080), None)
+    ((640, 360), (300, 200), (1920, 1080))
+    """
+    width, height = size
+    if not max_width or width <= max_width:
+        return width, height
+    return max_width, max(1, round(height * max_width / width))
 
 
 # ---- reading text ----

@@ -912,17 +912,47 @@ def _send(*events):
     return sent == len(events)
 
 
+KEYEVENTF_EXTENDEDKEY = 0x0001
+# PageUp, PageDown, End, Home, the arrows, Insert and Delete: without the extended flag SendInput
+# sends them as the number pad's keys, which some apps read as digits
+_EXTENDED_VKS = frozenset({0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E})
+_MOD_VKS = {"ctrl": VK_CONTROL, "alt": VK_MENU, "shift": VK_SHIFT, "cmd": VK_LWIN}
+
+
 def _key(vk, up=False):
-    return INPUT(type=1, ki=KEYBDINPUT(wVk=vk, dwFlags=KEYEVENTF_KEYUP if up else 0))  # INPUT_KEYBOARD
+    flags = (KEYEVENTF_KEYUP if up else 0) | (KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0)
+    return INPUT(type=1, ki=KEYBDINPUT(wVk=vk, dwFlags=flags))  # INPUT_KEYBOARD
 
 
 def _press(*vks):
     return _send(*[_key(vk) for vk in vks], *[_key(vk, up=True) for vk in reversed(vks)])
 
 
+def key_vks(combo):
+    """The virtual-key codes a key press (core.parse_keys) goes down in: modifiers first.
+
+    >>> key_vks("ctrl+end"), key_vks("shift+enter"), key_vks("tab"), key_vks("ctrl+m"), key_vks("f5")
+    ([17, 35], [16, 13], [9], [17, 77], [116])
+    """
+    mods, key = core.parse_keys(combo)
+    if len(key) == 1:
+        vk = ord(key.upper())
+    elif key in _NAMED_VKS:
+        vk = _NAMED_VKS[key]
+    else:
+        vk = 0x70 + int(key[1:]) - 1  # VK_F1 onward
+    return [_MOD_VKS[m] for m in mods] + [vk]
+
+
+def press_keys(combo, window=None):
+    """Press a key with its modifiers ("ctrl+end", "shift+enter", "tab") in whatever has the
+    keyboard; False when Windows refused it. window is for the Mac, which can aim the keys at one
+    app; Windows sends them to the foreground window."""
+    return _press(*key_vks(combo))
+
+
 def press_paste(window=None):
-    """Send Ctrl+V to whatever has the keyboard; False when Windows refused it. window is for the
-    Mac, which can aim the keys at one app; Windows sends them to the foreground window."""
+    """Send Ctrl+V to whatever has the keyboard; False when Windows refused it."""
     return _press(VK_CONTROL, VK_V)
 
 

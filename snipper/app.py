@@ -32,7 +32,9 @@ FLOATING_SPOT = "That's a window floating over the others; pick a spot in an ord
 TARGET_COVERS = "Paused: the window it pastes into is covering the area. Move it off the area to keep watching."
 TARGET_ON_SCREEN = "Paused: the window it pastes into is on the screen it watches. Move it to another screen to keep watching."
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"  # the self-test points this at a stub
+MAC = sys.platform == "darwin"
 MESSAGE_WAIT_MS = 400  # time a target app gets to read the clipboard after a paste keystroke
+KEYS_SETTLE_MS = 150  # after a key press of the paste (an end-of-document key, a line break), before the next
 WATCH_SETTLE_MS = 600  # after a watch send, the wait before the area is looked at again
 CLICK_SETTLE_MS = 200  # after the click on the paste spot, before Ctrl+V
 WITHDRAW_SETTLE_MS = 150  # after hiding a window, before copying or clicking what it covered
@@ -92,8 +94,16 @@ class App:
         self.keys_text = tk.StringVar(master=root, value="")
         self.area_text = tk.StringVar(master=root)
         self.spot_text = tk.StringVar(master=root)
-        self.enter_var = tk.BooleanVar(master=root)
-        self.delay_var = tk.StringVar(master=root)
+        self.kind_var = tk.StringVar(master=root)  # Each paste: send, under or plain
+        self.also_text = tk.StringVar(master=root)  # the Advanced settings that change a paste, in words
+        self.wait_var = tk.StringVar(master=root)
+        self.width_var = tk.StringVar(master=root)
+        self.keep_cursor_var = tk.BooleanVar(master=root)
+        self.go_back_var = tk.BooleanVar(master=root)
+        self.what_var = tk.StringVar(master=root)
+        self.message_at_var = tk.StringVar(master=root)
+        self.key_texts = {name: tk.StringVar(master=root) for name in ("send_key", "before", "after")}
+        self.advanced_win = None  # the Advanced paste settings window, when it's open
         self.message_var = tk.StringVar(master=root)
         self.history_dir = self.folder / core.HISTORY_DIR
         self.history_win = self.history_inner = None
@@ -240,8 +250,13 @@ class App:
         return spot, target
 
     def options(self):
-        """(press Enter after pasting, seconds to wait before that Enter)."""
+        """What a paste does (core.paste_settings): its kind, wait, keys and the rest."""
         return core.paste_options(self.settings())
+
+    def save_paste(self, **changes):
+        """Save changes to what a paste does, and show the window what was saved."""
+        self.save(paste=core.paste_settings(dict(self.options(), **changes)))
+        self._show_paste()
 
     # -- hotkeys and the tray --
 
@@ -626,6 +641,101 @@ class App:
                 part.bind("<Button-1>", lambda _event: self.run("history"))
         strip.configure(height=1)  # with nothing in it, a frame would keep the size it had
 
+    def open_advanced(self):
+        """The Advanced paste settings window: what most people never change, for apps that need a
+        paste done differently. Every field saves as it changes."""
+        if self.advanced_win is not None and self.advanced_win.winfo_exists():
+            self.advanced_win.deiconify()
+            self.advanced_win.lift()
+            self.advanced_win.focus_force()
+            return
+        px, look = self.px, self._look()
+        wrap = px(520)
+        win = tk.Toplevel(self.root, bg=ui.FACE)
+        win.title("Advanced paste settings")
+        win.resizable(False, False)
+        page = tk.Frame(win, bg=ui.FACE, padx=px(20), pady=px(16))
+        page.pack(fill="both", expand=True)
+        self._show_paste()
+        look.words(page, kind="small", fg=ui.MUTED, wrap=wrap,
+                   text="These change what each paste does, on top of the choice under Each paste on the Snip "
+                        "tab. Most people never need them. Reset puts them all back.").pack(anchor="w")
+
+        def heading(text):
+            look.words(page, text=text, kind="label", fg=ui.MUTED).pack(anchor="w", pady=(px(14), px(4)))
+            look.rule(page).pack(fill="x", pady=(0, px(6)))
+
+        def keys_row(name, before):
+            row = tk.Frame(page, bg=ui.FACE)
+            row.pack(anchor="w", fill="x", pady=px(3))
+            look.words(row, text=before).pack(side="left")
+            look.words(row, textvariable=self.key_texts[name], kind="value").pack(side="left", padx=(px(8), px(10)))
+            if name != "send_key":
+                ui.Button(row, look, text="Clear", small=True, command=lambda: self.clear_paste_keys(name)).pack(
+                    side="right")
+            ui.Button(row, look, text="Change" if name == "send_key" else "Add a key", small=True,
+                      command=lambda: self.change_paste_key(name)).pack(side="right", padx=(0, px(6)))
+
+        heading("SENDING (FOR SEND IT)")
+        row = tk.Frame(page, bg=ui.FACE)
+        row.pack(anchor="w", pady=px(3))
+        look.words(row, text="Wait before sending").pack(side="left")
+        spin = look.spin(row, self.wait_var, 0, 60, 0.5, self.save_advanced, width=5)
+        spin.pack(side="left", padx=px(8))
+        self._save_on_leave(spin, self.save_advanced)
+        look.words(row, text="seconds, for a chat that takes a moment to load a picture").pack(side="left")
+        keys_row("send_key", "Send with")
+
+        heading("EXTRA KEYS")
+        keys_row("before", "Before each paste, press")
+        keys_row("after", "After it, press")
+        example = ("a key before can start a new page or row for each paste" if MAC
+                   else "Ctrl+M before puts each picture on a new PowerPoint slide")
+        look.words(page, kind="small", fg=ui.MUTED, wrap=wrap,
+                   text=f"For example, {example}. Enter can't go before the paste: in a chat box it would send "
+                        "whatever's already typed there.").pack(anchor="w", pady=(px(2), 0))
+
+        heading("WHAT GOES IN")
+        look.words(page, text="Paste").pack(anchor="w")
+        row = tk.Frame(page, bg=ui.FACE)
+        row.pack(anchor="w", pady=(px(2), px(6)))
+        for value, text in (("picture", "the picture"), ("words", "the words in it"), ("both", "both")):
+            look.radio(row, text, self.what_var, value, self.save_advanced).pack(side="left", padx=(0, px(14)))
+        look.words(page, text="The message goes").pack(anchor="w")
+        grid = tk.Frame(page, bg=ui.FACE)
+        grid.pack(anchor="w", pady=(px(2), px(6)))
+        for index, (value, text) in enumerate((("auto", "where it fits the choice"), ("after", "right after the picture"),
+                                               ("under", "on the line under it"), ("above", "on the line above it"))):
+            look.radio(grid, text, self.message_at_var, value, self.save_advanced).grid(
+                row=index // 2, column=index % 2, sticky="w", padx=(0, px(14)))
+        row = tk.Frame(page, bg=ui.FACE)
+        row.pack(anchor="w", pady=px(3))
+        look.words(row, text="Make pictures at most").pack(side="left")
+        spin = look.spin(row, self.width_var, 0, 10000, 100, self.save_advanced, width=6)
+        spin.pack(side="left", padx=px(8))
+        self._save_on_leave(spin, self.save_advanced)
+        look.words(row, text="pixels wide (0 for any width)").pack(side="left")
+
+        heading("THE CURSOR")
+        look.check(page, "Keep my cursor: don't click the paste spot, paste where the cursor already is",
+                   self.keep_cursor_var, self.save_advanced).pack(anchor="w")
+        look.check(page, "Go back to the window I was in after a paste", self.go_back_var,
+                   self.save_advanced).pack(anchor="w", pady=(px(4), 0))
+
+        bottom = tk.Frame(page, bg=ui.FACE)
+        bottom.pack(fill="x", pady=(px(16), 0))
+        ui.Button(bottom, look, text="Close", command=win.withdraw).pack(side="right")
+        ui.Button(bottom, look, text="Reset advanced settings", command=self.reset_advanced).pack(side="left")
+        strip = tk.Frame(win, bg=ui.INK, padx=px(20), pady=px(9))
+        strip.pack(fill="x", side="bottom")
+        look.words(strip, textvariable=self.status, fg=ui.ON_INK, bg=ui.INK, wrap=wrap).pack(side="left")
+        win.protocol("WM_DELETE_WINDOW", win.withdraw)
+        self.advanced_win = win
+        win.update_idletasks()
+        if self.panel is not None and self.panel.state() == "normal":
+            win.geometry(f"+{self.panel.winfo_rootx() + px(30)}+{self.panel.winfo_rooty() + px(30)}")
+        win.focus_force()
+
     def show_history(self):
         """The clip history window: a grid of pictures with Copy, Paste to spot and Delete."""
         if self.history_win is not None and self.history_win.winfo_exists():
@@ -834,13 +944,12 @@ class App:
         box = picked.rect if picked.kind != "window" else None
         settings = self.settings()
         interval, cooldown, threshold, max_sends = core.watch_numbers(settings["watch"])
-        enter, delay = core.paste_options(settings)
         self.watch_number += 1
         snapshot = dict(core.target_record(window), title=core.normalize_title(window.get("title")),
                         rect=target.get("rect"))  # the rect the spot was picked in, to follow from
         session = SimpleNamespace(
             number=self.watch_number, box=box, picked=picked, source=picked.window, spot=spot, target=snapshot,
-            message=str(settings.get("message") or ""), enter=enter, delay=delay, interval=interval,
+            message=str(settings.get("message") or ""), paste=core.paste_options(settings), interval=interval,
             cooldown=cooldown, threshold=threshold, max_sends=max_sends, detector=core.ChangeDetector(threshold),
             sent=0, last=None, last_at=None, sent_at=None, adopt_until=None, failures=0, errors=0,
             paused=None, rebase=False, timers=set(), cancelled=False, job=None, send_note=None)
@@ -1106,23 +1215,58 @@ class App:
 
     def change_shortcut(self, action):
         """Open the small window that takes the next key combination for action."""
+        current = self.settings()["hotkeys"].get(action)
+        self._capture_keys(
+            "Change shortcut", f'Press the new shortcut for "{core.ACTION_NAMES[action]}".',
+            f"Hold {core.modifier_words()} and press a letter, a number or an F key. Esc keeps the old one.",
+            f"Now: {core.display_hotkey_or_off(current)}", lambda combo: self.set_shortcut(action, combo),
+            lambda: self.status.set(f'"{core.ACTION_NAMES[action]}" keeps {core.display_hotkey_or_off(current)}.'))
+
+    def change_paste_key(self, name):
+        """Take the next key press for the paste's send key (name "send_key"), or add one to the keys
+        it presses before or after (name "before" or "after")."""
+        paste = self.options()
+        if name != "send_key" and len(paste[name]) >= core.MAX_EXTRA_KEYS:
+            self.status.set(f"That's the most keys it presses {name} a paste ({core.MAX_EXTRA_KEYS}). "
+                            "Clear them to start again.")
+            return
+
+        def chosen(combo):
+            problem = core.keys_problem(combo, before=name == "before")
+            if problem:
+                self.status.set(problem)
+            elif name == "send_key":
+                self.save_paste(send_key=combo)
+                self.status.set(f"Send it now sends with {core.display_hotkey(combo, MAC)}.")
+            else:
+                self.save_paste(**{name: paste[name] + [combo]})
+                self.status.set(f"Each paste now presses {self.key_texts[name].get()} {name} it.")
+        prompt = {"send_key": "Press the key that sends, with any keys you hold for it (like Ctrl+Enter).",
+                  "before": "Press the key to press before each paste, with any keys you hold for it.",
+                  "after": "Press the key to press after each paste, with any keys you hold for it."}[name]
+        self._capture_keys("Advanced paste settings", prompt, "Esc changes nothing.",
+                           f"Now: {self.key_texts[name].get()}", chosen, lambda: None, bare=True)
+
+    def clear_paste_keys(self, name):
+        self.save_paste(**{name: []})
+        self.status.set(f"Each paste now presses nothing extra {name} it.")
+
+    def _capture_keys(self, title, prompt, hint, now, chosen, kept, bare=False):
+        """The small window that takes the next key press: chosen(combo) gets it, kept() runs when Esc
+        closes it instead. bare: a key press for a paste to send, which needs no modifier."""
         if self.capture is not None:
             self.capture.lift()
             return
         px, look = self.px, self._look()
-        win = tk.Toplevel(self.panel or self.root, bg=ui.FACE)
-        win.title("Change shortcut")
+        win = tk.Toplevel(self.advanced_win if bare and self.advanced_win else (self.panel or self.root), bg=ui.FACE)
+        win.title(title)
         win.resizable(False, False)
         win.attributes("-topmost", True)
         frame = tk.Frame(win, bg=ui.FACE, padx=px(20), pady=px(16))
         frame.grid()
-        current = self.settings()["hotkeys"].get(action)
-        look.words(frame, text=f'Press the new shortcut for "{core.ACTION_NAMES[action]}".', kind="value").grid(
-            sticky="w")
-        look.words(frame, fg=ui.MUTED, wrap=px(400),
-                   text=f"Hold {core.modifier_words()} and press a letter, a number or an F key. "
-                        "Esc keeps the old one.").grid(sticky="w", pady=(px(4), px(12)))
-        self.capture_note = tk.StringVar(master=self.root, value=f"Now: {core.display_hotkey_or_off(current)}")
+        look.words(frame, text=prompt, kind="value", wrap=px(400)).grid(sticky="w")
+        look.words(frame, fg=ui.MUTED, wrap=px(400), text=hint).grid(sticky="w", pady=(px(4), px(12)))
+        self.capture_note = tk.StringVar(master=self.root, value=now)
         note, inside = look.notice(frame, ui.BLUE)
         note.grid(sticky="we")
         look.words(inside, textvariable=self.capture_note, kind="button", bg=ui.FIELD, wrap=px(370)).pack(side="left")
@@ -1139,14 +1283,14 @@ class App:
                 held.add(mod)
             elif keysym == "Escape":
                 close()
-                self.status.set(f'"{core.ACTION_NAMES[action]}" keeps {core.display_hotkey_or_off(current)}.')
+                kept()
             else:
-                combo, problem = core.capture_combo(keysym, held)
+                combo, problem = core.capture_combo(keysym, held, bare=bare)
                 if problem:
                     self.capture_note.set(problem)
                 else:
                     close()
-                    self.set_shortcut(action, combo)
+                    chosen(combo)
             return "break"  # keep Alt and F10 away from Tk's menu keys
 
         def release(event):
@@ -1412,11 +1556,15 @@ class App:
                 self._done(f"{FLOATING_SPOT}{note}")
                 return
             target = self.remember_spot(point, window)
+            guess = core.guess_paste_kind(target)
+            if guess is not None:
+                self.save_paste(kind=guess)
         except Exception:
             log.error(traceback.format_exc())
             self._done(WENT_WRONG)
             return
-        self._done(f"Paste spot saved: {core.window_words(target)}.{note}")
+        guessed = f" {core.kind_guess_words(guess)}" if guess else ""
+        self._done(f"Paste spot saved: {core.window_words(target)}.{guessed}{note}")
 
     def remember_spot(self, point, window=None):
         """Save point as the paste spot, with the window under it (window, when the caller already
@@ -1710,24 +1858,27 @@ class App:
         self._hide_panel_then(read, rects=[box])
 
     def paste(self, image=None, on_done=None, remember=True, session=None):
-        """Copy what's picked (or send the given picture), click the paste spot, paste, and press Enter
-        when that's on. on_done(pasted) runs at the end, whichever way it ends. remember=False keeps
-        it out of the clip history (a clip pasted from the history is already there). session is the
-        watch a send is for: it pastes only into that watch's own window (strict), skips Enter when
-        someone used the keyboard or mouse since it started, and gives the keyboard back after.
+        """Copy what's picked (or send the given picture), then paste it the way the paste settings
+        say (core.paste_steps: click the spot, keys, the picture or its words, the message, the send
+        key or a new line). on_done(pasted) runs at the end, whichever way it ends. remember=False
+        keeps it out of the clip history (a clip pasted from the history is already there). session
+        is the watch a send is for: it pastes only into that watch's own window (strict), skips the
+        send key when someone used the keyboard or mouse since it started, and gives the keyboard
+        back after.
 
-        The order: the picture is copied and put on the clipboard (and in the history) first; then
-        the window is found and brought to the front; then the window under the spot is checked and
-        the click goes in at once, checked again right before it. Before each keystroke the window
-        must still have the keyboard, no key may be held and the clipboard must still be this
-        paste's; anything else stops it there and the status says what happened, never more."""
+        The order: the picture is copied (and its words read, when they're pasted) and put on the
+        clipboard (and in the history) first; then the window is found and brought to the front;
+        then the window under the spot is checked and the click goes in at once, checked again
+        right before it. Before each keystroke the window must still have the keyboard, no key may
+        be held and the clipboard must still be this paste's; anything else stops it there and the
+        status says what happened, never more. Nothing that can send goes before what's pasted."""
         if session is not None:
             picked, spot, target = session.picked, session.spot, session.target
-            (enter, delay), template = (session.enter, session.delay), session.message
+            options, template = session.paste, session.message
         else:
             picked = self.picked_now()
             spot, target = self.saved_spot()
-            (enter, delay), template = self.options(), str(self.settings().get("message") or "")
+            options, template = self.options(), str(self.settings().get("message") or "")
         if image is None and picked.why:
             self.show_panel(f"Didn't paste: {picked.why}")
             if on_done:
@@ -1741,13 +1892,15 @@ class App:
         self.busy = True
         self.trace = {}
         box = picked.rect if picked.kind != "window" else None  # what a watch send puts back on top of
+        message = core.fill_message(template, datetime.now())
+        steps = core.paste_steps(options, message=bool(message), end_key=core.end_key(target, MAC))
         job = SimpleNamespace(box=box, picked=picked, image=image, spot=spot, target=target, session=session,
-                              strict=session is not None, enter=enter, delay=delay,
-                              message=core.fill_message(template, datetime.now()), on_done=on_done,
-                              remember=remember, deadline=time.time() + 3, started=time.monotonic(),
+                              strict=session is not None, options=options, steps=steps, message=message,
+                              on_done=on_done, remember=remember, deadline=time.time() + 3, started=time.monotonic(),
                               window=None, where=core.window_words(target), point=None, back=None, mouse_back=False,
-                              activated=False, pasted=False, text_put=False, seq=None, front_before=None,
-                              area_top=None, timers=[], ended=False, cancelled=False, complete=False)
+                              activated=False, pasted=False, text_put=False, seq=None, clip=None, words=None,
+                              pasted_image=None, front_before=None, area_top=None, timers=[], ended=False,
+                              cancelled=False, complete=False, reading=None)
         self.job = job
         if session is not None:
             session.job = job
@@ -1794,19 +1947,63 @@ class App:
                 self._paste_end(job, f"Didn't paste: the {'window' if job.picked.kind == 'window' else 'screen'} "
                                      "couldn't be copied just now.", alert=True)
                 return
+        job.pasted_image = job.image
+        width = job.options["max_width"]
+        if width and job.image.width > width:  # the history keeps the whole picture
+            job.pasted_image = job.image.resize(core.fit_width(job.image.size, width), Image.Resampling.LANCZOS)
+        if any(kind == "words" for kind, _ in job.steps):
+            self._paste_read_words(job)
+        else:
+            self._paste_go(job)
+
+    def _paste_read_words(self, job):
+        """Read the words in the picture off the Tk thread (as Copy as text does), then go on."""
+        got = {}
+
+        def work():
+            try:
+                got["text"] = core.read_best(job.image, plat.ocr, budget_s=plat.ui["ocr_budget_s"])
+            except Exception as error:
+                got["error"] = error
+        worker = threading.Thread(target=work, name="snipper-paste-words", daemon=True)
+        worker.start()
+
+        def finish(job):
+            if worker.is_alive():
+                self._paste_later(job, 50, finish)
+                return
+            error = got.get("error")
+            if isinstance(error, core.OcrUnavailable):
+                self._paste_end(job, f"Didn't paste the words: {error}", alert=True)
+                return
+            if error is not None:
+                raise error
+            if not got["text"].strip():
+                self._paste_end(job, "Didn't paste: no words could be read in what it copied.", alert=True)
+                return
+            job.words = got["text"]
+            self._paste_go(job)
+        self._paste_later(job, 50, finish)
+
+    def _paste_go(self, job):
+        """What goes in first onto the clipboard (and the picture into the history), then the
+        window to the front, then the click on the spot, unless the cursor is kept."""
+        first = next(kind for kind, _ in job.steps if kind in ("picture", "words", "message"))
         try:
-            plat.image_to_clipboard(job.image)
-            job.seq = plat.clipboard_seq()
+            self._clip(job, "words" if first == "words" else "picture")
         except OSError:
             log.error(traceback.format_exc())
             self._paste_end(job, "Didn't paste: the clipboard was busy. Try again.", alert=True)
             return
         if job.remember:
-            self._remember(job.image)
+            self._remember(job.image, job.words)
         if not self._paste_window(job):
             return
         job.back = plat.cursor()
         self.trace.update(back=job.back, click=job.point)
+        if job.steps[0][0] != "click":
+            self._paste_later(job, KEYS_SETTLE_MS, lambda j: self._paste_step(j, 0))
+            return
         if not plat.click(*job.point, expect=job.window["id"]):
             under = plat.window_at(*job.point)
             if under is None or under["id"] != job.window["id"]:
@@ -1815,12 +2012,27 @@ class App:
             else:
                 self._paste_end(job, plat.ui["click_refused"], alert=True)
             return
-        self._paste_later(job, CLICK_SETTLE_MS, lambda j: self._paste_step(j, "image"))
+        self.trace["click_at"] = time.time()
+        self._paste_later(job, CLICK_SETTLE_MS, lambda j: self._paste_step(j, 1))
+
+    def _clip(self, job, what):
+        """Put what ("picture", "words" or "message") on the clipboard for the next Ctrl+V, unless
+        it's there already; job.seq is then the clipboard's number for this paste. Raises OSError
+        when the clipboard is busy."""
+        if job.clip == what and plat.clipboard_seq() == job.seq:
+            return
+        if what == "picture":
+            plat.image_to_clipboard(job.pasted_image)
+        else:
+            plat.text_to_clipboard(job.words if what == "words" else job.message)
+            job.text_put = True  # the picture goes back on the clipboard however this ends
+        job.seq, job.clip = plat.clipboard_seq(), what
 
     def _paste_window(self, job):
         """Find the paste spot's window wherever it went (strictly, for a watch send), bring it to
         the front, follow the spot to where it is in it now, and check that the spot is on a monitor
-        and that the window is what's under it; or end the paste and say why."""
+        and that the window is what's under it (not when the cursor is kept: there's no click);
+        or end the paste and say why."""
         mine = self.own_windows()
         window = plat.find_window(job.target, exclude=mine, strict=job.strict)
         if window is None:
@@ -1835,11 +2047,12 @@ class App:
         job.activated = True
         window = plat.window_info(window["id"]) or window  # its size once restored
         point = core.follow_spot(job.spot, job.target.get("rect"), window.get("rect"))
-        if not core.on_monitors(point, plat.monitors()):
+        clicks = job.steps[0][0] == "click"
+        if clicks and not core.on_monitors(point, plat.monitors()):
             self._paste_end(job, f"Didn't paste: the paste spot in {core.window_words(window)} is off the screen. "
                                  "Move the window back, or pick the spot again.", alert=True)
             return False
-        under = plat.window_at(*point)
+        under = plat.window_at(*point) if clicks else window
         if under is None or under["id"] != window["id"]:
             self.trace.update(covered_by=under and under["id"], own=sorted(self.own_windows()),
                               panel_state=self.panel and self.panel.state())
@@ -1851,7 +2064,7 @@ class App:
 
     def own_windows(self):
         """Ids of this app's own windows, which a paste never goes to."""
-        mine = [self.panel, self.capture, self.history_win, *self.overlay_tops, *self.shown_tops]
+        mine = [self.panel, self.capture, self.history_win, self.advanced_win, *self.overlay_tops, *self.shown_tops]
         return {plat.tk_window_id(w) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):
@@ -1863,75 +2076,80 @@ class App:
                 return core.follow_spot(spot, target.get("rect"), window.get("rect")), window
         return spot, target
 
-    def _keystroke_ok(self, job, step):
-        """Right before a keystroke of the paste: True when it may go; otherwise the paste ends here
-        and the status says what was done and why it stopped."""
+    def _stopped(self, job, index, why):
+        """End the paste before step index, for why: what went in and what was skipped, said."""
+        self._paste_end(job, core.paste_stopped(job.steps, index, job.where, why, MAC), alert=not job.pasted)
+
+    def _keystroke_ok(self, job, index):
+        """Right before keystroke index of the paste: True when it may go; otherwise the paste ends
+        here and the status says what was done and why it stopped. A watch send leaves out its send
+        key when someone used the keyboard or mouse since it started (the new line of Add it under
+        the last one isn't a send, and goes in anyway)."""
+        kind = job.steps[index][0]
         if self.test_hook is not None:
-            self.test_hook(step)
-        with_message = " with the message" if job.message else ""
-        before = {"image": "Didn't paste: ",
-                  "message": f"Pasted the picture into {job.where}, but skipped the message and Enter: ",
-                  "enter": f"Pasted into {job.where}{with_message}, but skipped Enter: "}[step]
+            self.test_hook({"picture": "image", "send": "enter", "line": "enter"}.get(kind, kind))
         why = None
         if job.cancelled:
             why = "the watch was stopped."
         elif plat.foreground_window() != job.window["id"]:
-            self._paste_end(job, {
-                "image": "The paste spot's window wasn't in front, so nothing was pasted.",
-                "message": f"Pasted the picture into {job.where}, but its window lost the front, "
-                           "so the message and Enter were skipped.",
-                "enter": f"Pasted into {job.where}{with_message}, but skipped Enter: another window took over.",
-            }[step], alert=step == "image")
+            if not job.pasted:
+                self._paste_end(job, "The paste spot's window wasn't in front, so nothing was pasted.", alert=True)
+            else:
+                self._paste_end(job, core.paste_stopped_because(job.steps, index, job.where,
+                                                                "its window lost the front", MAC))
             return False
         elif plat.modifiers_down():
             why = "a key was held down."
         elif plat.clipboard_seq() != job.seq:
             why = "something else changed the clipboard."
-        elif step == "enter" and job.session is not None and core.person_touched(
+        elif kind == "send" and job.session is not None and core.person_touched(
                 self.idle(), time.monotonic(), job.started, plat.last_injected()):
             why = "someone used the keyboard or mouse after the send started."
         if why is None:
             return True
-        self._paste_end(job, before + why, alert=step == "image")
+        self._stopped(job, index, why)
         return False
 
-    def _paste_step(self, job, step):
-        """One keystroke of the paste: the picture, then the message, then Enter, each only when
-        _keystroke_ok says so."""
-        if not self._keystroke_ok(job, step):
-            return
-        if step == "message":
-            job.text_put = True  # the picture goes back on the clipboard however this ends
-            try:
-                plat.text_to_clipboard(job.message)
-                job.seq = plat.clipboard_seq()
-            except OSError:
-                log.error(traceback.format_exc())
-                self._paste_end(job, f"Pasted the picture into {job.where}, but the clipboard was busy, "
-                                     "so the message and Enter were skipped.")
+    def _paste_step(self, job, index):
+        """Step index of the paste (core.paste_steps): a wait, or one keystroke, which goes only when
+        _keystroke_ok says so; then the next step, after the time the app it went to needs."""
+        kind, value = job.steps[index]
+        if kind != "wait":
+            if not self._keystroke_ok(job, index):
                 return
-        pressed = plat.press_enter(job.window) if step == "enter" else plat.press_paste(job.window)
-        if not pressed:
-            refused = f"{plat.ui['os_name']} refused the key press."
-            self._paste_end(job, {
-                "image": f"Didn't paste: {refused}",
-                "message": f"Pasted the picture into {job.where}, but skipped the message and Enter: {refused}",
-                "enter": f"Pasted into {job.where}, but skipped Enter: {refused}",
-            }[step], alert=step == "image")
-            return
-        self.trace[{"image": "paste"}.get(step, step)] = time.time()
-        if step == "image":
-            job.pasted = True
-            self._mouse_back(job)
-        if step == "image" and job.message:
-            self._paste_later(job, MESSAGE_WAIT_MS, lambda j: self._paste_step(j, "message"))
-        elif step != "enter" and job.enter:
-            self._paste_later(job, job.delay * 1000, lambda j: self._paste_step(j, "enter"))
-        else:
-            with_message = " with the message" if job.message else ""
-            with_enter = " and pressed Enter" if step == "enter" else ""
+            if kind in ("picture", "words", "message"):
+                try:
+                    self._clip(job, kind)
+                except OSError:
+                    log.error(traceback.format_exc())
+                    if job.pasted:
+                        self._paste_end(job, core.paste_stopped_because(job.steps, index, job.where,
+                                                                        "the clipboard was busy", MAC))
+                    else:
+                        self._stopped(job, index, "the clipboard was busy. Try again.")
+                    return
+                pressed = plat.press_paste(job.window)
+            else:
+                pressed = plat.press_keys(value, job.window)
+            if not pressed:
+                self._stopped(job, index, f"{plat.ui['os_name']} refused the key press.")
+                return
+            name = {"picture": "paste", "send": "enter", "line": "enter"}.get(kind, kind)
+            self.trace[name if kind != "keys" else f"keys:{value}"] = time.time()
+            if kind in ("picture", "words") and not job.pasted:
+                job.pasted = True
+                self._mouse_back(job)
+        if index + 1 == len(job.steps):
             job.complete = True
-            self._paste_end(job, f"Pasted into {job.where}{with_message}{with_enter}.")
+            self._paste_end(job, core.paste_done(job.options, job.where, bool(job.message), MAC))
+            return
+        if kind == "wait":
+            ms = value * 1000
+        elif job.steps[index + 1][0] == "wait":
+            ms = 0  # the wait is the time this step gets
+        else:
+            ms = MESSAGE_WAIT_MS if kind in ("picture", "words", "message") else KEYS_SETTLE_MS
+        self._paste_later(job, ms, lambda j: self._paste_step(j, index + 1))
 
     def _mouse_back(self, job):
         if job.back is not None and not job.mouse_back:
@@ -1994,7 +2212,7 @@ class App:
                 self.picking = self.busy = False
                 log.error(traceback.format_exc())
         try:
-            if job.session is not None and job.activated:
+            if job.activated and (job.session is not None or job.options["go_back"]):
                 self._give_back(job)
             elif reshown and job.pasted and plat.ui["hand_back"]:
                 plat.activate(job.window, timeout=0.5)  # showing the window again took the front from the paste's
@@ -2014,8 +2232,9 @@ class App:
         return counts.most_common(1)[0][0] if counts else None
 
     def _give_back(self, job):
-        """After a watch send, put the windows back as they were. The send brought the paste's
-        window to the front; when that leaves it over the watched area, the window that showed the
+        """After a watch send, or a paste with Go back on, put the windows back as they were. The
+        send brought the paste's window to the front; when that leaves it over the watched area (a
+        watch send only: no other paste has an area_top), the window that showed the
         area comes back on top first (or the watch would see only the paste's window from now on),
         then the keyboard goes back to the window that had it, when that's a different one. In the
         usual case, someone working in the watched window, that's one window and one activate.
@@ -2135,11 +2354,9 @@ class App:
         box = self.saved_box()
         source, monitors = self.settings()["source"], plat.monitors()
         spot, target = self.saved_spot()
-        enter, delay = self.options()
         self.area_text.set(core.source_text(source, box, monitors))
         self.spot_text.set(core.spot_text(spot, target))
-        self.enter_var.set(enter)
-        self.delay_var.set(f"{delay:g}")
+        self._show_paste()
         self.map_picks = (core.source_rect(source, box, monitors), spot)
         self._draw_map()
         if self.watching:
@@ -2184,9 +2401,48 @@ class App:
         if not all(plat.permissions()[what] for what in self.permission_rows):
             self.root.after(2000, lambda: self._recheck_permissions(tries - 1))
 
-    def save_options(self, *_):
-        delay = core.clamp_delay(self.delay_var.get(), fallback=self.options()[1])
-        self.save(enter=bool(self.enter_var.get()), delay=delay)
+    def _show_paste(self):
+        """The paste settings into the window's fields, and the Also line shown or hidden."""
+        paste = self.options()
+        self.kind_var.set(paste["kind"])
+        self.also_text.set(core.paste_also(paste, MAC))
+        self.wait_var.set(f"{paste['wait']:g}")
+        self.width_var.set(str(paste["max_width"] or 0))
+        self.keep_cursor_var.set(paste["keep_cursor"])
+        self.go_back_var.set(paste["go_back"])
+        self.what_var.set(paste["what"])
+        self.message_at_var.set(paste["message_at"])
+        self.key_texts["send_key"].set(core.display_hotkey(paste["send_key"], MAC))
+        for side in ("before", "after"):
+            self.key_texts[side].set(core.join_words([core.display_hotkey(k, MAC) for k in paste[side]])
+                                     if paste[side] else "Nothing")
+        label = getattr(self, "also_label", None)
+        if label is not None and label.winfo_exists():
+            if self.also_text.get():
+                label.pack(anchor="w", pady=(self.px(3), 0))
+            else:
+                label.pack_forget()
+
+    def save_kind(self, *_):
+        self.save_paste(kind=self.kind_var.get())
+
+    def save_advanced(self, *_):
+        """Save the Advanced window's fields: the wait, the widest picture, the cursor, what's
+        pasted, where the message goes and going back."""
+        paste = self.options()
+        try:
+            width = int(float(self.width_var.get()))
+        except ValueError:
+            width = paste["max_width"] or 0
+        self.save_paste(wait=core.clamp_delay(self.wait_var.get(), fallback=paste["wait"]),
+                        max_width=width if width >= core.MIN_MAX_WIDTH else None,
+                        keep_cursor=bool(self.keep_cursor_var.get()), go_back=bool(self.go_back_var.get()),
+                        what=self.what_var.get(), message_at=self.message_at_var.get())
+
+    def reset_advanced(self):
+        kind = self.options()["kind"]
+        self.save_paste(**dict(core.default_paste(), kind=kind))
+        self.status.set("The advanced paste settings are back to how they started.")
 
     def save_watch(self, *_):
         """Save the watch numbers from their fields, kept to their ranges (at least a second between
@@ -2366,14 +2622,16 @@ class App:
         for event in ("<FocusOut>", "<KeyRelease>"):
             entry.bind(event, self.save_message)
         look.words(extras, kind="small", fg=ui.MUTED,
-                   text="It goes in after the picture. {time} and {date} fill in when it's sent.").pack(anchor="w")
+                   text="It goes in with the picture. {time} and {date} fill in when it's sent.").pack(anchor="w")
+        look.words(extras, text="EACH PASTE", kind="label", fg=ui.MUTED).pack(anchor="w", pady=(px(10), px(2)))
         row = tk.Frame(extras, bg=ui.FACE)
-        row.pack(anchor="w", pady=(px(8), 0))
-        look.check(row, "Press Enter", self.enter_var, self.save_options).pack(side="left")
-        spin = look.spin(row, self.delay_var, 0, 60, 0.5, self.save_options, width=5)
-        spin.pack(side="left", padx=px(8))
-        self._save_on_leave(spin, self.save_options)
-        look.words(row, text="seconds after pasting").pack(side="left")
+        row.pack(anchor="w")
+        for kind in core.PASTE_KINDS:
+            look.radio(row, core.KIND_NAMES[kind], self.kind_var, kind, self.save_kind).pack(
+                side="left", padx=(0, px(14)))
+        self.also_label = look.words(extras, textvariable=self.also_text, kind="small", fg=ui.MUTED,
+                                     wrap=wrap - px(60) - px(40))
+        self.also_label.pack(anchor="w", pady=(px(3), 0))
 
         look.words(f, text="3", kind="step").grid(row=5, column=0, sticky="nw", padx=(0, px(14)), pady=(px(10), 0))
         ui.Button(f, look, text="Copy and paste now", kind="go", tall=True, keys=self._keys("paste"),
@@ -2494,6 +2752,12 @@ class App:
                         "it (on a Mac, Apple's signature too), installs it and starts it.").pack(anchor="w")
         ui.Button(this, look, text="Check for updates", command=self.check_now).pack(anchor="w", pady=(px(6), 0))
         look.words(this, textvariable=self.check_text, wrap=wrap).pack(anchor="w", pady=(px(4), 0))
+        advanced = section(9, "ADVANCED")
+        look.words(advanced, kind="small", fg=ui.MUTED, wrap=wrap,
+                   text="For pastes into apps that need something different: the key that sends, keys to press "
+                        "before or after, pasting the words instead of the picture, and more.").pack(anchor="w")
+        ui.Button(advanced, look, text="Advanced paste settings", command=self.open_advanced).pack(
+            anchor="w", pady=(px(6), 0))
         self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
-        look.rule(f).grid(row=9, column=0, sticky="we", pady=(px(16), px(8)))
-        look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=10, column=0, sticky="w")
+        look.rule(f).grid(row=12, column=0, sticky="we", pady=(px(16), px(8)))
+        look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=13, column=0, sticky="w")
