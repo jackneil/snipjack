@@ -108,6 +108,28 @@ def test_every_exported_name_is_defined():
         assert not doubled, f"{name} lists these twice in __all__: {doubled}"
 
 
+def used_plat_names(source):
+    """The plat.NAME attributes a module reads, read from its source.
+
+    >>> sorted(used_plat_names('from . import plat\\nplat.click(1, 2)\\nx = plat.ui["font"]\\ny.plat.z'))
+    ['click', 'ui']
+    """
+    return {node.attr for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "plat"}
+
+
+def test_every_plat_name_the_app_uses_is_exported():
+    """Both layers can define a function and still leave it out of __all__; then plat.NAME is an
+    AttributeError the first time the app reaches it, on both OSes. The self-test may use what
+    one layer exports only (SELFTEST_ONLY); everything else must come from both."""
+    win, mac = set(exported(_read("win.py"))), set(exported(_read("mac.py")))
+    for path in sorted(PLAT.parent.glob("*.py")):
+        used = used_plat_names(path.read_text(encoding="utf-8"))
+        allowed = (win | mac) if path.name == "selftest.py" else (win & mac)
+        missing = sorted(used - allowed)
+        assert not missing, f"{path.name} uses plat names that aren't exported: {missing}"
+
+
 def test_helper_doctests():
     import doctest
     import sys

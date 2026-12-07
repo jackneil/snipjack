@@ -102,7 +102,7 @@ class App:
         self.go_back_var = tk.BooleanVar(master=root)
         self.what_var = tk.StringVar(master=root)
         self.message_at_var = tk.StringVar(master=root)
-        self.key_texts = {name: tk.StringVar(master=root) for name in ("send_key", "before", "after")}
+        self.paste_keys_shown = {name: tk.StringVar(master=root) for name in ("send_key", "before", "after")}
         self.advanced_win = None  # the Advanced paste settings window, when it's open
         self.message_var = tk.StringVar(master=root)
         self.history_dir = self.folder / core.HISTORY_DIR
@@ -669,7 +669,7 @@ class App:
             row = tk.Frame(page, bg=ui.FACE)
             row.pack(anchor="w", fill="x", pady=px(3))
             look.words(row, text=before).pack(side="left")
-            look.words(row, textvariable=self.key_texts[name], kind="value").pack(side="left", padx=(px(8), px(10)))
+            look.words(row, textvariable=self.paste_keys_shown[name], kind="value").pack(side="left", padx=(px(8), px(10)))
             if name != "send_key":
                 ui.Button(row, look, text="Clear", small=True, command=lambda: self.clear_paste_keys(name)).pack(
                     side="right")
@@ -1240,12 +1240,12 @@ class App:
                 self.status.set(f"Send it now sends with {core.display_hotkey(combo, MAC)}.")
             else:
                 self.save_paste(**{name: paste[name] + [combo]})
-                self.status.set(f"Each paste now presses {self.key_texts[name].get()} {name} it.")
+                self.status.set(f"Each paste now presses {self.paste_keys_shown[name].get()} {name} it.")
         prompt = {"send_key": "Press the key that sends, with any keys you hold for it (like Ctrl+Enter).",
                   "before": "Press the key to press before each paste, with any keys you hold for it.",
                   "after": "Press the key to press after each paste, with any keys you hold for it."}[name]
         self._capture_keys("Advanced paste settings", prompt, "Esc changes nothing.",
-                           f"Now: {self.key_texts[name].get()}", chosen, lambda: None, bare=True)
+                           f"Now: {self.paste_keys_shown[name].get()}", chosen, lambda: None, bare=True)
 
     def clear_paste_keys(self, name):
         self.save_paste(**{name: []})
@@ -2412,9 +2412,9 @@ class App:
         self.go_back_var.set(paste["go_back"])
         self.what_var.set(paste["what"])
         self.message_at_var.set(paste["message_at"])
-        self.key_texts["send_key"].set(core.display_hotkey(paste["send_key"], MAC))
+        self.paste_keys_shown["send_key"].set(core.display_hotkey(paste["send_key"], MAC))
         for side in ("before", "after"):
-            self.key_texts[side].set(core.join_words([core.display_hotkey(k, MAC) for k in paste[side]])
+            self.paste_keys_shown[side].set(core.join_words([core.display_hotkey(k, MAC) for k in paste[side]])
                                      if paste[side] else "Nothing")
         label = getattr(self, "also_label", None)
         if label is not None and label.winfo_exists():

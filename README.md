@@ -83,6 +83,28 @@ Copy and paste now (Ctrl+Alt+V) goes in this order:
 
 Before each keystroke, the window must still have the keyboard, no key or mouse button may be held, and the clipboard must still hold this paste. If anything else happens, it stops there and the line at the bottom says what went in and what was skipped. Nothing that can send (Enter, or Ctrl+Enter and the like) is ever pressed before the paste, and it never presses Enter in a window that didn't get the paste. A new line inside a paste is Shift+Enter, which starts a line in a chat box instead of sending.
 
+## What do you want it to do?
+
+Each job below says what to set: the Each paste choice on the Snip tab, and any advanced paste settings (Settings tab, Advanced). "Tested" names where it was tried for real, pasting into that app; anything else is untested there.
+
+| To do this | Set this | Tested |
+| --- | --- | --- |
+| Keep a log of pictures in a document, each under the last, with the time | Each paste: Add it under the last one. Message: `{time}`. Then Copy and paste now, or Watch for changes. | Word on Windows |
+| Send a picture to a chat when something on the screen changes | Each paste: Send it. Pick the chat's message box as the paste spot, then Watch for changes. | The self-test's own window |
+| Send in a chat where Enter only starts a new line | Each paste: Send it. Advanced, Send with: Ctrl+Enter (Command+Enter on a Mac), whatever the chat sends with. | The self-test's own window |
+| Put each picture on a new PowerPoint slide | Each paste: Just put it in. Advanced, Before each paste, press: Ctrl+M. | PowerPoint on Windows |
+| Log a number from the screen down an Excel column | Click the first empty cell. Each paste: Send it (Enter moves down a row). Advanced: Paste: The words; Keep my cursor on; Wait before sending: 0. | Excel on Windows |
+| Paste into an app that takes only text (Notepad, a plain text box) | Advanced, Paste: The words. Each paste: Just put it in. | The self-test's own window |
+| Paste where the cursor already is in a document, not at a spot | Advanced, Keep my cursor on. Each paste: Just put it in. | The self-test's own window |
+| Paste without leaving the window you're working in | Advanced, Go back to the window I was in after a paste on. (Watch always does.) | The self-test's own window |
+| Smaller pictures, for a chat or a narrow page | Advanced, Make pictures at most: the width in pixels. | Not tested in an app |
+| The picture and its words together | Advanced, Paste: Both. | Not tested in an app |
+
+Two things to know:
+
+- **Send it in a document puts every picture on the same line.** The click lands on the same place each time, which in Word is the first line once a picture is there. Add it under the last one goes to the end first.
+- **A terminal runs what's pasted when Enter goes in.** For a terminal or a command box, use Just put it in, never Send it.
+
 ## Copy as text
 
 Copy as text (Ctrl+Alt+T) reads the words in what you picked and puts them on the clipboard as plain text. It also reads text that's hard to see: faint or tiny text, colored text on a background of the same brightness, and text behind a see-through layer, under a watermark or over a picture. It reads what's on the screen, so a page that blocks selecting or copying its text can't stop it, and a picked window is read even while it's covered. The cleanup it does to read hard text works on its own copy, never on your screen.
@@ -149,6 +171,8 @@ To change one, click it or its Change button on the Shortcuts tab and press the 
 Check for updates asks right then and says what it found on the line under the button. The version is at the bottom of the tab.
 
 ### Advanced paste settings
+
+![The Advanced paste settings window](docs/images/advanced-paste.png)
 
 Under Settings, Advanced, the Advanced paste settings button opens a window of settings most people never need. They change what each paste does, on top of the Each paste choice on the Snip tab, and every one saves as you change it. When any of them changes what a paste does, a line under Each paste on the Snip tab says so. Reset advanced settings puts them all back (it keeps the Each paste choice).
 

@@ -239,7 +239,7 @@ __all__ = [
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
     "clipboard_seq",
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
-    "press_paste", "press_enter", "click",
+    "press_paste", "press_enter", "press_keys", "click",
     "cursor",
     "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",

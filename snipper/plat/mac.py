@@ -71,7 +71,7 @@ __all__ = [
     "clipboard_seq",
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
-    "press_enter", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
+    "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
     "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",

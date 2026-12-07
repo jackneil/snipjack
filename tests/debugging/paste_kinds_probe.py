@@ -11,10 +11,14 @@ record a case to OUT and pictures of each document window to SHOTS, nothing from
 
 usage: <SnipJack venv python> paste_kinds_probe.py OUT SHOTS HELPER_PYTHON [IDLE] [case ...]
 cases: word-today word-under word-cursor outlook-under powerpoint-slides excel-words gdocs-under
+teams-send:ACCOUNT
 (gdocs-under runs only when named: it makes a doc in the signed-in Google account, named
-"SnipJack test (delete me)", and moves it to the trash at the end)
+"SnipJack test (delete me)", and moves it to the trash at the end. teams-send:ACCOUNT runs only
+when named, with the signed-in Teams account: it sends three test pictures to Teams' chat with
+yourself, and they stay there)
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -205,9 +209,44 @@ class Probe:
             if plat.foreground_window() == window["id"]:
                 press("ctrl+w")  # the one tab of the window the probe opened (never a window that was already open)
 
+    def run_teams(self, watch, account):
+        """Teams' chat with yourself (a chat with the signed-in account): three Send it pastes (Ctrl+R
+        to the message box, picture, caption, Enter), then the window's text is searched for the test
+        words only. No picture of the window is kept: it shows other chats."""
+        record = {"case": "teams-send"}
+        before = plat.foreground_window()
+        os.startfile(f"msteams:/l/chat/0/0?users={account}")
+        window, end = None, time.monotonic() + 30
+        while window is None and time.monotonic() < end:
+            time.sleep(1)
+            front = plat.window_info(plat.foreground_window())
+            if front and front["id"] != before and front["exe"].lower() == "ms-teams.exe":
+                window = front
+        if window is None:
+            record["error"] = "Teams never came to the front"
+            return record
+        time.sleep(6)  # the chat finishes opening
+        for index in range(3):
+            if watch.mouse or watch.keys:
+                record["error"] = "a person used the PC, so it stopped"
+                break
+            for step in ["ctrl+r", "picture", "caption", "enter"]:
+                if plat.foreground_window() != window["id"]:
+                    record["error"] = "Teams lost the front"
+                    break
+                if not self.step(step, index, window, None):
+                    record.setdefault("refused", []).append(f"{index}:{step}")
+                time.sleep(1.5 if step in ("picture", "caption") else 0.6)
+            time.sleep(3)
+        time.sleep(2)
+        record["read"] = ocr_order(plat.grab_window(window))
+        return record
+
     def run_case(self, name, watch):
         if name == "gdocs-under":
             return self.run_gdocs(watch)
+        if name.startswith("teams-send:"):
+            return self.run_teams(watch, name.split(":", 1)[1])
         kind, where, keep_cursor, steps = CASES[name]
         record = {"case": name, "steps": steps, "keep_cursor": keep_cursor}
         opened = self.office("open", kind)
