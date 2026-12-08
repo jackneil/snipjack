@@ -637,6 +637,35 @@ class SelfTest:
         target.win.title(picked_title)
         pump(0.3)
 
+        # but with what it copies in that same window, a new title is another tab showing in it: the
+        # tab the spot was picked in isn't showing, and a click would land in the one that is
+        target.clear()
+        x, y = target.win.winfo_rootx(), target.win.winfo_rooty()
+        inside = [x + 360, y + 120, x + 560, y + 220]  # in its text box, clear of the spot
+        app.save(box=inside)
+        target.win.title("Another tab - SnipJack self-test")
+        pump(0.4)
+        app.hotkeys.fake("paste")
+        pump(0.3)
+        self.wait_idle()
+        said = core.other_tab_message(app.settings()["target"])
+        check("...but when what it copies is in that same window, a new title (another tab) pastes nothing and says why",
+              not target.pastes and not target.clicks and app.status.get() == said
+              and app.settings()["source"]["kind"] == "area" and app.saved_box() == tuple(inside),
+              (target.pastes, target.clicks, app.status.get(), app.settings()["source"], app.saved_box()),
+              needs=both)
+        app.start_watch()
+        pump(0.3)
+        check("...and a watch won't start there either, and says why",
+              not app.watching and app.status.get() == core.other_tab_message(app.settings()["target"], lead="Can't watch"),
+              (app.watching, app.status.get()), needs=both)
+        if app.watching:
+            app.stop_watch("Stopped watching.")
+        target.win.title(picked_title)
+        pump(0.3)
+        self.aim(box=source.box())  # the alert brought the window back; the spot and area as before
+        target.text.focus_set()
+
         target.clear()
         target.win.iconify()
         pump(0.8)

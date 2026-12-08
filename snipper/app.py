@@ -913,7 +913,8 @@ class App:
 
     def start_watch(self):
         """Start watching, or say in plain words why it can't: nothing to copy, no paste spot, the
-        paste spot's window isn't open, or the window it copies is the one it pastes into. Windows
+        paste spot's window isn't open or is showing another tab with what it copies in it too
+        (core.other_tab), or the window it copies is the one it pastes into. Windows
         that overlap are fine: what's on top of an area is checked at each look, and a window is
         copied as itself whatever covers it."""
         picked = self.picked_now()
@@ -943,6 +944,9 @@ class App:
             self.show_panel("Can't watch: the window it pastes into is on the screen it copies, so every send "
                             "would change what it watches. Pick an area or a window to copy, or a paste spot "
                             "on another screen.")
+            return
+        if self._other_tab(target, window, picked, self.own_windows()):  # after the sure refusals above
+            self.show_panel(core.other_tab_message(target, lead="Can't watch"))
             return
         box = picked.rect if picked.kind != "window" else None
         settings = self.settings()
@@ -1103,8 +1107,9 @@ class App:
 
     def _watch_target(self, session):
         """The window the watch pastes into, strictly: the same window, app, class and title as
-        when it started. When it's gone or renamed this stops the watch, says why and returns None;
-        a rename the watch's own send caused is taken on instead."""
+        when it started. When it's gone or renamed this stops the watch, says why and returns None
+        (with what it copies in that window, a rename is most likely another tab showing, and says
+        so); a rename the watch's own send caused is taken on instead."""
         window = plat.find_window(session.target, exclude=self.own_windows(), strict=True)
         if window is not None:
             return window
@@ -1120,7 +1125,10 @@ class App:
             session.target = dict(session.target, title=title)
             session.adopt_until = None
             return live
-        self.stop_watch(f"Stopped watching: {core.window_words(session.target)} it pastes into changed to '{title}'.")
+        stopped = f"Stopped watching: {core.window_words(session.target)} it pastes into changed to '{title}'."
+        if self._copies_from(session.picked, live, self.own_windows()):  # maybe a switch to another tab
+            stopped = f"{stopped} {core.TAB_HIDDEN}"
+        self.stop_watch(stopped)
         return None
 
     def _watch_grab(self, session):
@@ -1142,6 +1150,34 @@ class App:
         """True when the middle of the window is on the screen (left, top, right, bottom)."""
         rect = window.get("rect")
         return bool(rect) and core.on_monitors(((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2), [screen])
+
+    def _copies_from(self, picked, window, mine):
+        """True when what picked (picked_now's shape) copies is in window: a window pick of that
+        window, or an area whose middle shows that window on top (this app's own windows, mine,
+        don't count). A whole screen never counts: with one monitor every window is on it, so any
+        title change in the paste window (a new chat, an unread count mid-title) would refuse."""
+        if picked is None or window is None:
+            return False
+        if picked.kind == "window":
+            return bool(picked.window) and picked.window.get("id") == window["id"]
+        if picked.kind != "area" or picked.rect is None:
+            return False
+        left, top, right, bottom = picked.rect
+        under = self._window_under(((left + right) // 2, (top + bottom) // 2), mine)
+        return under is not None and under["id"] == window["id"]
+
+    @staticmethod
+    def _window_under(point, exclude):
+        """The window on top at point, not counting the ids in exclude, or None."""
+        under = plat.window_at(*point)
+        if under is None or under["id"] not in exclude:
+            return under
+        return next((w for w in plat.windows_front_to_back()
+                     if w["id"] not in exclude and core.on_monitors(point, [w["rect"]])), None)
+
+    def _other_tab(self, target, window, picked, mine):
+        """core.other_tab for the paste spot's window target as picked and window as it is now."""
+        return core.other_tab(target, window, lambda: self._copies_from(picked, window, mine))
 
     def _watch_cover(self, session, window):
         """Why the area or screen can't be watched just now, or None: the window it pastes into is
@@ -1573,12 +1609,29 @@ class App:
             guess = core.kind_for_new_spot(before, target)
             if guess is not None:
                 self.save_paste(kind=guess)
+            same = self._same_window(target)
         except Exception:
             log.error(traceback.format_exc())
             self._done(WENT_WRONG)
             return
         guessed = f" {core.kind_guess_words(guess)}" if guess else ""
-        self._done(f"Paste spot saved: {core.window_words(target)}.{guessed}{note}")
+        tab_note = core.same_window_note(target) if same else ""
+        shown = self.reshow  # the window comes back with the status line; else the note goes by the menu
+        self._done(f"Paste spot saved: {core.window_words(target)}.{guessed}{note}" + (f" {tab_note}" if same else ""))
+        if same and not shown:
+            self._show_note(tab_note, 12.0)
+
+    def _same_window(self, target):
+        """True when a paste spot just picked in target is in the window that what it copies is in
+        too, where a tab is likely the trouble: a window pick of that window under another title
+        (another tab), or an area whose middle shows that window."""
+        if not target:
+            return False
+        picked = self.picked_now()
+        if picked.kind == "window":
+            return self._copies_from(picked, target, ()) and core.other_tab(
+                self.settings()["source"]["window"], target, True)
+        return picked.kind == "area" and self._copies_from(picked, target, self.own_windows())
 
     def remember_spot(self, point, window=None):
         """Save point as the paste spot, with the window under it (window, when the caller already
@@ -2061,9 +2114,14 @@ class App:
         """Find the paste spot's window wherever it went (strictly, for a watch send), bring it to
         the front, follow the spot to where it is in it now, and check that the spot is on a monitor
         and that the window is what's under it (not when the cursor is kept: there's no click);
-        or end the paste and say why."""
+        or end the paste and say why. A window showing another tab than the spot was picked in,
+        with what it copies in that same window (core.other_tab), gets nothing: a click there
+        would land in the tab that is showing."""
         mine = self.own_windows()
         window = plat.find_window(job.target, exclude=mine, strict=job.strict)
+        if window is not None and self._other_tab(job.target, window, job.picked, mine):
+            self._paste_end(job, core.other_tab_message(job.target), alert=True)
+            return False
         if window is None:
             self._paste_end(job, core.not_open_message(job.target), alert=True)
             return False
