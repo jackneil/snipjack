@@ -910,7 +910,8 @@ class App:
 
     def start_watch(self):
         """Start watching, or say in plain words why it can't: nothing to copy, no paste spot, the
-        paste spot's window isn't open, or the window it copies is the one it pastes into. Windows
+        paste spot's window isn't open or is showing another tab with what it copies in it too
+        (core.other_tab), or the window it copies is the one it pastes into. Windows
         that overlap are fine: what's on top of an area is checked at each look, and a window is
         copied as itself whatever covers it."""
         picked = self.picked_now()
@@ -931,6 +932,9 @@ class App:
         if window is None:
             self.show_panel(f"Can't watch: {core.window_words(target)} it pastes into isn't open. "
                             "Open it, or pick the paste spot again.")
+            return
+        if self._other_tab(target, window, picked, self.own_windows()):
+            self.show_panel(core.other_tab_message(target, lead="Can't watch"))
             return
         if picked.kind == "window" and picked.window["id"] == window["id"]:
             self.show_panel("Can't watch: the window it copies is the one it pastes into. "
@@ -1139,6 +1143,35 @@ class App:
         """True when the middle of the window is on the screen (left, top, right, bottom)."""
         rect = window.get("rect")
         return bool(rect) and core.on_monitors(((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2), [screen])
+
+    def _copies_from(self, picked, window, mine):
+        """True when what picked (picked_now's shape) copies is in window: a window pick of that
+        window, an area whose middle shows that window on top (this app's own windows, mine, don't
+        count), or a screen the window is on."""
+        if picked is None or window is None:
+            return False
+        if picked.kind == "window":
+            return bool(picked.window) and picked.window.get("id") == window["id"]
+        if picked.rect is None:
+            return False
+        if picked.kind == "screen":
+            return self._on_screen(window, picked.rect)
+        left, top, right, bottom = picked.rect
+        under = self._window_under(((left + right) // 2, (top + bottom) // 2), mine)
+        return under is not None and under["id"] == window["id"]
+
+    @staticmethod
+    def _window_under(point, exclude):
+        """The window on top at point, not counting the ids in exclude, or None."""
+        under = plat.window_at(*point)
+        if under is None or under["id"] not in exclude:
+            return under
+        return next((w for w in plat.windows_front_to_back()
+                     if w["id"] not in exclude and core.on_monitors(point, [w["rect"]])), None)
+
+    def _other_tab(self, target, window, picked, mine):
+        """core.other_tab for the paste spot's window target as picked and window as it is now."""
+        return core.other_tab(target, window, lambda: self._copies_from(picked, window, mine))
 
     def _watch_cover(self, session, window):
         """Why the area or screen can't be watched just now, or None: the window it pastes into is
@@ -1570,12 +1603,29 @@ class App:
             guess = core.kind_for_new_spot(before, target)
             if guess is not None:
                 self.save_paste(kind=guess)
+            same = self._same_window(target)
         except Exception:
             log.error(traceback.format_exc())
             self._done(WENT_WRONG)
             return
         guessed = f" {core.kind_guess_words(guess)}" if guess else ""
-        self._done(f"Paste spot saved: {core.window_words(target)}.{guessed}{note}")
+        tab_note = core.same_window_note(target) if same else ""
+        shown = self.reshow  # the window comes back with the status line; else the note goes by the menu
+        self._done(f"Paste spot saved: {core.window_words(target)}.{guessed}{note}" + (f" {tab_note}" if same else ""))
+        if same and not shown:
+            self._show_note(tab_note, 12.0)
+
+    def _same_window(self, target):
+        """True when a paste spot just picked in target is in the window that what it copies is in
+        too, where a tab is likely the trouble: a window pick of that window under another title
+        (another tab), or an area whose middle shows that window."""
+        if not target:
+            return False
+        picked = self.picked_now()
+        if picked.kind == "window":
+            return self._copies_from(picked, target, ()) and core.other_tab(
+                self.settings()["source"]["window"], target, True)
+        return picked.kind == "area" and self._copies_from(picked, target, self.own_windows())
 
     def remember_spot(self, point, window=None):
         """Save point as the paste spot, with the window under it (window, when the caller already
@@ -2058,9 +2108,18 @@ class App:
         """Find the paste spot's window wherever it went (strictly, for a watch send), bring it to
         the front, follow the spot to where it is in it now, and check that the spot is on a monitor
         and that the window is what's under it (not when the cursor is kept: there's no click);
-        or end the paste and say why."""
+        or end the paste and say why. A window showing another tab than the spot was picked in,
+        with what it copies in that same window (core.other_tab), gets nothing: a click there
+        would land in the tab that is showing."""
         mine = self.own_windows()
         window = plat.find_window(job.target, exclude=mine, strict=job.strict)
+        seen = window
+        if window is None and job.strict:  # a watch send finds it only by its title too
+            live = plat.window_info(job.target.get("id"))
+            seen = live if core.same_window_kind(live, job.target) else None
+        if seen is not None and self._other_tab(job.target, seen, job.picked, mine):
+            self._paste_end(job, core.other_tab_message(job.target), alert=True)
+            return False
         if window is None:
             self._paste_end(job, core.not_open_message(job.target), alert=True)
             return False

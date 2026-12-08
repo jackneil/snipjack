@@ -2538,10 +2538,21 @@ def window_words(target, missing="the window"):
     """
     if not target:
         return missing
-    app = app_name(target)
-    title = title_without_app(normalize_title(target.get("title")), app)
-    shown = f" '{title[:40]}{'…' if len(title) > 40 else ''}'" if title else ""
-    return f"the {app} window{shown}"
+    title = shown_title(target)
+    return f"the {app_name(target)} window" + (f" '{title}'" if title else "")
+
+
+def shown_title(target):
+    """A window's title as the words about it show it: no unread count, no app name at the end,
+    and cut at 40 characters.
+
+    >>> shown_title({"exe": "chrome.exe", "title": "(1) Sales dashboard - Google Chrome"})
+    'Sales dashboard'
+    >>> shown_title({"exe": "a.exe", "title": "x" * 45}), shown_title({"exe": "a.exe"})
+    ('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…', '')
+    """
+    title = title_without_app(normalize_title(target.get("title")), app_name(target))
+    return f"{title[:40]}{'…' if len(title) > 40 else ''}"
 
 
 def not_open_message(target):
@@ -2551,6 +2562,62 @@ def not_open_message(target):
     "Didn't paste: the Slack window 'general' it pastes into isn't open. Pick the paste spot again."
     """
     return f"Didn't paste: {window_words(target)} it pastes into isn't open. Pick the paste spot again."
+
+
+def other_tab(saved_target, window_now, copies_from_it):
+    """True when the paste spot's window is now showing another tab: its title now differs from
+    the one the spot was picked in (after normalize_title) and what it copies is in that same
+    window. A title change alone is fine (a page renames itself, a chat counts unread), and so is
+    a source in another window. copies_from_it is a bool, or a function asked only when the
+    titles differ. An empty title (a Mac without Screen Recording gives no titles) says nothing.
+
+    >>> saved = {"exe": "chrome.exe", "title": "Team notes - Google Chrome"}
+    >>> other_tab(saved, {"title": "Sales dashboard - Google Chrome"}, True)
+    True
+    >>> other_tab(saved, {"title": "Sales dashboard - Google Chrome"}, False)
+    False
+    >>> other_tab(saved, {"title": "(3) Team notes - Google Chrome"}, True)
+    False
+    >>> other_tab(saved, {"title": ""}, True), other_tab({"title": ""}, {"title": "Sales"}, True)
+    (False, False)
+    >>> asked = []
+    >>> other_tab(saved, {"title": "Team notes - Google Chrome"}, lambda: asked.append(1) or True), asked
+    (False, [])
+    >>> other_tab(saved, {"title": "Inbox"}, lambda: asked.append(1) or True), asked
+    (True, [1])
+    """
+    before = normalize_title((saved_target or {}).get("title"))
+    now = normalize_title((window_now or {}).get("title"))
+    if not before or not now or before == now:
+        return False
+    return bool(copies_from_it() if callable(copies_from_it) else copies_from_it)
+
+
+TAB_HIDDEN = ("A tab that isn't showing can't be copied or pasted into: drag one of the two tabs into its own "
+              "window and put the windows side by side.")
+
+
+def other_tab_message(target, lead="Didn't paste"):
+    """What a paste (or a watch, with its own lead) says when other_tab is true: target is the
+    paste spot's window as it was picked.
+
+    >>> other_tab_message({"exe": "chrome.exe", "title": "Team notes - Google Chrome"})
+    "Didn't paste: the Chrome window is showing another tab, not 'Team notes' where the paste spot is. A tab that isn't showing can't be copied or pasted into: drag one of the two tabs into its own window and put the windows side by side."
+    >>> other_tab_message({"exe": "Google Chrome", "title": "(2) Inbox"}, lead="Can't watch").split(". ")[0]
+    "Can't watch: the Google Chrome window is showing another tab, not 'Inbox' where the paste spot is"
+    """
+    return f"{lead}: the {app_name(target)} window is showing another tab, not '{shown_title(target)}' where " \
+           f"the paste spot is. {TAB_HIDDEN}"
+
+
+def same_window_note(target):
+    """The note after a paste spot is picked in the window that what it copies is in too.
+
+    >>> same_window_note({"exe": "chrome.exe", "title": "Team notes - Google Chrome"})
+    "What it copies is in this same Chrome window, so if they're on two tabs it won't work. A tab that isn't showing can't be copied or pasted into: drag one of the two tabs into its own window and put the windows side by side."
+    """
+    return f"What it copies is in this same {app_name(target)} window, so if they're on two tabs it won't work. " \
+           f"{TAB_HIDDEN}"
 
 
 # ---- a person at the keyboard ----
