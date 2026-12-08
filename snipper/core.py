@@ -2614,10 +2614,10 @@ def same_window_note(target):
     """The note after a paste spot is picked in the window that what it copies is in too.
 
     >>> same_window_note({"exe": "chrome.exe", "title": "Team notes - Google Chrome"})
-    "What it copies is in this same Chrome window, so if they're on two tabs it won't work. A tab that isn't showing can't be copied or pasted into: drag one of the two tabs into its own window and put the windows side by side."
+    "What it copies is in this same Chrome window. If they're on two tabs, that won't work: drag one tab into its own window and put the windows side by side."
     """
-    return f"What it copies is in this same {app_name(target)} window, so if they're on two tabs it won't work. " \
-           f"{TAB_HIDDEN}"
+    return f"What it copies is in this same {app_name(target)} window. If they're on two tabs, that won't work: " \
+           "drag one tab into its own window and put the windows side by side."
 
 
 # ---- a person at the keyboard ----
