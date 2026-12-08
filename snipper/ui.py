@@ -450,7 +450,7 @@ class Tabs:
         for index, (tab, bar) in enumerate(zip(self.tabs, self.bars)):
             if index == self.current:
                 tab.configure(bg=INK_HOVER, fg=ON_INK, highlightbackground=INK_HOVER)
-                bar.configure(bg=BLUE)
+                bar.configure(bg=BLUE_ON_INK)  # BLUE itself is 2.1:1 on INK_HOVER, too faint to mark the tab
             else:
                 tab.configure(bg=INK, fg=ON_INK if index == over else DIM_ON_INK, highlightbackground=INK)
                 bar.configure(bg=INK)
