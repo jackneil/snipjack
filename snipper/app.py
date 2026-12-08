@@ -628,8 +628,8 @@ class App:
             thumb.thumbnail((px(118), px(76)))
             photo = ImageTk.PhotoImage(thumb)
             self.recent_images.append(photo)
-            cell = tk.Frame(strip, bg=ui.FACE)
-            cell.grid(row=0, column=column, sticky="n", padx=(px(12) if column else 0, 0))
+            cell = tk.Frame(strip, bg=ui.FIELD)
+            cell.grid(row=0, column=column, sticky="n", padx=(px(8) if column else 0, 0))
             tile = tk.Frame(cell, bg=ui.FIELD, width=px(124), height=px(82), cursor="hand2",
                             highlightthickness=max(1, px(1)), highlightbackground=ui.RULE)
             tile.pack()
@@ -661,12 +661,14 @@ class App:
                    text="These change what each paste does, on top of the choice under Each paste on the Snip "
                         "tab. Most people never need them. Reset puts them all back.").pack(anchor="w")
 
-        def heading(text):
-            look.words(page, text=text, kind="label", fg=ui.MUTED).pack(anchor="w", pady=(px(14), px(4)))
-            look.rule(page).pack(fill="x", pady=(0, px(6)))
+        def section(text):
+            """A box with its heading, below the one before; its rows go in what's returned."""
+            box, inside = look.box(page, text)
+            box.pack(fill="x", pady=(px(8), 0))
+            return inside
 
-        def keys_row(name, before):
-            row = tk.Frame(page, bg=ui.FACE)
+        def keys_row(inside, name, before):
+            row = tk.Frame(inside, bg=ui.FIELD)
             row.pack(anchor="w", fill="x", pady=px(3))
             look.words(row, text=before).pack(side="left")
             look.words(row, textvariable=self.paste_keys_shown[name], kind="value").pack(side="left", padx=(px(8), px(10)))
@@ -674,41 +676,42 @@ class App:
                 ui.Button(row, look, text="Clear", small=True, command=lambda: self.clear_paste_keys(name)).pack(
                     side="right")
             ui.Button(row, look, text="Change" if name == "send_key" else "Add a key", small=True,
-                      command=lambda: self.change_paste_key(name)).pack(side="right", padx=(0, px(6)))
+                      command=lambda: self.change_paste_key(name)).pack(
+                side="right", padx=(0, 0 if name == "send_key" else px(6)))  # its right edge in line with Clear's
 
-        heading("SENDING (FOR SEND IT)")
-        row = tk.Frame(page, bg=ui.FACE)
+        inside = section("SENDING (FOR SEND IT)")
+        row = tk.Frame(inside, bg=ui.FIELD)
         row.pack(anchor="w", pady=px(3))
         look.words(row, text="Wait before sending").pack(side="left")
         spin = look.spin(row, self.wait_var, 0, 60, 0.5, self.save_advanced, width=5)
         spin.pack(side="left", padx=px(8))
         self._save_on_leave(spin, self.save_advanced)
         look.words(row, text="seconds, for a chat that takes a moment to load a picture").pack(side="left")
-        keys_row("send_key", "Send with")
+        keys_row(inside, "send_key", "Send with")
 
-        heading("EXTRA KEYS")
-        keys_row("before", "Before each paste, press")
-        keys_row("after", "After it, press")
+        inside = section("EXTRA KEYS")
+        keys_row(inside, "before", "Before each paste, press")
+        keys_row(inside, "after", "After it, press")
         example = ("a key before can start a new page or row for each paste" if MAC
                    else "Ctrl+M before puts each picture on a new PowerPoint slide")
-        look.words(page, kind="small", fg=ui.MUTED, wrap=wrap,
+        look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
                    text=f"For example, {example}. Enter can't go before the paste: in a chat box it would send "
                         "whatever's already typed there.").pack(anchor="w", pady=(px(2), 0))
 
-        heading("WHAT GOES IN")
-        look.words(page, text="Paste").pack(anchor="w")
-        row = tk.Frame(page, bg=ui.FACE)
+        inside = section("WHAT GOES IN")
+        look.words(inside, text="Paste").pack(anchor="w")
+        row = tk.Frame(inside, bg=ui.FIELD)
         row.pack(anchor="w", pady=(px(2), px(6)))
         for value, text in (("picture", "the picture"), ("words", "the words in it"), ("both", "both")):
             look.radio(row, text, self.what_var, value, self.save_advanced).pack(side="left", padx=(0, px(14)))
-        look.words(page, text="The message goes").pack(anchor="w")
-        grid = tk.Frame(page, bg=ui.FACE)
+        look.words(inside, text="The message goes").pack(anchor="w")
+        grid = tk.Frame(inside, bg=ui.FIELD)
         grid.pack(anchor="w", pady=(px(2), px(6)))
         for index, (value, text) in enumerate((("auto", "where it fits the choice"), ("after", "right after the picture"),
                                                ("under", "on the line under it"), ("above", "on the line above it"))):
             look.radio(grid, text, self.message_at_var, value, self.save_advanced).grid(
                 row=index // 2, column=index % 2, sticky="w", padx=(0, px(14)))
-        row = tk.Frame(page, bg=ui.FACE)
+        row = tk.Frame(inside, bg=ui.FIELD)
         row.pack(anchor="w", pady=px(3))
         look.words(row, text="Make pictures at most").pack(side="left")
         spin = look.spin(row, self.width_var, 0, 10000, 100, self.save_advanced, width=6)
@@ -716,10 +719,10 @@ class App:
         self._save_on_leave(spin, self.save_advanced)
         look.words(row, text="pixels wide (100 or more; 0 for any width)").pack(side="left")
 
-        heading("YOUR CURSOR AND WINDOW")
-        look.check(page, "Keep my cursor: don't click the paste spot, paste where the typing cursor already is",
+        inside = section("YOUR CURSOR AND WINDOW")
+        look.check(inside, "Keep my cursor: don't click the paste spot, paste where the typing cursor already is",
                    self.keep_cursor_var, self.save_advanced).pack(anchor="w")
-        look.check(page, "Go back to the window I was in after a paste", self.go_back_var,
+        look.check(inside, "Go back to the window I was in after a paste", self.go_back_var,
                    self.save_advanced).pack(anchor="w", pady=(px(4), 0))
 
         bottom = tk.Frame(page, bg=ui.FACE)
@@ -2637,10 +2640,9 @@ class App:
         self.map_canvas = tk.Canvas(picture, width=side, height=px(96), bg=ui.INK, highlightthickness=0, bd=0)
         self.map_canvas.pack(side="top", fill="both", expand=True)
         self.map_canvas.bind("<Configure>", self._draw_map)
-        look.rule(f).grid(row=3, column=0, columnspan=3, sticky="we", pady=px(10))
 
-        extras = tk.Frame(f, bg=ui.FACE)
-        extras.grid(row=4, column=1, columnspan=2, sticky="we")
+        box, extras = look.box(f)  # the message and what each paste does, together
+        box.grid(row=4, column=1, columnspan=2, sticky="we", pady=(px(16), 0))
         look.words(extras, text="MESSAGE TO SEND WITH IT (OPTIONAL)", kind="label", fg=ui.MUTED).pack(anchor="w")
         self.message_var.set(str(self.settings().get("message") or ""))
         entry = ttk.Entry(extras, textvariable=self.message_var, font=look.text)
@@ -2650,7 +2652,7 @@ class App:
         look.words(extras, kind="small", fg=ui.MUTED,
                    text="It goes in with the picture. {time} and {date} fill in when it's sent.").pack(anchor="w")
         look.words(extras, text="EACH PASTE", kind="label", fg=ui.MUTED).pack(anchor="w", pady=(px(10), px(2)))
-        row = tk.Frame(extras, bg=ui.FACE)
+        row = tk.Frame(extras, bg=ui.FIELD)
         row.pack(anchor="w")
         for kind in core.PASTE_KINDS:
             look.radio(row, core.KIND_NAMES[kind], self.kind_var, kind, self.save_kind).pack(
@@ -2682,59 +2684,57 @@ class App:
     def _tab_shortcuts(self, f, wrap):
         px, look = self.px, self.look
         f.grid_columnconfigure(0, weight=1)
-        f.grid_columnconfigure(1, minsize=px(190))  # the keys: one width down the column, wider when a shortcut is long
+        box, rows = look.box(f, "THESE WORK FROM ANY APP")
+        box.grid(row=0, column=0, sticky="we")
+        rows.grid_columnconfigure(0, weight=1)
+        rows.grid_columnconfigure(1, minsize=px(190))  # the keys: one width down the column, wider when one is long
         hotkeys = self.settings()["hotkeys"]
-        look.words(f, text="THESE WORK FROM ANY APP", kind="label", fg=ui.MUTED).grid(
-            row=0, column=0, columnspan=3, sticky="w", pady=(0, px(4)))
         for index, action in enumerate(core.ACTIVE_HOTKEYS):
-            row = 1 + index * 2
-            look.rule(f).grid(row=row, column=0, columnspan=3, sticky="we")
-            look.words(f, text=core.ACTION_NAMES[action], kind="value").grid(
-                row=row + 1, column=0, sticky="w", pady=px(10))
+            row = index * 2
+            if index:
+                look.rule(rows).grid(row=row - 1, column=0, columnspan=3, sticky="we")
+            look.words(rows, text=core.ACTION_NAMES[action], kind="value").grid(
+                row=row, column=0, sticky="w", pady=px(7))
             shown = self.shortcut_texts.setdefault(action, tk.StringVar(master=self.root))
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
-            keys = tk.Label(f, textvariable=shown, font=look.button, bg=ui.FIELD, fg=ui.INK, bd=0, padx=px(10),
+            keys = tk.Label(rows, textvariable=shown, font=look.button, bg=ui.FIELD, fg=ui.INK, bd=0, padx=px(10),
                             pady=px(4), anchor="w", cursor="hand2", highlightthickness=max(1, px(1)),
-                            highlightbackground=ui.RULE)
-            keys.grid(row=row + 1, column=1, sticky="we", padx=(px(12), px(10)))
+                            highlightbackground=ui.EDGE, highlightcolor=ui.EDGE)
+            keys.grid(row=row, column=1, sticky="we", padx=(px(12), px(10)))
             keys.bind("<Button-1>", lambda _event, a=action: self.change_shortcut(a))  # it looks like a field: act like one
-            ui.Button(f, look, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
-                row=row + 1, column=2, sticky="e")
-        last = 1 + len(core.ACTIVE_HOTKEYS) * 2
-        look.rule(f).grid(row=last, column=0, columnspan=3, sticky="we")
+            ui.Button(rows, look, text="Change", command=lambda a=action: self.change_shortcut(a)).grid(
+                row=row, column=2, sticky="e")
         look.words(f, kind="small", fg=ui.MUTED, wrap=wrap, text=core.shortcuts_note()).grid(
-            row=last + 1, column=0, columnspan=3, sticky="w", pady=(px(12), 0))
+            row=1, column=0, sticky="w", pady=(px(12), 0))
 
     def _tab_history(self, f, wrap):
         px, look = self.px, self.look
         self._refresh_history_count()
-        look.words(f, text="CLIP HISTORY", kind="label", fg=ui.MUTED).grid(row=0, column=0, sticky="w", pady=(0, px(4)))
-        look.rule(f).grid(row=1, column=0, sticky="we")
         f.grid_columnconfigure(0, weight=1)
-        look.words(f, textvariable=self.history_count, kind="value", wrap=wrap).grid(
-            row=2, column=0, sticky="w", pady=(px(10), px(4)))
-        look.words(f, wrap=wrap,
+        box, inside = look.box(f, "CLIP HISTORY")
+        box.grid(row=0, column=0, sticky="we")
+        inside.grid_columnconfigure(0, weight=1)
+        look.words(inside, textvariable=self.history_count, kind="value", wrap=look.box_wrap(wrap)).grid(
+            row=0, column=0, sticky="w", pady=(0, px(4)))
+        look.words(inside, wrap=look.box_wrap(wrap),
                    text="Every copy, paste and watch send is kept here, so you can copy or paste it again. "
-                        "Copied text is kept with its picture.").grid(row=3, column=0, sticky="w")
-        self.recent = tk.Frame(f, bg=ui.FACE, height=1)
-        self.recent.grid(row=4, column=0, sticky="w", pady=(px(12), 0))
-        ui.Button(f, look, text="Open clip history", command=lambda: self.run("history")).grid(
-            row=5, column=0, sticky="w", pady=(px(12), 0))
+                        "Copied text is kept with its picture.").grid(row=1, column=0, sticky="w")
+        self.recent = tk.Frame(inside, bg=ui.FIELD, height=1)
+        self.recent.grid(row=2, column=0, sticky="w", pady=(px(12), 0))
+        ui.Button(inside, look, text="Open clip history", command=lambda: self.run("history")).grid(
+            row=3, column=0, sticky="w", pady=(px(12), 0))
         look.words(f, kind="small", fg=ui.MUTED, wrap=wrap,
                    text="Turn it off or change how many are kept under Settings.").grid(
-            row=6, column=0, sticky="w", pady=(px(12), 0))
+            row=1, column=0, sticky="w", pady=(px(12), 0))
 
     def _tab_settings(self, f, wrap):
         px, look = self.px, self.look
         f.grid_columnconfigure(0, weight=1)
 
-        def section(row, title):
-            """A heading over a hairline, then the frame its rows go in."""
-            look.words(f, text=title, kind="label", fg=ui.MUTED).grid(
-                row=row, column=0, sticky="w", pady=(px(16) if row else 0, px(4)))
-            look.rule(f).grid(row=row + 1, column=0, sticky="we", pady=(0, px(8)))
-            inside = tk.Frame(f, bg=ui.FACE)
-            inside.grid(row=row + 2, column=0, sticky="we")
+        def section(row, title, icon):
+            """A box with its heading, and the frame its rows go in."""
+            box, inside = look.box(f, title, icon)
+            box.grid(row=row, column=0, sticky="we", pady=(px(8) if row else 0, 0))
             return inside
 
         watch_rows = (("Look at it every", "interval", core.WATCH_MIN_INTERVAL_S, 3600, 1, "seconds"),
@@ -2754,36 +2754,37 @@ class App:
             look.words(inside, text=after).grid(row=row, column=2, sticky="w")
 
         self._show_watch_numbers(self.settings()["watch"])
-        watch = section(0, "WATCHING FOR CHANGES")
+        watch = section(0, "WATCHING FOR CHANGES", "watch")
         for row, (before, key, low, high, by, after) in enumerate(watch_rows):
             number(watch, row, before, self.watch_vars[key], low, high, by, after, self.save_watch)
 
         on, keep = core.history_options(self.settings())
         self.history_on_var.set(on)
         self.history_keep_var.set(str(keep))
-        history = section(3, "CLIP HISTORY")
+        history = section(1, "CLIP HISTORY", "clips")
         look.check(history, "Keep a history of clips", self.history_on_var, self.save_history_options).grid(
             row=0, column=0, columnspan=3, sticky="w")
         number(history, 1, keep_words, self.history_keep_var, 1, 1000, 10, "clips", self.save_history_options)
 
         self.updates_var.set(bool(self.settings()["updates"].get("check")))
         self.autostart_var.set(plat.autostart_enabled(self.names["autostart"]))
-        this = section(6, "THIS APP")
+        this = section(2, "THIS APP", "app")
         look.check(this, "Start when I sign in", self.autostart_var, self.toggle_autostart).pack(anchor="w")
         look.check(this, "Check for new versions", self.updates_var, self.save_update_options).pack(
             anchor="w", pady=(px(4), 0))
-        look.words(this, kind="small", fg=ui.MUTED, wrap=wrap,
+        look.words(this, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
                    text="Once a day it asks GitHub whether a newer version is out. Nothing is downloaded "
                         "until you click Update: then it gets the new version from its GitHub release, checks "
                         "it (on a Mac, Apple's signature too), installs it and starts it.").pack(anchor="w")
-        ui.Button(this, look, text="Check for updates", command=self.check_now).pack(anchor="w", pady=(px(6), 0))
-        look.words(this, textvariable=self.check_text, wrap=wrap).pack(anchor="w", pady=(px(4), 0))
-        advanced = section(9, "ADVANCED")
-        look.words(advanced, kind="small", fg=ui.MUTED, wrap=wrap,
+        ui.Button(this, look, text="Check for updates", kind="go", command=self.check_now).pack(
+            anchor="w", pady=(px(6), 0))
+        look.words(this, textvariable=self.check_text, wrap=look.box_wrap(wrap)).pack(anchor="w", pady=(px(4), 0))
+        advanced = section(3, "ADVANCED", "advanced")
+        look.words(advanced, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
                    text="For pastes into apps that need something different: the key that sends, keys to press "
                         "before or after, pasting the words instead of the picture, and more.").pack(anchor="w")
-        ui.Button(advanced, look, text="Advanced paste settings", command=self.open_advanced).pack(
+        ui.Button(advanced, look, text="Advanced paste settings", kind="outline", command=self.open_advanced).pack(
             anchor="w", pady=(px(6), 0))
         self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
-        look.rule(f).grid(row=12, column=0, sticky="we", pady=(px(16), px(8)))
-        look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=13, column=0, sticky="w")
+        look.rule(f).grid(row=4, column=0, sticky="we", pady=(px(12), px(8)))
+        look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=5, column=0, sticky="w")

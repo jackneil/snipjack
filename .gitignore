@@ -11,3 +11,4 @@ dist/
 .firecrawl/
 selftest-*.png
 selftest*.json
+.playwright-mcp/
