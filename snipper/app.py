@@ -1122,10 +1122,10 @@ class App:
             session.target = dict(session.target, title=title)
             session.adopt_until = None
             return live
-        if self._copies_from(session.picked, live, self.own_windows()):  # most likely a switch to another tab
-            self.stop_watch(core.other_tab_message(session.target, lead="Stopped watching"))
-            return None
-        self.stop_watch(f"Stopped watching: {core.window_words(session.target)} it pastes into changed to '{title}'.")
+        stopped = f"Stopped watching: {core.window_words(session.target)} it pastes into changed to '{title}'."
+        if self._copies_from(session.picked, live, self.own_windows()):  # maybe a switch to another tab
+            stopped = f"{stopped} {core.TAB_HIDDEN}"
+        self.stop_watch(stopped)
         return None
 
     def _watch_grab(self, session):
