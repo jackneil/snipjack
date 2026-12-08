@@ -2593,21 +2593,23 @@ def other_tab(saved_target, window_now, copies_from_it):
     return bool(copies_from_it() if callable(copies_from_it) else copies_from_it)
 
 
-TAB_HIDDEN = ("A tab that isn't showing can't be copied or pasted into: drag one of the two tabs into its own "
-              "window and put the windows side by side.")
+TAB_HIDDEN = ("If what it copies is on another tab, drag one of the two tabs into its own window and put the "
+              "windows side by side: a tab that isn't showing can't be copied or pasted into.")
 
 
 def other_tab_message(target, lead="Didn't paste"):
     """What a paste (or a watch, with its own lead) says when other_tab is true: target is the
-    paste spot's window as it was picked.
+    paste spot's window as it was picked. A changed title is all it knows, so it says that, and
+    gives the way out when the title changed for another reason (pick the spot again).
 
     >>> other_tab_message({"exe": "chrome.exe", "title": "Team notes - Google Chrome"})
-    "Didn't paste: the Chrome window is showing another tab, not 'Team notes' where the paste spot is. A tab that isn't showing can't be copied or pasted into: drag one of the two tabs into its own window and put the windows side by side."
-    >>> other_tab_message({"exe": "Google Chrome", "title": "(2) Inbox"}, lead="Can't watch").split(". ")[0]
-    "Can't watch: the Google Chrome window is showing another tab, not 'Inbox' where the paste spot is"
+    "Didn't paste: the Chrome window's title changed since the paste spot was picked in 'Team notes', so it's probably showing another tab. If it's the right tab now, pick the paste spot again. If what it copies is on another tab, drag one of the two tabs into its own window and put the windows side by side: a tab that isn't showing can't be copied or pasted into."
+    >>> other_tab_message({"exe": "Google Chrome", "title": "(2) Inbox"}, lead="Can't watch").split(", so")[0]
+    "Can't watch: the Google Chrome window's title changed since the paste spot was picked in 'Inbox'"
     """
-    return f"{lead}: the {app_name(target)} window is showing another tab, not '{shown_title(target)}' where " \
-           f"the paste spot is. {TAB_HIDDEN}"
+    return f"{lead}: the {app_name(target)} window's title changed since the paste spot was picked in " \
+           f"'{shown_title(target)}', so it's probably showing another tab. If it's the right tab now, pick the " \
+           f"paste spot again. {TAB_HIDDEN}"
 
 
 def same_window_note(target):

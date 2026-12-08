@@ -933,9 +933,6 @@ class App:
             self.show_panel(f"Can't watch: {core.window_words(target)} it pastes into isn't open. "
                             "Open it, or pick the paste spot again.")
             return
-        if self._other_tab(target, window, picked, self.own_windows()):
-            self.show_panel(core.other_tab_message(target, lead="Can't watch"))
-            return
         if picked.kind == "window" and picked.window["id"] == window["id"]:
             self.show_panel("Can't watch: the window it copies is the one it pastes into. "
                             "Pick another paste spot, or something else to copy.")
@@ -944,6 +941,9 @@ class App:
             self.show_panel("Can't watch: the window it pastes into is on the screen it copies, so every send "
                             "would change what it watches. Pick an area or a window to copy, or a paste spot "
                             "on another screen.")
+            return
+        if self._other_tab(target, window, picked, self.own_windows()):  # after the sure refusals above
+            self.show_panel(core.other_tab_message(target, lead="Can't watch"))
             return
         box = picked.rect if picked.kind != "window" else None
         settings = self.settings()
@@ -1104,8 +1104,9 @@ class App:
 
     def _watch_target(self, session):
         """The window the watch pastes into, strictly: the same window, app, class and title as
-        when it started. When it's gone or renamed this stops the watch, says why and returns None;
-        a rename the watch's own send caused is taken on instead."""
+        when it started. When it's gone or renamed this stops the watch, says why and returns None
+        (with what it copies in that window, a rename is most likely another tab showing, and says
+        so); a rename the watch's own send caused is taken on instead."""
         window = plat.find_window(session.target, exclude=self.own_windows(), strict=True)
         if window is not None:
             return window
@@ -1121,6 +1122,9 @@ class App:
             session.target = dict(session.target, title=title)
             session.adopt_until = None
             return live
+        if self._copies_from(session.picked, live, self.own_windows()):  # most likely a switch to another tab
+            self.stop_watch(core.other_tab_message(session.target, lead="Stopped watching"))
+            return None
         self.stop_watch(f"Stopped watching: {core.window_words(session.target)} it pastes into changed to '{title}'.")
         return None
 
@@ -1146,16 +1150,15 @@ class App:
 
     def _copies_from(self, picked, window, mine):
         """True when what picked (picked_now's shape) copies is in window: a window pick of that
-        window, an area whose middle shows that window on top (this app's own windows, mine, don't
-        count), or a screen the window is on."""
+        window, or an area whose middle shows that window on top (this app's own windows, mine,
+        don't count). A whole screen never counts: with one monitor every window is on it, so any
+        title change in the paste window (a new chat, an unread count mid-title) would refuse."""
         if picked is None or window is None:
             return False
         if picked.kind == "window":
             return bool(picked.window) and picked.window.get("id") == window["id"]
-        if picked.rect is None:
+        if picked.kind != "area" or picked.rect is None:
             return False
-        if picked.kind == "screen":
-            return self._on_screen(window, picked.rect)
         left, top, right, bottom = picked.rect
         under = self._window_under(((left + right) // 2, (top + bottom) // 2), mine)
         return under is not None and under["id"] == window["id"]
@@ -2113,11 +2116,7 @@ class App:
         would land in the tab that is showing."""
         mine = self.own_windows()
         window = plat.find_window(job.target, exclude=mine, strict=job.strict)
-        seen = window
-        if window is None and job.strict:  # a watch send finds it only by its title too
-            live = plat.window_info(job.target.get("id"))
-            seen = live if core.same_window_kind(live, job.target) else None
-        if seen is not None and self._other_tab(job.target, seen, job.picked, mine):
+        if window is not None and self._other_tab(job.target, window, job.picked, mine):
             self._paste_end(job, core.other_tab_message(job.target), alert=True)
             return False
         if window is None:

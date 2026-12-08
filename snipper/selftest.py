@@ -654,6 +654,13 @@ class SelfTest:
               and app.settings()["source"]["kind"] == "area" and app.saved_box() == tuple(inside),
               (target.pastes, target.clicks, app.status.get(), app.settings()["source"], app.saved_box()),
               needs=both)
+        app.start_watch()
+        pump(0.3)
+        check("...and a watch won't start there either, and says why",
+              not app.watching and app.status.get() == core.other_tab_message(app.settings()["target"], lead="Can't watch"),
+              (app.watching, app.status.get()), needs=both)
+        if app.watching:
+            app.stop_watch("Stopped watching.")
         target.win.title(picked_title)
         pump(0.3)
         self.aim(box=source.box())  # the alert brought the window back; the spot and area as before
