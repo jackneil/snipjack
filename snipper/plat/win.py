@@ -241,7 +241,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "uia_ready", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1279,7 +1279,11 @@ _UIA_KINDS = {50013: "one", 50002: "many", 50004: "text", 50000: "button"}  # Ra
 _UIA_DOCUMENT, _UIA_GROUP = 50030, 50026
 
 
-def page_controls(window):
+def release_pages():
+    """The Mac puts back a browser setting page_controls(hold=True) held; Windows holds nothing."""
+
+
+def page_controls(window, hold=False):
     """(controls, captcha) of the web page window shows, read through Windows UI Automation: its
     radio buttons ("one"), check boxes ("many"), text boxes ("text") and buttons ("button"), each a
     dict of kind, label, rect (screen pixels, as click takes), group (for a radio, the name of the
@@ -1290,7 +1294,8 @@ def page_controls(window):
     of view can lie over the browser's toolbar), count; password boxes never do. A choice or box
     scrolled out of view comes as kind "hidden", which nothing numbers or clicks but which keeps
     Submit from being pressed with it unanswered. ([], []) when the
-    window shows no page or the tree can't be read (logged). A browser switches its tree on when something first asks and fills
+    window shows no page or the tree can't be read (logged). hold is for the Mac (see its
+    page_controls): UI Automation keeps a browser's tree live by itself. A browser switches its tree on when something first asks and fills
     it in a second or two later (measured on Chrome and Edge), so a page with nothing on it is asked
     again for up to 5 seconds. Bring the window to the front first: Chrome builds no page tree for a
     window that has been covered since it opened (measured: none in 5 seconds behind another window,

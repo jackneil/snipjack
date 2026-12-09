@@ -40,8 +40,10 @@ KEYS_UP_S = 3.0  # how long the shortcut's own keys get to come up
 CLICK_GAP_MS = 150  # between clicks, and between a click and keys
 PASTE_SETTLE_MS = 400  # after a paste keystroke, before the clipboard is changed again
 CONFIRM_MS = 400  # after the last click, before it's read again to confirm
-SAME_PICTURE = 0.003  # how much of the question may change while the chat answers, at SAME_THUMB wide
-SAME_THUMB = 320  # measured: one word changed in a 512 by 422 window is 0.7% of it at this width
+SAME_PICTURE = 0.001  # how much of the question may change while the chat answers, at SAME_THUMB wide
+# measured at this width: one word changed is 0.7% of a 512 by 422 window on Windows but 0.29% on a
+# Retina Mac; an unchanged question 0.00% on both, a text caret about 0.01%
+SAME_THUMB = 320
 NEAR = 20  # rect units around a fallback click whose picture must change
 MARGIN = 16  # picture pixels of margin round a small part before it's read
 CHANGED = "The question changed while the chat answered, so nothing was clicked."
@@ -148,7 +150,7 @@ class AnswerRun:
                 pass
         self.timers.clear()
         app = self.app
-        for undo in (self.end_paste, self.put_cursor_back, self.put_picture_back):
+        for undo in (self.end_paste, self.put_cursor_back, self.put_picture_back, lambda _status: plat.release_pages()):
             try:
                 undo(status)
             except Exception:
@@ -300,8 +302,8 @@ class AnswerRun:
         or the self-test's stand-in, whose answer is taken now, on the Tk thread, since it reads Tk
         widgets."""
         question = self.question
-        if self.app.controls_hook is None:
-            return lambda: plat.page_controls(question)
+        if self.app.controls_hook is None:  # held live for the run's reads; end() lets go
+            return lambda: plat.page_controls(question, hold=True)
         found = self.app.controls_hook(question)
         return lambda: found
 

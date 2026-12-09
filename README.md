@@ -153,7 +153,7 @@ It stops, says why, and clicks nothing when:
 
 Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, brings its window back with a beep. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. Afterwards the clipboard holds the numbered picture, as after any paste.
 
-It's for forms and checklists you'd fill in yourself. It checks that it did what the chat said, not that the chat was right. Tested with Chrome and with SnipJack's own test windows on Windows.
+It's for forms and checklists you'd fill in yourself. It checks that it did what the chat said, not that the chat was right. Tested with Chrome and with SnipJack's own test windows on Windows and macOS.
 
 ## Clip history
 

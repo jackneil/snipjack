@@ -31,10 +31,15 @@ anything from the screen: only app names, window ids, layers, key codes and coun
                  points, against where Chrome's Accessibility says the same text is
     pagecontrols the app's own mac.page_controls on that page, and answer.in_area and submit_button
     answerchrome Answer it end to end on that page, with a stand-in chat (takes the mouse and keyboard)
+    chatstandin  answerchrome's stand-in chat, run by answerchrome as a process of its own
+    clickkinds   does Chrome's tree follow a click on a check box, with AXEnhancedUserInterface held on and
+                 put back off, after another app had the front (takes the mouse)
 """
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -43,7 +48,7 @@ from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
           "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs",
-          "survey", "ocrboxes", "pagecontrols", "answerchrome")
+          "survey", "ocrboxes", "pagecontrols", "answerchrome", "chatstandin", "clickkinds")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -56,7 +61,7 @@ def parse(argv):
     >>> parse(["spy"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome [seconds]
+    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome|chatstandin|clickkinds [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -124,11 +129,11 @@ def _register(options):
     return RegisterEventHotKey(code, mods, (q._QMHK, q.registrationCounter), GetEventDispatcherTarget(), options, None)
 
 
-def _second_process():
-    """The command that runs this program's hotkey-second probe."""
+def _second_process(name="hotkey-second", *more):
+    """The command that runs this program's probe name (hotkey-second, chatstandin) in another process."""
     if getattr(sys, "frozen", False):
-        return [sys.executable, "--probe", "hotkey-second"]
-    return [sys.executable, str(Path(__file__).with_name("launch.py")), "--probe", "hotkey-second"]
+        return [sys.executable, "--probe", name, *more]
+    return [sys.executable, str(Path(__file__).with_name("launch.py")), "--probe", name, *more]
 
 
 def probe_hotkey(say, seconds, second=False):
@@ -626,8 +631,8 @@ def probe_pagecontrols(say, seconds):
 
 def probe_answerchrome(say, seconds):
     """Answer it end to end on the tree path (selftest.answer_on_page): the app's own run, in
-    instance 'probe' with a temp data folder, on survey.html in Chrome at 75% so Submit is on the
-    screen, with the self-test's stand-in chat answering. Takes the mouse and keyboard."""
+    instance 'probe' with a temp data folder, on survey.html in Chrome, with the self-test's
+    stand-in chat answering from a process of its own (RemoteChat). Takes the mouse and keyboard."""
     import tempfile
     import tkinter as tk
 
@@ -638,20 +643,151 @@ def probe_answerchrome(say, seconds):
     if not plat.claim_instance(names["mutex"]):
         say("another probe instance is running")
         return
-    opened = _survey_window(say, zoom=0.75)
+    opened = _survey_window(say)
     if opened is None:
         return
     window, _folder = opened
+    import logging
+
+    from snipper.plat import mac
+    log_file = logging.FileHandler(out_path("answerchrome").with_suffix(".log"), mode="w", encoding="utf-8")
+    log_file.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    logging.getLogger("snipper").addHandler(log_file)  # the run's own lines: numbers and kinds, no page words
+    logging.getLogger("snipper").setLevel(logging.INFO)
+    CHAT_REPLY.write_text("[]", encoding="utf-8")
+    standin = subprocess.Popen(_second_process("chatstandin", "300"))
     root = tk.Tk()
     root.withdraw()
     root.tk.call("tk", "scaling", plat.system_dpi() / 72)
     core.set_mac_words(plat.ui["mac_words"])
     app = App(root, Path(tempfile.mkdtemp(prefix="snipprobe-")), names, testing=True)
     try:
-        say(f"{answer_on_page(root, app, window, say)} of 5 right")
+        end, chat = time.monotonic() + 20, None
+        while chat is None and time.monotonic() < end:
+            time.sleep(0.5)
+            chat = next((w for w in mac._windows() if w.get("pid") == standin.pid), None)
+        if chat is None:
+            say("the stand-in chat's window didn't show")
+            return
+        say(f"{answer_on_page(root, app, window, say, chat=RemoteChat(chat))} of 5 right")
     finally:
         root.destroy()
+        standin.kill()
         subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def probe_clickkinds(say, seconds):
+    """Is it the click or the read (_tree_held)? Takes the mouse, and brings Finder forward twice."""
+    from snipper.plat import mac
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    try:
+        _tree_held(say, mac, window)
+    finally:
+        subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def _tree_held(say, mac, window):
+    """Is it the click or the read? The four check boxes, each clicked once, the truth taken from
+    the screen's pixels; the tree read with AXEnhancedUserInterface held on (two boxes: Chrome in
+    front all along, then after Finder had the front), then put back off (the same two ways, read
+    at once and 3 s later). Each read's time says whether it found the tree or had to wait."""
+    import ApplicationServices as AX
+    from PIL import ImageChops
+    app_element, element = mac._ax_window(window["pid"], window["id"])
+    AX.AXUIElementSetAttributeValue(app_element, "AXEnhancedUserInterface", True)
+    time.sleep(3)
+    boxes = [c for c in mac.page_controls(window)[0] if c["kind"] == "many"]
+
+    def read(box):
+        start = time.monotonic()
+        now = next((c for c in mac.page_controls(window)[0] if c["kind"] == "many" and c["rect"] == box["rect"]), None)
+        return f"{now and now['state']} (read in {time.monotonic() - start:.1f} s)"
+
+    def one(box, finder, held):
+        if finder:
+            subprocess.run(["open", "-a", "Finder"], capture_output=True, timeout=30, check=False)
+            time.sleep(1.0)
+        mac.activate(window)
+        time.sleep(0.5)
+        left, top, right, bottom = box["rect"]
+        area = (left - 3, top - 3, right + 3, bottom + 3)
+        before = mac.grab(area).convert("RGB")
+        posted = mac.click((left + right) // 2, (top + bottom) // 2, expect=window["id"])
+        time.sleep(0.6)
+        changed = ImageChops.difference(before, mac.grab(area).convert("RGB")).getbbox() is not None
+        line = (f"RESULT box '{box['label']}', setting {'held on' if held else 'put back off'}, "
+                f"{'Finder first' if finder else 'Chrome in front all along'}: click posted {posted}, "
+                f"pixels changed {changed}, tree says {read(box)}")
+        if not held:
+            time.sleep(3)
+            line += f", 3 s later {read(box)}"
+        say(line)
+    try:
+        one(boxes[0], finder=False, held=True)
+        one(boxes[1], finder=True, held=True)
+    finally:
+        AX.AXUIElementSetAttributeValue(app_element, "AXEnhancedUserInterface", False)
+    time.sleep(1)
+    one(boxes[2], finder=False, held=False)
+    one(boxes[3], finder=True, held=False)
+
+
+CHAT_REPLY = Path(tempfile.gettempdir()) / "snipjack-probe-chat-reply.json"
+
+
+class RemoteChat:
+    """answer_on_page's chat when it's probe chatstandin's window, in another process: macOS 27 lets
+    no app bring its own window in front of another app's from a timer (measured: every send to a
+    stand-in chat in this process, after Chrome had the front, "wouldn't come to the front"), and a
+    real chat is another app's window anyway. Its replies go through CHAT_REPLY, "{code}" standing
+    in for the code."""
+
+    def __init__(self, window):
+        self.window, self.win = window, self
+
+    @property
+    def reply(self):
+        return None
+
+    @reply.setter
+    def reply(self, make):
+        CHAT_REPLY.write_text(json.dumps(make("{code}") if make is not None else []), encoding="utf-8")
+
+    def clear(self):
+        pass
+
+    def spot(self):
+        from snipper import plat
+        live = plat.window_info(self.window["id"]) or self.window
+        return live["rect"][0] + 200, live["rect"][1] + 70
+
+    def destroy(self):
+        pass
+
+
+def probe_chatstandin(seconds):
+    """The stand-in chat (selftest.Chat) as a process of its own: on Enter it answers with the
+    chunks CHAT_REPLY holds, the message's code in place of "{code}"; it closes after seconds."""
+    import tkinter as tk
+
+    from snipper import plat
+    from snipper.selftest import Chat
+    root = tk.Tk()
+    root.withdraw()
+    chat = Chat(root, f"640x520+{max(0, plat.primary_size()[0] - 660)}+120")
+
+    def reply(code):
+        try:
+            chunks = json.loads(CHAT_REPLY.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [chunk.replace("{code}", code) for chunk in chunks]
+    chat.reply = reply
+    root.after(int(seconds * 1000), root.destroy)
+    root.mainloop()
 
 
 def _vision_words(img):
@@ -1155,6 +1291,9 @@ def main(argv, folder=None):
     if name == "hotkey-second":
         probe_hotkey(print, seconds, second=True)
         return 0
+    if name == "chatstandin":
+        probe_chatstandin(seconds)
+        return 0
     path = out_path(name, folder)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as out:
@@ -1172,7 +1311,7 @@ def main(argv, folder=None):
              "pasteclean": probe_pasteclean, "notesclean": probe_notesclean,
              "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs,
              "survey": probe_survey, "ocrboxes": probe_ocrboxes, "pagecontrols": probe_pagecontrols,
-             "answerchrome": probe_answerchrome}[name](say, seconds)
+             "answerchrome": probe_answerchrome, "clickkinds": probe_clickkinds}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

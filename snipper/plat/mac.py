@@ -72,7 +72,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "uia_ready", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -996,7 +996,40 @@ def uia_ready():
     part of the system, so there's nothing to load."""
 
 
-def page_controls(window):
+_held_pages = {}  # pid -> (its app element, its AXEnhancedUserInterface before): held on by page_controls(hold=True)
+_held_lock = threading.Lock()
+
+
+def _hold_page(pid, app):
+    """AXEnhancedUserInterface on for pid's app until release_pages, and the page given time to
+    come live the first time. Measured (probe clickkinds): with it held on, the tree follows every
+    click, even after another app had the front; put back off, the tree Chrome leaves behind
+    stops following clicks once another app has had the front, and a read finds that dead tree
+    straight away (a box checked on the screen still read unchecked 3 s later). Held on, after 3 s
+    the tree was live."""
+    import ApplicationServices as AX
+    with _held_lock:
+        if pid in _held_pages:
+            return
+        _held_pages[pid] = (app, bool(_ax_get(app, "AXEnhancedUserInterface")))
+        AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+    time.sleep(3)
+
+
+def release_pages():
+    """Put back AXEnhancedUserInterface on every app page_controls(hold=True) held it on for."""
+    import ApplicationServices as AX
+    with _held_lock:
+        held = list(_held_pages.values())
+        _held_pages.clear()
+    for app, was in held:
+        try:
+            AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", was)
+        except Exception:
+            log.warning("AXEnhancedUserInterface couldn't be put back:\n" + traceback.format_exc())
+
+
+def page_controls(window, hold=False):
     """(controls, captcha) of the web page window shows, read through Accessibility, with the same
     contract as on Windows: radio buttons ("one"), check boxes ("many"), text boxes ("text") and
     buttons ("button"), each a dict of kind, label, rect (top-left points, as click takes), group
@@ -1007,8 +1040,9 @@ def page_controls(window):
     Chrome builds its page tree only once AXEnhancedUserInterface is set on it: measured, it stays
     empty for 5 seconds without, and comes on 2 to 3 seconds after the set, even though the set
     reports an error. So when the first look finds nothing it's set, the page waited for (up to 8
-    seconds) and the old value put back. Never asked of this app itself, whose own main thread would
-    have to answer."""
+    seconds) and the old value put back. With hold, it's set first and kept on until
+    release_pages, which a run that reads a page more than once needs: see _hold_page. Never asked
+    of this app itself, whose own main thread would have to answer."""
     import ApplicationServices as AX
     if window.get("pid") in (None, os.getpid()):
         return [], []
@@ -1016,6 +1050,14 @@ def page_controls(window):
         app, element = _ax_window(window["pid"], window["id"])
         if element is None:
             return [], []
+        if hold:
+            _hold_page(window["pid"], app)
+            end = time.monotonic() + 8
+            found = _ax_page(element)
+            while found is None and time.monotonic() < end:
+                time.sleep(0.5)
+                found = _ax_page(element)
+            return found if found is not None else ([], [])
         found = _ax_page(element)
         if found is not None:
             return found

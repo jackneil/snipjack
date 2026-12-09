@@ -281,9 +281,10 @@ SURVEY_QUESTIONS = {"radio": ("Never", "About once a week", "Every day", "Yes, s
                     "boxes": ("Slack", "Teams", "Word", "ChatGPT"), "typed": ("Your answer",), "unlabeled": ()}
 
 
-def answer_on_page(root, app, window, say):
+def answer_on_page(root, app, window, say, chat=None):
     """Answer it end to end on the tree path: tests/debugging/survey.html open in window (a
-    browser's), the app's own run, a stand-in chat answering. Real clicks and keys go into the
+    browser's), the app's own run, a stand-in chat answering (chat: one in another process, with
+    Chat's reply, clear and spot; None makes a Chat here). Real clicks and keys go into the
     browser. say(line) gets a RESULT line for each question, confirmed through the page's tree.
     The debugging probe on Windows and the Mac probe answerchrome both run this. Returns how many
     of the five came out right."""
@@ -293,12 +294,13 @@ def answer_on_page(root, app, window, say):
             root.update()
             time.sleep(0.02)
 
-    screen_w = plat.primary_size()[0]
-    chat = Chat(root, f"640x520+{max(0, screen_w - 660)}+120")
+    own = chat is None
+    if own:
+        chat = Chat(root, f"640x520+{max(0, plat.primary_size()[0] - 660)}+120")
     try:
         plat.activate(window)
         pump(0.5)
-        page, _captcha = plat.page_controls(window)
+        page, _captcha = plat.page_controls(window, hold=True)
         say(f"page: {len(page)} controls")
         right = 0
 
@@ -320,7 +322,7 @@ def answer_on_page(root, app, window, say):
                 pump(1)
             plat.activate(window)
             pump(0.4)
-            now, _ = plat.page_controls(window)
+            now, _ = plat.page_controls(window, hold=True)  # the run let go of it: the tree's live only held
             say(f"{name}: {app.status.get()}")
             return {c["label"]: c["state"] for c in now if c["kind"] in ("one", "many", "text")}, now
 
@@ -349,8 +351,10 @@ def answer_on_page(root, app, window, say):
                         app.status.get())
         return right
     finally:
+        plat.release_pages()
         app.confirm = app._ask
-        chat.win.destroy()
+        if own:
+            chat.win.destroy()
 
 
 class SelfTest:
