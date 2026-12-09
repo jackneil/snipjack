@@ -30,7 +30,8 @@ NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 SMALL_MAC = (1280, 800)  # the smallest screen macOS 12 runs on, in points
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
-                "panel": "ctrl+alt+shift+f9", "text": "ctrl+alt+shift+f10", "watch": "ctrl+alt+shift+f11"}
+                "panel": "ctrl+alt+shift+f9", "text": "ctrl+alt+shift+f10", "watch": "ctrl+alt+shift+f11",
+                "answer": "ctrl+alt+shift+f2"}
 HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
 OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
 TIME_LIMIT_S = 300

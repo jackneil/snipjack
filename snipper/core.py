@@ -27,13 +27,14 @@ LOG_FILE = "snipper.log"
 ICON_FILE = "snipper.ico"
 WATCH_ICON_FILE = "snipper-watch.ico"
 
-HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch")
+HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch", "answer")
 ACTIVE_HOTKEYS = HOTKEY_ACTIONS
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
-                   "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
+                   "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w", "answer": "ctrl+alt+q"}
 ACTION_NAMES = {"pick": "Pick what to copy", "again": "Copy again", "paste": "Copy and paste now",
-                "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes"}
-NESTED = ("hotkeys", "history", "watch", "updates")
+                "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes",
+                "answer": "Answer it"}
+NESTED = ("hotkeys", "history", "watch", "updates", "answer")
 IMPORT_KEYS = ("box", "spot", "target", "enter", "delay")  # tray_promoted stays behind: own tray entry
 
 MODIFIERS = ("ctrl", "alt", "shift", "cmd")  # cmd is the Windows key on Windows, Command on a Mac
@@ -421,8 +422,8 @@ def display_hotkey_or_off(combo):
 def hotkey_id(action):
     """The number the OS knows a hotkey by: its place in HOTKEY_ACTIONS, from 1.
 
-    >>> [hotkey_id(a) for a in ("pick", "again", "paste", "panel", "text", "watch")]
-    [1, 2, 3, 4, 5, 6]
+    >>> [hotkey_id(a) for a in ("pick", "again", "paste", "panel", "text", "watch", "answer")]
+    [1, 2, 3, 4, 5, 6, 7]
     """
     return HOTKEY_ACTIONS.index(action) + 1
 
@@ -508,7 +509,7 @@ def shortcuts_note():
             f"If another app already uses those keys, the old shortcut stays. The {icon} opens this window too.")
 
 
-def tray_menu(hotkeys, watching=False, versions=()):
+def tray_menu(hotkeys, watching=False, versions=(), answering=False):
     """The tray menu as (label, action) rows, None for a separator; the first row is the default,
     and a row whose action is None is shown greyed out. versions: the rows version_rows gives.
 
@@ -519,6 +520,7 @@ def tray_menu(hotkeys, watching=False, versions=()):
     ('Copy again\\tCtrl+Alt+C', 'again')
     ('Copy as text\\tCtrl+Alt+T', 'text')
     ('Watch for changes\\tCtrl+Alt+W', 'watch')
+    ('Answer it\\tCtrl+Alt+Q', 'answer')
     ('Pick what to copy\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
@@ -526,15 +528,18 @@ def tray_menu(hotkeys, watching=False, versions=()):
     ('Check for updates', 'check_updates')
     None
     ('Quit SnipJack', 'quit')
-    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({})[-3:]
-    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), [('Clip history', 'history'), None, ('Quit SnipJack', 'quit')])
+    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({}, answering=True)[6]
+    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), ('Stop answering', 'answer'))
+    >>> tray_menu({})[-3:]
+    [('Clip history', 'history'), None, ('Quit SnipJack', 'quit')]
     """
     def row(text, action):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
             row("Copy and paste now", "paste"), row("Copy again", "again"), row("Copy as text", "text"),
-            row("Stop watching" if watching else "Watch for changes", "watch"), row("Pick what to copy", "pick"),
+            row("Stop watching" if watching else "Watch for changes", "watch"),
+            row("Stop answering" if answering else "Answer it", "answer"), row("Pick what to copy", "pick"),
             ("Clip history", "history"), *([None, *versions] if versions else []), None, (f"Quit {APP_NAME}", "quit")]
 
 
@@ -625,13 +630,13 @@ def default_settings():
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
+    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer']
     >>> s["source"]
     {'kind': 'area'}
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
     ('ctrl+alt+a', 'send', 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
-    >>> s["watch"]
-    {'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}
+    >>> s["watch"], s["answer"]
+    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False})
     >>> default_settings()["hotkeys"] is s["hotkeys"], default_settings()["paste"]["before"] is s["paste"]["before"]
     (False, False)
     """
@@ -640,7 +645,7 @@ def default_settings():
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
             "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
-            "tray_promoted": False}
+            "tray_promoted": False, "answer": {"submit": False}}
 
 
 def _box_list(value):
@@ -792,6 +797,8 @@ def normalize(raw):
     'ctrl+shift+q'
     >>> normalize("junk") == default_settings() == normalize({})
     True
+    >>> [normalize({"version": 3, "answer": a})["answer"] for a in ({"submit": True}, {"submit": "yes"}, "junk")]
+    [{'submit': True}, {'submit': False}, {'submit': False}]
     """
     if not isinstance(raw, dict):
         return default_settings()
@@ -824,6 +831,7 @@ def normalize(raw):
                           installing=updates["installing"] if isinstance(updates.get("installing"), str) else None)
     out["autostart"] = _flag(out["autostart"], False)
     out["tray_promoted"] = _flag(out["tray_promoted"], False)
+    out["answer"] = dict(out["answer"], submit=_flag(out["answer"].get("submit"), False))
     return out
 
 
@@ -1577,20 +1585,34 @@ def ocr_lines(words):
     >>> ocr_lines([])
     []
     """
+    return [(top, left, text) for left, top, _right, _bottom, text in ocr_line_boxes(words)]
+
+
+def ocr_line_boxes(words):
+    """The lines of ocr_lines with their whole box: (left, top, right, bottom, text), top to
+    bottom.
+
+    >>> ocr_line_boxes([(0, "Every", 30, 100, 70, 116), (0, "day", 76, 102, 100, 118), (0, "Far", 400, 100, 420, 116)])
+    [(30, 100, 100, 118, 'Every day'), (400, 100, 420, 116, 'Far')]
+    """
     out, by_line = [], {}
     for word in words:
         by_line.setdefault(word[0], []).append(word)
+
+    def box(group):
+        return (group[0][2], min(w[3] for w in group), max(w[4] for w in group), max(w[5] for w in group),
+                " ".join(w[1] for w in group))
     for line in by_line.values():
         line.sort(key=lambda word: word[2])
         height = max(word[5] - word[3] for word in line)
         group = [line[0]]
         for word in line[1:]:
             if word[2] - group[-1][4] > 2 * height:
-                out.append((min(w[3] for w in group), group[0][2], " ".join(w[1] for w in group)))
+                out.append(box(group))
                 group = []
             group.append(word)
-        out.append((min(w[3] for w in group), group[0][2], " ".join(w[1] for w in group)))
-    return sorted(out)
+        out.append(box(group))
+    return sorted(out, key=lambda line: (line[1], line[0]))
 
 
 def copied_text_message(text):

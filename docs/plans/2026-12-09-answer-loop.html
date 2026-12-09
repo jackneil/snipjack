@@ -638,7 +638,14 @@ def draw_marks(img, marks, origin, scale=1.0):
 </ul>
 
 <h2 id="m3">M3: controls from the accessibility tree (after E1/E2)</h2>
-<p>Interface, the same on both layers: <code>controls_in(window, rect) -&gt; (controls, captcha)</code>.</p>
+<aside class="callout"><strong>As built (2026-12-09):</strong>
+<ul>
+  <li>The interface is <code>page_controls(window) -&gt; (controls, captcha)</code>: one read of the whole page, buttons included. The pure, doctested <code>answer.in_area(controls, area)</code> and <code>answer.submit_button(controls)</code> pick out the question's marks and the one Submit, so one tree read (0.4 to 2.5 s) serves both.</li>
+  <li>Measured: Chrome builds no page tree for a window that has been covered since it opened. With Jack at the PC, the test window opened behind his and stayed empty for 5 s, even with <code>--force-renderer-accessibility</code>. Brought to the front, all 14 controls appeared at once. That's why the flow activates the question window before every read.</li>
+  <li><code>WM_GETOBJECT</code>, a full read asking names and patterns, and a UIA focus listener did not wake a covered window.</li>
+  <li>Checked live on both platforms: Windows (<code>tests/debugging/page_controls_probe.py</code>) and Mac (probe <code>pagecontrols</code>) give the same 14 controls, groups and Submit.</li>
+</ul></aside>
+<p>Interface as first planned, the same on both layers: <code>controls_in(window, rect) -&gt; (controls, captcha)</code>.</p>
 <ul>
   <li><code>controls</code> is a list of the dicts described at the top of answer.py. Rects are in the units <code>plat.click</code> and the saved copy box already use: pixels on Windows, top-left points on a Mac. Pictures are in pixels, so <code>draw_marks</code> gets <code>scale</code> (1 on Windows, the display's backing scale on a Mac), and the fallback's OCR boxes are divided by that scale on the way back.</li>
   <li><code>captcha</code> is True when any element in the window has a name or class containing captcha, recaptcha or hcaptcha, or "I'm not a robot".</li>

@@ -354,3 +354,213 @@ def draw_marks(img, marks, origin, scale=1.0):
         draw.rounded_rectangle((x, y, x + side, y + side), radius=side // 4, fill=(21, 76, 145))  # BLUE_DEEP
         draw.text((x + side / 2, y + side / 2), str(mark["number"]), fill="white", font=font, anchor="mm")
     return out
+
+
+# ---- what the app needs between the screen and the rules above ----
+
+_GLYPHS = set("oO0○◯●◉□■☐☑☒©®°*•-–")  # a drawn circle or box that OCR reads as a character
+
+
+def clean_label(text):
+    """A label as OCR read it, without the drawn circle or box it often reads in front.
+
+    >>> clean_label("O Never"), clean_label("☐ Slack"), clean_label("Oak"), clean_label("o")
+    ('Never', 'Slack', 'Oak', 'o')
+    """
+    first, _, rest = text.strip().partition(" ")
+    return rest.strip() if first in _GLYPHS and rest.strip() else text.strip()
+
+
+def to_screen(lines, origin, scale=1.0):
+    """OCR line boxes (left, top, right, bottom, text) in picture pixels, as rect units on the
+    screen: origin is where the picture's top-left is, scale its pixels per unit.
+
+    >>> to_screen([(20, 40, 120, 60, "Yes")], origin=(100, 200), scale=2)
+    [(110, 220, 160, 230, 'Yes')]
+    """
+    x, y = origin
+    return [(x + round(left / scale), y + round(top / scale), x + round(right / scale), y + round(bottom / scale), text)
+            for left, top, right, bottom, text in lines]
+
+
+def ocr_marks(lines):
+    """The fallback when a page has no tree: each line OCR found (screen units) as a choice of
+    one, numbered. Lines with no letter or digit are left out.
+
+    >>> marks = ocr_marks([(30, 10, 200, 28, "How often?"), (40, 40, 120, 58, "O Never"), (40, 70, 90, 88, "•")])
+    >>> [(m["number"], m["kind"], m["label"], m["read"]) for m in marks]
+    [(1, 'one', 'How often?', True), (2, 'one', 'Never', True)]
+    """
+    return number_marks([{"kind": "one", "label": clean_label(text), "rect": (left, top, right, bottom),
+                          "group": None, "state": None, "read": True}
+                         for left, top, right, bottom, text in lines if re.search(r"[A-Za-z0-9]", text)])
+
+
+def label_band(mark, area, pad=6):
+    """Where an unlabeled control's words should be: its own row, from its right edge to the
+    area's, and pad more above and below (rect units). Kept to the row, so a small picture of it
+    holds no neighbour's words and OCR reads it without the squeeze a big sparse one gets.
+
+    >>> label_band({"rect": (132, 816, 145, 830)}, (100, 300, 700, 1000))
+    (145, 810, 700, 836)
+    """
+    left, top, right, bottom = mark["rect"]
+    return right, max(area[1], top - pad), area[2], min(area[3], bottom + pad)
+
+
+def first_words(lines):
+    """The words nearest the left of a band's lines: an unlabeled control's label.
+
+    >>> first_words([(300, 5, 360, 20, "Far"), (150, 4, 260, 21, "O Strongly agree")]), first_words([])
+    ('Strongly agree', '')
+    """
+    return clean_label(min(lines)[4]) if lines else ""
+
+
+def nearest_line(lines, label):
+    """The line that best reads as label, for a fresh look just before a click in the fallback,
+    or None when none reads close to it.
+
+    >>> lines = [(40, 30, 90, 46, "Never"), (40, 60, 160, 76, "Every day")]
+    >>> nearest_line(lines, "Every day")[1], nearest_line(lines, "Blue")
+    (60, None)
+    """
+    scored = [(_fit(label, line[4]), line) for line in lines]
+    best = max(scored, default=(0.0, None), key=lambda pair: pair[0])
+    return best[1] if best[0] >= 1.4 else None
+
+
+def click_point(mark):
+    """Where a mark is clicked: the middle of a control from the tree, the start of the words of
+    a choice OCR read (a label clicks its choice; the words may run on past the choice itself).
+
+    >>> click_point({"rect": (10, 20, 24, 34)}), click_point({"rect": (40, 60, 200, 80), "read": True})
+    ((17, 27), (46, 70))
+    """
+    left, top, right, bottom = mark["rect"]
+    if mark.get("read"):
+        return left + min(6, (right - left) // 4), (top + bottom) // 2
+    return (left + right) // 2, (top + bottom) // 2
+
+
+def same_controls(before, after):
+    """True when a fresh read of the question shows the same controls, in the same order, as the
+    one sent: same kinds, same names.
+
+    >>> one = lambda label, top: {"kind": "one", "label": label, "rect": (0, top, 9, top + 9)}
+    >>> same_controls([one("Yes", 0), one("No", 20)], [one("Yes", 5), one("No", 25)])
+    True
+    >>> same_controls([one("Yes", 0), one("No", 20)], [one("Yes", 0), one("Maybe", 20)])
+    False
+    """
+    return [(c["kind"], c["label"]) for c in before] == [(c["kind"], c["label"]) for c in after]
+
+
+class ReplyWait:
+    """When to read the chat window, from small pictures of it taken a second apart: once it has
+    changed since the question went in (more than MOVED of it), then held still (under STILL) for
+    STEADY pairs in a row, and only when it changed since the last read. An answer counts once two
+    reads in a row give the same one: a stream that pauses mid-word looks still to a thumbnail, and
+    half an answer line must never be taken for the whole.
+
+    >>> pic = lambda *values: ((len(values), 1), bytes(v for value in values for v in (value,) * 3))
+    >>> wait = ReplyWait(pic(0, 0, 0, 0))
+    >>> [wait.see(p) for p in (pic(0, 0, 0, 0), pic(0, 0, 0, 0), pic(0, 0, 0, 0))]  # nothing new yet
+    [False, False, False]
+    >>> [wait.see(p) for p in (pic(99, 0, 0, 0), pic(99, 99, 0, 0), pic(99, 99, 0, 0), pic(99, 99, 0, 0))]
+    [False, False, False, True]
+    >>> wait.read(pic(99, 99, 0, 0), None), wait.see(pic(99, 99, 0, 0))  # read, no answer: wait for news
+    (None, False)
+    >>> [wait.see(p) for p in (pic(99, 99, 99, 0), pic(99, 99, 99, 0), pic(99, 99, 99, 0))]
+    [False, False, True]
+    >>> wait.read(pic(99, 99, 99, 0), {"numbers": [3]}) is None  # the first read of it: once more
+    True
+    >>> wait.see(pic(99, 99, 99, 0)), wait.read(pic(99, 99, 99, 0), {"numbers": [3]})
+    (True, {'numbers': [3]})
+    """
+    MOVED, STILL, STEADY = 0.005, 0.002, 2
+
+    def __init__(self, first):
+        self.first = self.last = first
+        self.read_at, self.parsed, self.moved, self.steady = None, None, False, 0
+
+    def see(self, pic):
+        """Take the next picture: True when it's time to read the window."""
+        from .core import changed_fraction
+        self.moved = self.moved or changed_fraction(self.first, pic) > self.MOVED
+        self.steady = self.steady + 1 if changed_fraction(self.last, pic) < self.STILL else 0
+        self.last = pic
+        if not self.moved or self.steady < self.STEADY:
+            return False
+        return (self.read_at is None or self.parsed is not None
+                or changed_fraction(self.read_at, pic) >= self.STILL)
+
+    def read(self, pic, parsed):
+        """What reading pic gave (parse_reply's answer or None): the answer once two reads in a
+        row agree, else None."""
+        agreed = parsed is not None and parsed == self.parsed
+        self.read_at, self.parsed = pic, parsed
+        return parsed if agreed else None
+
+
+def gave_up(texts, code, seconds):
+    """Why the wait for the chat ended with no answer: texts, what the last read of its window
+    found, holds the code (whole) when an answer line came but wasn't read whole.
+
+    >>> gave_up(["k7qx 5: about twice a"], "k7qx", 120)
+    "The chat's answer didn't come through whole in 2 minutes. Nothing was clicked or typed."
+    >>> gave_up(["the code k-7-q-x"], "k7qx", 90)
+    "The chat hasn't answered in 90 seconds. Nothing was clicked or typed."
+    """
+    when = f"{seconds // 60} minutes" if seconds % 60 == 0 and seconds >= 120 else f"{seconds} seconds"
+    if any(re.search(rf"(?<![a-z0-9]){re.escape(code)}(?![a-z0-9])", t, re.IGNORECASE) for t in texts):
+        return f"The chat's answer didn't come through whole in {when}. Nothing was clicked or typed."
+    return f"The chat hasn't answered in {when}. Nothing was clicked or typed."
+
+
+def confirm(answer, picked, fresh):
+    """Why a fresh read after acting doesn't show the answer, or None: each picked choice is
+    selected or checked, a typed box holds the text. picked: the marks acted on; fresh: the
+    controls read after.
+
+    >>> radio = lambda label, on: {"kind": "one", "label": label, "rect": (0, 0, 9, 9), "state": on, "number": 3}
+    >>> confirm({"numbers": [3], "text": None}, [radio("Yes", False)], [radio("Yes", True)]) is None
+    True
+    >>> confirm({"numbers": [3], "text": None}, [radio("Yes", False)], [radio("Yes", False)])
+    "Clicked 3, but it doesn't show as chosen."
+    >>> box = {"kind": "text", "label": "Why", "rect": (0, 0, 99, 20), "state": "twice  a week", "number": 5}
+    >>> confirm({"numbers": [5], "text": "twice a week"}, [box], [box]) is None
+    True
+    >>> confirm({"numbers": [5], "text": "thrice"}, [box], [box])
+    "Typed into 5, but the box doesn't hold the chat's text. Check it."
+    """
+    for mark in picked:
+        same = [c for c in fresh if c["kind"] == mark["kind"] and c["label"] == mark["label"]]
+        if not same:
+            return f"Acted on {mark['number']}, but it's gone from the page now. Check it."
+        cx, cy = click_point(mark)
+        now = min(same, key=lambda c: abs(click_point(c)[0] - cx) + abs(click_point(c)[1] - cy))
+        if mark["kind"] == "text":
+            if " ".join(str(now.get("state") or "").split()) != " ".join(answer["text"].split()):
+                return f"Typed into {mark['number']}, but the box doesn't hold the chat's text. Check it."
+        elif now.get("state") is not True:
+            return f"Clicked {mark['number']}, but it doesn't show as chosen."
+    return None
+
+
+def done_words(answer, picked):
+    """What the status says when it worked.
+
+    >>> m = lambda n, label: {"number": n, "label": label}
+    >>> done_words({"numbers": [3], "text": None}, [m(3, "Strongly agree")])
+    'Picked 3, Strongly agree.'
+    >>> done_words({"numbers": [1, 4], "text": None}, [m(1, "Red"), m(4, "Blue")])
+    'Picked 1 and 4: Red, Blue.'
+    >>> done_words({"numbers": [5], "text": "twice a week"}, [m(5, "")])
+    'Typed the answer into 5.'
+    """
+    if answer["text"] is not None:
+        return f"Typed the answer into {picked[0]['number']}."
+    if len(picked) == 1:
+        return f"Picked {picked[0]['number']}, {picked[0]['label']}."
+    return f"Picked {_numbers([m['number'] for m in picked])}: {', '.join(m['label'] for m in picked)}."
