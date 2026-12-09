@@ -525,15 +525,20 @@ def probe_survey(say, seconds):
     if element is None:
         return
     controls = lambda rows: [r for r in rows if r["page"] and r["role"] != "AXStaticText"]  # noqa: E731
-    seen, rows = _ax_walk(element)
-    say(f"before AXEnhancedUserInterface: {seen} elements, {len(controls(rows))} page controls")
     was = _ax(app, "AXEnhancedUserInterface")
-    error = AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
-    say(f"AXEnhancedUserInterface was {was!r}, set to True: error {error}")
-    for wait in (1, 2):
+    for wait in (0, 1, 1, 1, 2):  # asking alone, without the setting: does Chrome switch its tree on?
         time.sleep(wait)
         seen, rows = _ax_walk(element)
-        say(f"after {wait} s more: {seen} elements, {len(controls(rows))} page controls")
+        say(f"without AXEnhancedUserInterface ({was!r}), {wait} s more: {seen} elements, "
+            f"{len(controls(rows))} page controls")
+    if not controls(rows):
+        error = AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+        say(f"set AXEnhancedUserInterface to True: error {error}")
+        for wait in (1, 2):
+            time.sleep(wait)
+            seen, rows = _ax_walk(element)
+            say(f"after {wait} s more: {seen} elements, {len(controls(rows))} page controls")
+    say(f"RESULT the tree came on without AXEnhancedUserInterface: {bool(controls(rows)) and _ax(app, 'AXEnhancedUserInterface') == was}")
     try:
         page = controls(rows)
         for row in page:
@@ -643,14 +648,20 @@ def probe_ocrboxes(say, seconds):
         say(f"{len(words)} words read")
         worst, compared = 0.0, 0
         for row in texts:
-            first = str(row["value"]).split()[0]
-            hit = next((w for w in words if w[0] == first), None)
-            if hit is None:
+            l, t, r, b = row["rect"]
+            if b - t > 30:  # text that wraps: its middle isn't its first line's
                 continue
+            first = str(row["value"]).split()[0]
+            same = [w for w in words if w[0] == first]
+            if not same:
+                continue
+            # the read word nearest where Accessibility puts the text: a tab title or another row can
+            # hold the same word
+            hit = min(same, key=lambda w: abs(left + w[1] / scale - l) + abs(top + (w[2] + w[4]) / 2 / scale - (t + b) / 2))
             word_left = left + hit[1] / scale
             word_middle = top + (hit[2] + hit[4]) / 2 / scale
-            miss_x = word_left - row["rect"][0]
-            miss_y = word_middle - (row["rect"][1] + row["rect"][3]) / 2
+            miss_x = word_left - l
+            miss_y = word_middle - (t + b) / 2
             compared += 1
             worst = max(worst, abs(miss_x), abs(miss_y))
             say(f"  {first!r}: off by x {miss_x:+.1f}, y {miss_y:+.1f} points")
