@@ -33,6 +33,10 @@ def test_update_doctests():
     _run("snipper.update")
 
 
+def test_answer_doctests():
+    _run("snipper.answer")
+
+
 @pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
 def test_app_doctests():
     _run("snipper.app")
