@@ -303,7 +303,7 @@ def answer_on_page(root, app, window, say):
         right = 0
 
         def area_of(labels):
-            rects = [c["rect"] for c in page if c["kind"] != "button"
+            rects = [c["rect"] for c in page if c["kind"] in ("one", "many", "text")
                      and (c["label"] in labels or (not labels and c["label"] == ""))]
             return window["rect"][0] + 12, min(r[1] for r in rects) - 45, window["rect"][2] - 40, max(
                 r[3] for r in rects) + 12
@@ -322,7 +322,7 @@ def answer_on_page(root, app, window, say):
             pump(0.4)
             now, _ = plat.page_controls(window)
             say(f"{name}: {app.status.get()}")
-            return {c["label"]: c["state"] for c in now if c["kind"] != "button"}, now
+            return {c["label"]: c["state"] for c in now if c["kind"] in ("one", "many", "text")}, now
 
         app.confirm = lambda question: True  # the stand-in chat isn't an AI chat it knows
 

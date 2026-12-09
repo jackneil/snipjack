@@ -60,7 +60,7 @@ class AnswerRun:
         self.wait = self.deadline = None
         self.texts, self.reads, self.got = [], 0, None
         self.fresh, self.picked, self.clear, self.steps, self.done_steps = [], [], [], [], []
-        self.near_before = self.back = self.acting_since = self.quiet_by = None
+        self.near_before = self.back = self.acting_since = self.quiet_by = self.read_at = None
         self.typed = False
         self.on_sent = lambda pasted: self.guarded(lambda: self.sent_off(pasted))
 
@@ -78,14 +78,14 @@ class AnswerRun:
         try:
             step()
         except (core.OcrUnavailable, core.PermissionNeeded) as reason:
-            self.end(f"Didn't answer: {reason}", alert=True, note=type(reason).__name__)
+            self.end(f"Didn't answer: {reason}" + self.so_far(), alert=True, note=type(reason).__name__)
         except OSError:
             log.error(traceback.format_exc())
             self.end("Didn't answer: the screen or the clipboard couldn't be used just now (is the screen "
-                     "locked?). Try again.", alert=True, note="OSError, traceback above")
+                     "locked?). Try again." + self.so_far(), alert=True, note="OSError, traceback above")
         except Exception:
             log.error(traceback.format_exc())
-            self.end(self.went_wrong, alert=True, note="error, traceback above")
+            self.end(self.went_wrong + self.so_far(), alert=True, note="error, traceback above")
 
     def work(self, read, then):
         """read() on a worker thread, then then(its result) on the Tk thread; dropped if the run has
@@ -104,7 +104,7 @@ class AnswerRun:
         def poll():
             if worker.is_alive():
                 if time.monotonic() > give_up:
-                    return self.end("Didn't answer: reading the screen took too long.", alert=True)
+                    return self.end("Didn't answer: reading the screen took too long." + self.so_far(), alert=True)
                 self.later(POLL_MS, poll)
             elif "error" in got:
                 raise got["error"]
@@ -220,11 +220,15 @@ class AnswerRun:
         if self.question["id"] == self.chat["id"]:
             return self.end("The chat's window is over what it copies, or holds the question in another tab. Move "
                             "the chat off the question, or put the question in a window of its own.", alert=True)
-        if not core.is_ai_chat(target) and not app.confirm(
+        # the window as it is now: a browser window picked on a ChatGPT tab may show Slack by now
+        known = core.is_ai_chat(target) and core.is_ai_chat(dict(target, title=self.chat.get("title")))
+        if not known and not app.confirm(
                 f"Answer it sends the question to {core.window_words(self.chat)} and presses Enter there, as if "
                 "sending a chat message. Is that an AI chat you want to ask?"):
             return self.end("Didn't answer: the paste spot isn't a chat to ask.", note="not sent: not an AI chat")
-        log.info(f"answer: started, a {picked.kind} pick, the chat {'known' if core.is_ai_chat(target) else 'confirmed'}")
+        if self.ended:  # stopped while the question was up
+            return
+        log.info(f"answer: started, a {picked.kind} pick, the chat {'known' if known else 'confirmed'}")
         self.say("Answer it: reading the question...")
         self.hide()
         self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
@@ -415,14 +419,19 @@ class AnswerRun:
 
     def when_quiet(self, then, again=None, waited=False):
         """then(), once no one has touched the keyboard or mouse for QUIET_S; again() instead when
-        it had to wait (what it read before may have scrolled since). The run ends when that hasn't
-        happened by self.quiet_by."""
+        it had to wait, or someone touched them since self.read_at (what was read may have
+        scrolled since). The run ends when that hasn't settled by self.quiet_by."""
         app = self.app
-        busy = plat.modifiers_down() or plat.buttons_down() or not core.person_idle(
-            app.idle(), time.monotonic(), QUIET_S, plat.last_injected())
+        idle, now, injected = app.idle(), time.monotonic(), plat.last_injected()
+        busy = plat.modifiers_down() or plat.buttons_down() or not core.person_idle(idle, now, QUIET_S, injected)
         if not busy:
-            return (again if waited and again is not None else then)()
-        if time.monotonic() < self.quiet_by:
+            # input while the page was being read (a scroll, say) makes what was read stale too
+            stale = waited or (self.read_at is not None and core.person_touched(idle, now, self.read_at, injected))
+            if not stale or again is None:
+                return then()
+            if now < self.quiet_by:
+                return again()
+        elif now < self.quiet_by:
             self.say("Answer it: waiting for the keyboard and mouse to be still...")
             return self.later(250, lambda: self.when_quiet(then, again, waited=True))
         self.end("You were using the keyboard or mouse, so it didn't click." + self.stop_words("to try again"),
@@ -440,6 +449,7 @@ class AnswerRun:
         self.later(HIDE_MS, self.recheck_picture)
 
     def recheck_picture(self):
+        self.read_at = time.monotonic()
         self.area = self.where()
         now = plat.grab(self.area)
         moved = core.changed_fraction(core.thumbnail(self.sent, SAME_THUMB), core.thumbnail(now, SAME_THUMB))
@@ -511,6 +521,9 @@ class AnswerRun:
                 if line is None:
                     return self.end(f"Couldn't find {mark['number']} ('{mark['label']}') again on the screen. "
                                     "Nothing was clicked.", alert=True, note=f"choice {mark['number']} not found again")
+                why = self.input_problem()  # the read took a moment: anything since then stops it too
+                if why:
+                    return self.end(why + self.so_far(), alert=True)
                 again = dict(mark, rect=line[:4])
                 self.near_before = (self.crop(img, self.around(again)), again)
                 self.click(again, index)

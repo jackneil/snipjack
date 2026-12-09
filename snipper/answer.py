@@ -121,16 +121,19 @@ def in_area(controls, area):
 
 
 def outside(controls, area):
-    """How many of a page's choices and boxes to type in lie outside area: other questions, most
-    likely, which Submit would send unanswered.
+    """How many of a page's choices and boxes to type in lie outside area, counting those
+    scrolled out of view (kind "hidden"): other questions, most likely, which Submit would send
+    unanswered.
 
     >>> page = [{"kind": "one", "label": "Yes", "rect": (10, 10, 20, 20)},
     ...         {"kind": "button", "label": "Submit", "rect": (10, 400, 60, 420)},
     ...         {"kind": "text", "label": "Why", "rect": (10, 300, 200, 320)}]
     >>> outside(page, (0, 0, 200, 100)), outside(page, (0, 0, 400, 400))
     (1, 0)
+    >>> outside(page + [{"kind": "hidden", "label": "", "rect": (10, -900, 20, -890)}], (0, 0, 400, 400))
+    1
     """
-    return sum(c["kind"] in ("one", "many", "text") for c in controls) - len(in_area(controls, area))
+    return sum(c["kind"] in ("one", "many", "text", "hidden") for c in controls) - len(in_area(controls, area))
 
 
 def submit_button(controls):

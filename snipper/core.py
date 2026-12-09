@@ -1576,8 +1576,8 @@ def join_lines(lines):
     return "\n".join(text for _top, _left, text in sorted(lines, key=lambda line: (line[0], line[1])))
 
 
-_CAPTCHA_WORDS = ("captcha", "not a robot", "security challenge", "verify you are human", "verifying you are human",
-                  "are you human", "i am human", "human verification", "turnstile", "funcaptcha", "arkose", "geetest")
+_CAPTCHA_WORDS = ("captcha", "not a robot", "cloudflare security challenge", "verify you are human",
+                  "verifying you are human", "human verification", "funcaptcha", "arkose", "geetest")
 
 
 def names_captcha(text):
@@ -1590,6 +1590,8 @@ def names_captcha(text):
     >>> [names_captcha(t) for t in ("Widget containing a Cloudflare security challenge", "Verify you are human",
     ...                             "Verifying you are human. This may take a few seconds.", "Verify your email")]
     [True, True, True, False]
+    >>> [names_captcha(t) for t in ("What is your team's biggest security challenge?", "Are you human resources staff?")]
+    [False, False]
     """
     low = str(text or "").lower()
     return any(word in low for word in _CAPTCHA_WORDS)

@@ -1287,7 +1287,9 @@ def page_controls(window):
     bool, a text box's text). captcha lists the rects of what on the page names a CAPTCHA
     (core.names_captcha), so the caller can tell whether one is in its area. Only controls that
     are enabled, on screen, with their middle in the page's own box (a control scrolled half out
-    of view can lie over the browser's toolbar), count; password boxes never do. ([], []) when the
+    of view can lie over the browser's toolbar), count; password boxes never do. A choice or box
+    scrolled out of view comes as kind "hidden", which nothing numbers or clicks but which keeps
+    Submit from being pressed with it unanswered. ([], []) when the
     window shows no page or the tree can't be read (logged). A browser switches its tree on when something first asks and fills
     it in a second or two later (measured on Chrome and Edge), so a page with nothing on it is asked
     again for up to 5 seconds. Bring the window to the front first: Chrome builds no page tree for a
@@ -1370,13 +1372,14 @@ def _uia_controls(UIA, auto, document):
         rect = (box.left, box.top, box.right, box.bottom)
         if named_captcha:
             captcha.append(rect)
-        if kind is None or element.CurrentIsOffscreen or not element.CurrentIsEnabled:
+        if kind is None or not element.CurrentIsEnabled or (kind == "text" and element.CurrentIsPassword):
+            continue
+        middle = ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
+        if element.CurrentIsOffscreen or not core.on_monitors(middle, [page_box]):
+            if kind != "button":  # scrolled out of view: Submit would send it unanswered
+                controls.append({"kind": "hidden", "label": "", "rect": rect, "group": None, "state": None})
             continue
         if box.right <= box.left or box.bottom <= box.top:
-            continue
-        if not core.on_monitors(((box.left + box.right) // 2, (box.top + box.bottom) // 2), [page_box]):
-            continue
-        if kind == "text" and element.CurrentIsPassword:
             continue
         controls.append({"kind": kind, "label": name, "rect": rect,
                          "group": _uia_group(walker, element) if kind == "one" else None,

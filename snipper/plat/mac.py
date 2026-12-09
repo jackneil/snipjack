@@ -974,10 +974,15 @@ def _ax_page(window_element, limit=5000):
                 group = name
             kind = _AX_KINDS.get(role)
             box = _ax_box(element) if kind or named_captcha else None
-            if named_captcha and box is not None:
-                captcha.append(box)
+            if named_captcha:
+                captcha.append(box if box is not None else page)  # no place given: count it as the whole page
+            if kind == "text" and _ax_get(element, "AXSubrole") == "AXSecureTextField":
+                kind = None  # a password box: never filled in
             seen_now = box is not None and core.on_monitors(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), [page])
-            if kind and seen_now and box[2] > box[0] and box[3] > box[1] and _ax_get(element, "AXEnabled") is not False:
+            enabled = _ax_get(element, "AXEnabled") is not False
+            if kind and kind != "button" and enabled and box is not None and not seen_now:
+                controls.append({"kind": "hidden", "label": "", "rect": box, "group": None, "state": None})
+            if kind and seen_now and box[2] > box[0] and box[3] > box[1] and enabled:
                 value = _ax_get(element, "AXValue")
                 state = str(value or "") if kind == "text" else (bool(value) if kind != "button" else None)
                 controls.append({"kind": kind, "label": name, "rect": box, "group": group if kind == "one" else None,
@@ -995,7 +1000,8 @@ def page_controls(window):
     """(controls, captcha) of the web page window shows, read through Accessibility, with the same
     contract as on Windows: radio buttons ("one"), check boxes ("many"), text boxes ("text") and
     buttons ("button"), each a dict of kind, label, rect (top-left points, as click takes), group
-    and state; captcha lists the rects of what on the page names a CAPTCHA. ([], []) when there's
+    and state; choices and boxes scrolled out of view come as kind "hidden", and password boxes
+    not at all; captcha lists the rects of what on the page names a CAPTCHA. ([], []) when there's
     no page, or nothing on it to read (logged when the read failed).
 
     Chrome builds its page tree only once AXEnhancedUserInterface is set on it: measured, it stays
