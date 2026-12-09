@@ -31,7 +31,8 @@ WATCH_ICON_FILE = "snipper-watch.ico"
 HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch", "answer")
 ACTIVE_HOTKEYS = HOTKEY_ACTIONS
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
-                   "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w", "answer": "ctrl+alt+q"}
+                   "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w",
+                   "answer": "ctrl+alt+shift+q"}  # not Ctrl+Alt+Q: that's AltGr+Q, the @ on a German keyboard
 ACTION_NAMES = {"pick": "Pick what to copy", "again": "Copy again", "paste": "Copy and paste now",
                 "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes",
                 "answer": "Answer it"}
@@ -521,7 +522,7 @@ def tray_menu(hotkeys, watching=False, versions=(), answering=False):
     ('Copy again\\tCtrl+Alt+C', 'again')
     ('Copy as text\\tCtrl+Alt+T', 'text')
     ('Watch for changes\\tCtrl+Alt+W', 'watch')
-    ('Answer it\\tCtrl+Alt+Q', 'answer')
+    ('Answer it\\tCtrl+Alt+Shift+Q', 'answer')
     ('Pick what to copy\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
@@ -1254,6 +1255,30 @@ def guess_paste_kind(target):
     return None
 
 
+_AI_CHAT_APPS = {"chatgpt.exe", "claude.exe", "com.openai.chat", "com.anthropic.claudefordesktop"}
+_AI_CHAT_PAGES = ("ChatGPT", "Claude")
+
+
+def is_ai_chat(target):
+    """True when a paste spot's window is an AI chat SnipJack knows (ChatGPT or Claude, the app or
+    the site): Answer it sends a question there without asking. Anywhere else (a chat with people,
+    a document) it asks first, since it presses Enter.
+
+    >>> is_ai_chat({"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "Survey help - ChatGPT - Google Chrome"})
+    True
+    >>> is_ai_chat({"exe": "Claude.exe", "cls": "x", "title": "Claude"}), is_ai_chat({"exe": "slack.exe", "title": "general"})
+    (True, False)
+    >>> is_ai_chat({"exe": "chrome.exe", "title": "general - Slack - Google Chrome"}), is_ai_chat(None)
+    (False, False)
+    """
+    if not isinstance(target, dict):
+        return False
+    app = {str(target.get("exe") or "").lower(), str(target.get("cls") or "").lower()}
+    if app & _BROWSERS:
+        return _site(str(target.get("title") or "")) in _AI_CHAT_PAGES
+    return bool(app & _AI_CHAT_APPS)
+
+
 def kind_for_new_spot(before, after):
     """The paste choice picking a new paste spot sets, or None to keep the one there is: the new
     spot's guess, unless the old spot's app guessed the same, so a choice made on purpose for a
@@ -1551,14 +1576,23 @@ def join_lines(lines):
     return "\n".join(text for _top, _left, text in sorted(lines, key=lambda line: (line[0], line[1])))
 
 
+_CAPTCHA_WORDS = ("captcha", "not a robot", "security challenge", "verify you are human", "verifying you are human",
+                  "are you human", "i am human", "human verification", "turnstile", "funcaptcha", "arkose", "geetest")
+
+
 def names_captcha(text):
-    """Does a name on a web page say it's a CAPTCHA? Answer it stops for those and never tries one.
+    """Does a name on a web page say it's a CAPTCHA or a check that a person is there? Answer it
+    stops for those and never tries one. Cloudflare's Turnstile names itself "Widget containing a
+    Cloudflare security challenge" and its box "Verify you are human".
 
     >>> [names_captcha(t) for t in ("reCAPTCHA", "I’m not a robot", "hCaptcha challenge", "Capture settings")]
     [True, True, True, False]
+    >>> [names_captcha(t) for t in ("Widget containing a Cloudflare security challenge", "Verify you are human",
+    ...                             "Verifying you are human. This may take a few seconds.", "Verify your email")]
+    [True, True, True, False]
     """
     low = str(text or "").lower()
-    return "captcha" in low or "not a robot" in low
+    return any(word in low for word in _CAPTCHA_WORDS)
 
 
 def unrotate(words, angle, width, height):

@@ -186,12 +186,13 @@ def _smoke_checks():
     root.destroy()
     app.tls_context()
     core.icon_image(16)  # the icon's picture shipped inside the app (the tray and the window need it)
+    plat.uia_ready()  # what Answer it reads a page's controls through (UI Automation on Windows)
 
 
 def smoke(out=None, checks=_smoke_checks):
     """--smoke, for a build: Tk, the platform layer and the app load, a hidden Tk window opens and
-    closes, the TLS settings build from the certificates that ship inside the app, and the icon's
-    picture inside the app opens. Reports ok
+    closes, the TLS settings build from the certificates that ship inside the app, the icon's
+    picture inside the app opens, and (on Windows) UI Automation's module loads. Reports ok
     and returns 0, or FAIL with the traceback and returns 1. It never lets the error escape: a
     windowed app would put up a dialog and a CI run would hang on it. With out, the report goes
     to that file (the built app has no console).

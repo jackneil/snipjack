@@ -241,7 +241,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1284,9 +1284,11 @@ def page_controls(window):
     radio buttons ("one"), check boxes ("many"), text boxes ("text") and buttons ("button"), each a
     dict of kind, label, rect (screen pixels, as click takes), group (for a radio, the name of the
     nearest named group around it, None when there's none) and state (selected or checked as a
-    bool, a text box's text). captcha is True when anything on the page names a CAPTCHA. Only
-    controls that are on screen and enabled count. ([], False) when the window shows no page or the
-    tree can't be read (logged). A browser switches its tree on when something first asks and fills
+    bool, a text box's text). captcha lists the rects of what on the page names a CAPTCHA
+    (core.names_captcha), so the caller can tell whether one is in its area. Only controls that
+    are enabled, on screen, with their middle in the page's own box (a control scrolled half out
+    of view can lie over the browser's toolbar), count; password boxes never do. ([], []) when the
+    window shows no page or the tree can't be read (logged). A browser switches its tree on when something first asks and fills
     it in a second or two later (measured on Chrome and Edge), so a page with nothing on it is asked
     again for up to 5 seconds. Bring the window to the front first: Chrome builds no page tree for a
     window that has been covered since it opened (measured: none in 5 seconds behind another window,
@@ -1296,7 +1298,7 @@ def page_controls(window):
     >>> root = tk.Tk()
     >>> root.update()
     >>> page_controls({"id": int(root.wm_frame(), 16)})
-    ([], False)
+    ([], [])
     >>> root.destroy()
     """
     done = {}
@@ -1305,11 +1307,22 @@ def page_controls(window):
         try:
             done["value"] = _uia_page(window["id"])
         except Exception:
-            log.info("the page's controls couldn't be read: " + traceback.format_exc().strip().splitlines()[-1])
+            log.warning("the page's controls couldn't be read:\n" + traceback.format_exc())
     worker = threading.Thread(target=work, name="snipper-uia", daemon=True)
     worker.start()
     worker.join(20)
-    return done.get("value", ([], False))
+    if worker.is_alive():
+        log.warning("the page's controls weren't read in 20 seconds")
+    return done.get("value", ([], []))
+
+
+def uia_ready():
+    """For the build's smoke check: comtypes makes (or finds) and loads UI Automation's module,
+    which Answer it reads pages through. A frozen app has no comtypes.gen of its own, so this is
+    the one place a build shows it can."""
+    import comtypes.client
+    comtypes.client.GetModule("UIAutomationCore.dll")
+    from comtypes.gen import UIAutomationClient  # noqa: F401
 
 
 def _uia_page(hwnd):
@@ -1329,7 +1342,7 @@ def _uia_page(hwnd):
         end = time.monotonic() + 5  # the first question switches the browser's tree on; it fills in after
         while True:
             document = root.FindFirst(UIA.TreeScope_Descendants, is_document)
-            controls, captcha = _uia_controls(UIA, auto, document) if document else ([], False)
+            controls, captcha = _uia_controls(UIA, auto, document) if document else ([], [])
             if controls or captcha or time.monotonic() > end:
                 return controls, captcha
             time.sleep(0.5)
@@ -1341,18 +1354,31 @@ def _uia_page(hwnd):
 def _uia_controls(UIA, auto, document):
     every = document.FindAll(UIA.TreeScope_Descendants, auto.CreateTrueCondition())
     walker = auto.ControlViewWalker
-    controls, captcha = [], False
+    page = document.CurrentBoundingRectangle
+    page_box = (page.left, page.top, page.right, page.bottom)
+    controls, captcha = [], []
+    if every.Length > 5000:
+        log.warning(f"the page has {every.Length} elements: only the first 5000 were read")
     for index in range(min(every.Length, 5000)):
         element = every.GetElement(index)
         name = element.CurrentName or ""
-        captcha = captcha or core.names_captcha(name)
         kind = _UIA_KINDS.get(element.CurrentControlType)
-        if kind is None or element.CurrentIsOffscreen or not element.CurrentIsEnabled:
+        named_captcha = core.names_captcha(name)
+        if kind is None and not named_captcha:
             continue
         box = element.CurrentBoundingRectangle
+        rect = (box.left, box.top, box.right, box.bottom)
+        if named_captcha:
+            captcha.append(rect)
+        if kind is None or element.CurrentIsOffscreen or not element.CurrentIsEnabled:
+            continue
         if box.right <= box.left or box.bottom <= box.top:
             continue
-        controls.append({"kind": kind, "label": name, "rect": (box.left, box.top, box.right, box.bottom),
+        if not core.on_monitors(((box.left + box.right) // 2, (box.top + box.bottom) // 2), [page_box]):
+            continue
+        if kind == "text" and element.CurrentIsPassword:
+            continue
+        controls.append({"kind": kind, "label": name, "rect": rect,
                          "group": _uia_group(walker, element) if kind == "one" else None,
                          "state": _uia_state(UIA, element, kind)})
     return controls, captcha

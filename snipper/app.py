@@ -1461,9 +1461,9 @@ class App:
                     self.answering.end(WENT_WRONG, alert=True)
             return
         if action in ("watch", "paste") and self.answering is not None:
-            key = core.display_hotkey_or_off(self.settings()["hotkeys"].get("answer"))
             plat.beep()
-            self.status.set(f"Answer it is running: press {key} to stop it first.")
+            self.status.set("Answer it is running." + (self.answering.stop_words("to stop it first")
+                                                       or " Stop it from the tray menu first."))
             return
         if action == "watch" and self.capture is None:  # stopping must work even mid-send
             try:
@@ -2787,9 +2787,10 @@ class App:
         look.check(f, "Answer it presses Submit after", self.answer_submit_var, self.save_answer_options).grid(
             row=9, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
         look.words(f, kind="small", fg=ui.MUTED, wrap=wrap - px(60),
-                   text="Answer it sends the question to the chat, then clicks the choice it names. Submit is "
-                        "pressed only when this is on and the page has one Submit, Next, Continue, Done or "
-                        "Finish button, never after a typed answer.").grid(row=10, column=1, columnspan=2, sticky="w")
+                   text="Answer it sends the question to the chat you picked as the paste spot (ChatGPT, say), "
+                        "then clicks the choice it names. Submit is pressed only when this is on and the page has "
+                        "one Submit, Next, Continue, Done or Finish button, never after a typed answer."
+                   ).grid(row=10, column=1, columnspan=2, sticky="w")
 
     def _tab_shortcuts(self, f, wrap):
         px, look = self.px, self.look

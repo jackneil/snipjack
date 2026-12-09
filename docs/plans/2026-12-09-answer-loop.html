@@ -107,7 +107,7 @@
       <li>The wait is over when that read parses as a whole answer (<code>answer.parse_reply</code> on lines built from <code>ocr_words</code> boxes, given the numbers of the text boxes). If it doesn't, the grabbing goes on, and it reads again after the next change settles.</li>
       <li>It gives up after 120 seconds ("The chat hasn't answered in 2 minutes").</li>
       <li>The user may use the mouse and keyboard freely while it waits, for example to read the chat.</li>
-      <li>While it runs, Copy and paste now and Watch refuse to start ("Answer it is running: press Ctrl+Alt+Q to stop it"), and Answer it refuses to start while a Watch is on.</li>
+      <li>While it runs, Copy and paste now and Watch refuse to start ("Answer it is running. Press Ctrl+Alt+Shift+Q to stop it first."), and Answer it refuses to start while a Watch is on.</li>
     </ul></li>
   <li><b>Bring the question back and check before acting.</b>
     <ul>
@@ -155,7 +155,7 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
 <h2 id="files">Files</h2>
 <table><thead><tr><th>File</th><th>Change</th></tr></thead><tbody>
 <tr><td><code>snipper/answer.py</code></td><td>New. Pure logic with doctests: code, message, numbering, stops, reply parsing, checks, marks drawing.</td></tr>
-<tr><td><code>snipper/core.py</code></td><td>The <code>answer</code> hotkey (<code>ctrl+alt+q</code>) and action name, <code>settings["answer"] = {"submit": False}</code> in defaults and normalize, and <code>word_boxes(lines, factor)</code>, the shared mapping from reader coordinates to picture coordinates.</td></tr>
+<tr><td><code>snipper/core.py</code></td><td>The <code>answer</code> hotkey (<code>ctrl+alt+shift+q</code>) and action name, <code>settings["answer"] = {"submit": False}</code> in defaults and normalize, and <code>word_boxes(lines, factor)</code>, the shared mapping from reader coordinates to picture coordinates.</td></tr>
 <tr><td><code>snipper/plat/win.py</code>, <code>snipper/plat/mac.py</code></td><td><code>ocr_words(img)</code> and <code>controls_in(window, rect)</code>, in <code>__all__</code> of both (the parity test enforces that).</td></tr>
 <tr><td><code>snipper/app.py</code></td><td>The <code>answer</code> action and its run (Tk timer steps like the paste job, with OCR on a polled worker thread), the Snip tab button, the Settings checkbox, and the Shortcuts row (automatic from the hotkey tables).</td></tr>
 <tr><td><code>snipper/selftest.py</code></td><td>Section <code>answer</code>: a fake survey window and a fake chat window, end to end.</td></tr>
@@ -670,7 +670,7 @@ def draw_marks(img, marks, origin, scale=1.0):
   <li>The clipboard after a run holds the numbered picture, as after any paste. That is what "the clipboard is back" means in M5.</li>
 </ul></aside>
 <ul class="tasks">
-  <li><input type="checkbox" disabled> core: <code>DEFAULT_HOTKEYS["answer"] = "ctrl+alt+q"</code>, <code>ACTION_NAMES["answer"] = "Answer it"</code>, <code>settings["answer"] = {"submit": False}</code> in defaults and <code>normalize</code> (a junk value becomes the default). Extend the existing doctests that list hotkeys and the tray menu.</li>
+  <li><input type="checkbox" disabled> core: <code>DEFAULT_HOTKEYS["answer"] = "ctrl+alt+shift+q"</code>, <code>ACTION_NAMES["answer"] = "Answer it"</code>, <code>settings["answer"] = {"submit": False}</code> in defaults and <code>normalize</code> (a junk value becomes the default). Extend the existing doctests that list hotkeys and the tray menu.</li>
   <li><input type="checkbox" disabled> Before M4: PR #20 (the Settings height fix) is merged, and this branch is rebased on it. Otherwise the 200% check starts at 1375 px and fails for a reason that isn't this work. Move <code>measure_tabs.py</code> from the scratchpad into <code>tests/debugging/</code>.</li>
   <li><input type="checkbox" disabled> app: <code>run("answer")</code> starts an answer job made of Tk timer steps, as the paste job is (<code>job.timers</code>, cancelled on stop). It never blocks the Tk loop, so the shortcuts stay live. It reuses <code>_copies_from</code>, <code>_paste_window</code>'s window finding, the paste job for the send (its clipboard save and restore come with it), <code>plat.activate</code> and <code>plat.click(expect=)</code>. Pressing the shortcut again stops it, as with Watch. Each step updates the status line ("Asking the chat...", "Waiting for its answer, 12 s", "Picked 3, Strongly agree").</li>
   <li><input type="checkbox" disabled> Snip tab: an "Answer it" button in the row of Copy again, Copy as text and Watch for changes, which becomes four across. Re-run <code>tests/debugging/measure_tabs.py</code>: 200% must stay at or under 1360 px tall, and the self-test window-size check stays green.</li>
@@ -713,6 +713,18 @@ def draw_marks(img, marks, origin, scale=1.0):
 </ul>
 
 <h2 id="m6">M6: README, gate, review, PR</h2>
+<aside class="callout"><strong>As built (2026-12-09), after the review:</strong> six reviewers and a pre-mortem found these, all fixed in one pass.
+<ul>
+  <li>It asks before sending to a paste spot that isn't ChatGPT or Claude, since it presses Enter there (a Slack or Notepad spot would have got the question).</li>
+  <li>The shortcut is Ctrl+Alt+Shift+Q: Ctrl+Alt+Q is AltGr+Q, the @ on a German keyboard.</li>
+  <li>It waits for the keyboard and mouse to be still before the question comes forward, and reads the page again if it had to wait. It checks for held keys, the window in front and someone's input before every click and key, and checks the clipboard before the typed paste.</li>
+  <li>Submit is pressed only when the page has no choices or boxes outside the area (it would have sent the other questions blank), and not when a CAPTCHA is on the page.</li>
+  <li>Pick-several clears the boxes in the question it didn't name, and confirms they're clear.</li>
+  <li>The CAPTCHA stop counts only what's in the area, and also knows Turnstile and "verify you are human". The OCR fallback runs only for an area pick, also when the page has controls but none in the area, and never offers a line that's only a button's word. Password boxes are never read as choices.</li>
+  <li>No text reader, a permission off, or a locked screen end with their own words instead of "Something went wrong". A read that hangs ends after 40 s. The log holds numbers and kinds, never the page's or the chat's words.</li>
+  <li>The build's smoke check now loads UI Automation's module through comtypes.</li>
+  <li>Self-test: 18 of 18. The Chrome probe: 5 of 5, its Submit case now declining with the page's 9 other controls named.</li>
+</ul></aside>
 <ul class="tasks">
   <li><input type="checkbox" disabled> README: what "Answer it" does, the set-up (copy area around the question, paste spot in a chat), the reply line it looks for, what stops it, and the auto-submit setting being off by default. No em-dashes.</li>
   <li><input type="checkbox" disabled> The gate, once, at the end: the full unit suite plus the full self-test on Windows (both halves), with the Mac probes from M5. Then <code>/dcr</code> at LARGE.</li>

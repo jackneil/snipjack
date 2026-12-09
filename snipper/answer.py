@@ -120,6 +120,19 @@ def in_area(controls, area):
     return number_marks([c for c in controls if c["kind"] in ("one", "many", "text") and inside(c["rect"])])
 
 
+def outside(controls, area):
+    """How many of a page's choices and boxes to type in lie outside area: other questions, most
+    likely, which Submit would send unanswered.
+
+    >>> page = [{"kind": "one", "label": "Yes", "rect": (10, 10, 20, 20)},
+    ...         {"kind": "button", "label": "Submit", "rect": (10, 400, 60, 420)},
+    ...         {"kind": "text", "label": "Why", "rect": (10, 300, 200, 320)}]
+    >>> outside(page, (0, 0, 200, 100)), outside(page, (0, 0, 400, 400))
+    (1, 0)
+    """
+    return sum(c["kind"] in ("one", "many", "text") for c in controls) - len(in_area(controls, area))
+
+
 def submit_button(controls):
     """The page's one Submit button: a button whose whole name, apart from case and arrows, is
     Submit, Next, Continue, Done or Finish. None when there are none or more than one, so "Continue
@@ -137,7 +150,7 @@ def submit_button(controls):
     return found[0] if len(found) == 1 else None
 
 
-def parse_reply(lines, code, boxes=()):
+def parse_reply(lines, code, boxes=(), count=None):
     """The chat's answer, read from the lines OCR found in its window, or None while there's no
     whole one. lines: (top, left, text), built from word boxes so a line never spans two columns;
     boxes: the numbers of the boxes to type in. The last answer line wins. After a box's number, a
@@ -146,7 +159,9 @@ def parse_reply(lines, code, boxes=()):
     read as the bar (chats write it either way), and OCR often reads | as l, I, 1, ! or /, so those
     count too. OCR also drops the space after the code now and then (measured: 4 of 40 random
     codes, each time with the bar read as 1), and the code's four letters are known, so a number
-    may follow it directly.
+    may follow it directly. It can glue the bar to the number too ("2 |" read as "21"): given
+    count, the number of choices, a last number past it that ends in 1, with no bar after, is read
+    as the number before the 1 and the bar.
 
     >>> parse_reply([(10, 5, "Thinking it over."), (30, 5, "k7qx 3 | Strongly agree")], "k7qx")
     {'numbers': [3], 'words': 'Strongly agree', 'text': None}
@@ -154,6 +169,10 @@ def parse_reply(lines, code, boxes=()):
     {'numbers': [1, 4], 'words': 'Red, Blue', 'text': None}
     >>> parse_reply([(10, 5, "t76k2 1 Blue")], "t76k")  # as read: no space, and the bar as 1
     {'numbers': [2], 'words': 'Blue', 'text': None}
+    >>> parse_reply([(10, 5, "k7qx 21 Blue")], "k7qx", count=3)["numbers"]  # "2 |", glued
+    [2]
+    >>> parse_reply([(10, 5, "k7qx 21 | Blue")], "k7qx", count=3)["numbers"]  # a bar: 21 it is
+    [21]
     >>> parse_reply([(10, 5, "k7qx 3: Strongly agree")], "k7qx", boxes=(5,))
     {'numbers': [3], 'words': 'Strongly agree', 'text': None}
     >>> parse_reply([(10, 5, "k7qx 2 | Old"), (30, 5, "k7qx 3 | New")], "k7qx")["numbers"]
@@ -172,7 +191,7 @@ def parse_reply(lines, code, boxes=()):
     True
     """
     lines = sorted(lines)
-    start = re.compile(rf"(?<![a-z0-9]){re.escape(code)}\s*(\d+(?:\s*,\s*\d+)*)\s*(?:(:)|[|!/]|[lI1](?=\s))?\s*(.*?)\s*$",
+    start = re.compile(rf"(?<![a-z0-9]){re.escape(code)}\s*(\d+(?:\s*,\s*\d+)*)\s*(?:(:)|([|!/]|[lI1](?=\s)))?\s*(.*?)\s*$",
                        re.IGNORECASE)
     end = re.compile(rf"(?<![a-z0-9]){re.escape(code)}(?![a-z0-9])", re.IGNORECASE)
     found = None
@@ -181,11 +200,14 @@ def parse_reply(lines, code, boxes=()):
         if not match:
             continue
         numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
+        glued = numbers[-1] % 10 == 1 and 1 <= numbers[-1] // 10 <= (count or 0) < numbers[-1]
+        if glued and not match.group(2) and not match.group(3):
+            numbers[-1] //= 10
         if not (match.group(2) and len(numbers) == 1 and numbers[0] in boxes):
-            found = {"numbers": numbers, "words": match.group(3), "text": None}
+            found = {"numbers": numbers, "words": match.group(4), "text": None}
             continue
         found, pieces = None, []
-        column = [match.group(3)] + [more for _t, other, more in lines[index + 1:] if abs(other - left) <= COLUMN]
+        column = [match.group(4)] + [more for _t, other, more in lines[index + 1:] if abs(other - left) <= COLUMN]
         for piece in column:
             closing = end.search(piece)
             if closing:
@@ -387,17 +409,43 @@ def to_screen(lines, origin, scale=1.0):
             for left, top, right, bottom, text in lines]
 
 
+ACTION_WORDS = SUBMIT_NAMES + ("send", "save", "pay", "pay now", "buy", "buy now", "order", "place order",
+                                "checkout", "delete", "remove", "cancel", "back", "previous", "sign in", "log in",
+                                "sign out", "log out", "sign up", "subscribe")  # not Yes or OK: choices often are
+
+
 def ocr_marks(lines):
     """The fallback when a page has no tree: each line OCR found (screen units) as a choice of
-    one, numbered. Lines with no letter or digit are left out.
+    one, numbered. Lines with no letter or digit are left out, and so are lines that are only a
+    button's word (Submit, Next, Pay, Delete...): a click on one of those does something no answer
+    should, and OCR can't tell a button from a choice.
 
-    >>> marks = ocr_marks([(30, 10, 200, 28, "How often?"), (40, 40, 120, 58, "O Never"), (40, 70, 90, 88, "•")])
+    >>> marks = ocr_marks([(30, 10, 200, 28, "How often?"), (40, 40, 120, 58, "O Never"), (40, 70, 90, 88, "•"),
+    ...                    (40, 100, 110, 118, "Submit"), (40, 130, 110, 148, "Next →"), (40, 160, 90, 178, "Pay now")])
     >>> [(m["number"], m["kind"], m["label"], m["read"]) for m in marks]
     [(1, 'one', 'How often?', True), (2, 'one', 'Never', True)]
     """
     return number_marks([{"kind": "one", "label": clean_label(text), "rect": (left, top, right, bottom),
                           "group": None, "state": None, "read": True}
-                         for left, top, right, bottom, text in lines if re.search(r"[A-Za-z0-9]", text)])
+                         for left, top, right, bottom, text in lines
+                         if re.search(r"[A-Za-z0-9]", text) and _norm(clean_label(text)) not in ACTION_WORDS])
+
+
+def captcha_in(captcha, area):
+    """Whether a CAPTCHA a page read found is in area: captcha is True (somewhere, place unknown),
+    or the rects of the elements that named one; a falsy value is none. Only one in the area
+    stops the run, so a "protected by reCAPTCHA" badge in a page's corner doesn't block every
+    question on it.
+
+    >>> captcha_in([(500, 900, 560, 960)], (0, 0, 400, 300)), captcha_in([(380, 280, 420, 320)], (0, 0, 400, 300))
+    (False, True)
+    >>> captcha_in(True, (0, 0, 9, 9)), captcha_in(False, (0, 0, 9, 9)), captcha_in([], (0, 0, 9, 9))
+    (True, False, False)
+    """
+    if captcha is True:
+        return True
+    left, top, right, bottom = area
+    return any(r[0] < right and r[2] > left and r[1] < bottom and r[3] > top for r in captcha or ())
 
 
 def label_band(mark, area, pad=6):
@@ -522,38 +570,31 @@ class ReplyWait:
         return parsed if agreed else None
 
 
-def read_scale(width, height, units_wide, longest=8000):
-    """How much to enlarge a picture of the chat (width by height pixels, of a window units_wide
-    across) before reading its words: twice when it has about one pixel per unit (not a Retina
-    screen) and stays within longest, else as it is. Small print reads far better doubled:
-    measured, "Green" at 15 points in a 700 by 560 window came back "Greed".
-
-    >>> read_scale(700, 560, 700), read_scale(1400, 1120, 700), read_scale(5000, 900, 5000)
-    (2, 1, 1)
-    """
-    sharp = width / max(1, units_wide) >= 1.5
-    return 1 if sharp or max(width, height) * 2 > longest else 2
-
-
-def gave_up(texts, code, seconds):
+def gave_up(texts, code, seconds, moved=False):
     """Why the wait for the chat ended with no answer: texts, what the last read of its window
-    found, holds the code (whole) when an answer line came but wasn't read whole.
+    found, holds the code (whole) when an answer line came but wasn't read whole; moved: its
+    window changed while it waited (something was written, perhaps below the window's bottom).
 
     >>> gave_up(["k7qx 5: about twice a"], "k7qx", 120)
     "The chat's answer didn't come through whole in 2 minutes. Nothing was clicked or typed."
     >>> gave_up(["the code k-7-q-x"], "k7qx", 90)
     "The chat hasn't answered in 90 seconds. Nothing was clicked or typed."
+    >>> gave_up(["the code k-7-q-x"], "k7qx", 90, moved=True)
+    "The chat hasn't answered in 90 seconds, or its answer is out of view: it's read only where the chat's window shows it. Nothing was clicked or typed."
     """
     when = f"{seconds // 60} minutes" if seconds % 60 == 0 and seconds >= 120 else f"{seconds} seconds"
     if any(re.search(rf"(?<![a-z0-9]){re.escape(code)}(?![a-z0-9])", t, re.IGNORECASE) for t in texts):
         return f"The chat's answer didn't come through whole in {when}. Nothing was clicked or typed."
+    if moved:
+        return (f"The chat hasn't answered in {when}, or its answer is out of view: it's read only where the chat's "
+                "window shows it. Nothing was clicked or typed.")
     return f"The chat hasn't answered in {when}. Nothing was clicked or typed."
 
 
-def confirm(answer, picked, fresh):
+def confirm(answer, picked, fresh, cleared=()):
     """Why a fresh read after acting doesn't show the answer, or None: each picked choice is
-    selected or checked, a typed box holds the text. picked: the marks acted on; fresh: the
-    controls read after.
+    selected or checked, each box in cleared (checked before, not named by the chat) is clear,
+    and a typed box holds the text. picked: the marks acted on; fresh: the controls read after.
 
     >>> radio = lambda label, on: {"kind": "one", "label": label, "rect": (0, 0, 9, 9), "state": on, "number": 3}
     >>> confirm({"numbers": [3], "text": None}, [radio("Yes", False)], [radio("Yes", True)]) is None
@@ -567,34 +608,54 @@ def confirm(answer, picked, fresh):
     "Typed into 5, but the box doesn't hold the chat's text. Check it."
     >>> confirm({"numbers": [3], "text": None}, [dict(radio("Agree", False), name="")], [radio("", True)]) is None
     True
+    >>> tick = lambda label, on, n: {"kind": "many", "label": label, "rect": (0, 20 * n, 9, 20 * n + 9), "state": on,
+    ...                              "number": n}
+    >>> confirm({"numbers": [1], "text": None}, [tick("Red", False, 1)], [tick("Red", True, 1), tick("Teams", True, 2)],
+    ...         cleared=[tick("Teams", True, 2)])
+    'Cleared 2, but it still shows as chosen. Check it.'
+    >>> confirm({"numbers": [1], "text": None}, [], [])
+    "Couldn't read the page again to check it. Check it yourself."
     """
-    for mark in picked:
+    if not fresh:
+        return "Couldn't read the page again to check it. Check it yourself."
+
+    def now_of(mark):
         same = [c for c in fresh if c["kind"] == mark["kind"] and tree_name(c) == tree_name(mark)]
-        if not same:
-            return f"Acted on {mark['number']}, but it's gone from the page now. Check it."
         cx, cy = click_point(mark)
-        now = min(same, key=lambda c: abs(click_point(c)[0] - cx) + abs(click_point(c)[1] - cy))
+        return min(same, default=None, key=lambda c: abs(click_point(c)[0] - cx) + abs(click_point(c)[1] - cy))
+    for mark in picked:
+        now = now_of(mark)
+        if now is None:
+            return f"Acted on {mark['number']}, but it's gone from the page now. Check it."
         if mark["kind"] == "text":
             if " ".join(str(now.get("state") or "").split()) != " ".join(answer["text"].split()):
                 return f"Typed into {mark['number']}, but the box doesn't hold the chat's text. Check it."
         elif now.get("state") is not True:
             return f"Clicked {mark['number']}, but it doesn't show as chosen."
+    for mark in cleared:
+        now = now_of(mark)
+        if now is None or now.get("state") is not False:
+            return f"Cleared {mark['number']}, but it still shows as chosen. Check it."
     return None
 
 
-def done_words(answer, picked):
+def done_words(answer, picked, cleared=()):
     """What the status says when it worked.
 
     >>> m = lambda n, label: {"number": n, "label": label}
     >>> done_words({"numbers": [3], "text": None}, [m(3, "Strongly agree")])
     'Picked 3, Strongly agree.'
-    >>> done_words({"numbers": [1, 4], "text": None}, [m(1, "Red"), m(4, "Blue")])
-    'Picked 1 and 4: Red, Blue.'
+    >>> done_words({"numbers": [1, 4], "text": None}, [m(1, "Red"), m(4, "Blue")], cleared=[m(2, "Teams")])
+    'Picked 1 and 4: Red, Blue. Cleared 2, which was checked.'
     >>> done_words({"numbers": [5], "text": "twice a week"}, [m(5, "")])
     'Typed the answer into 5.'
     """
     if answer["text"] is not None:
         return f"Typed the answer into {picked[0]['number']}."
     if len(picked) == 1:
-        return f"Picked {picked[0]['number']}, {picked[0]['label']}."
-    return f"Picked {_numbers([m['number'] for m in picked])}: {', '.join(m['label'] for m in picked)}."
+        words = f"Picked {picked[0]['number']}, {picked[0]['label']}."
+    else:
+        words = f"Picked {_numbers([m['number'] for m in picked])}: {', '.join(m['label'] for m in picked)}."
+    if cleared:
+        words += f" Cleared {_numbers([m['number'] for m in cleared])}, which {'was' if len(cleared) == 1 else 'were'} checked."
+    return words

@@ -130,28 +130,28 @@ It stops, and says why, when the window it pastes into closes or its title chang
 
 ## Answer it
 
-Answer it (Ctrl+Alt+Q) answers one question on the screen with the help of a chat, like ChatGPT in a browser. Set it up once: pick the question's window, or an area around one question, as what to copy, and the chat's message box as the paste spot. Then each press:
+Answer it (Ctrl+Alt+Shift+Q) answers one question on the screen with the help of a chat, like ChatGPT in a browser. Set it up once: pick the question's window, or an area around one question, as what to copy, and the chat's message box as the paste spot. Keep the chat in a window of its own, not a tab beside the question. When the paste spot isn't ChatGPT or Claude, it asks before sending, since it presses Enter there. Then each press:
 
-1. Finds the question's choices and the boxes to type in. In a web page it reads them from the page itself; where it can't, each line of words it reads becomes a choice to pick one of.
+1. Finds the question's choices and the boxes to type in. In a web page it reads them from the page itself; where it can't, and what it copies is an area, each line of words it reads becomes a choice to pick one of (never a line that's only a button's word, like Submit or Pay). Password boxes are never filled in.
 2. Sends the chat a picture of the question with a blue number beside each choice, and a message that asks it to end its reply with one line: a short code, the number, a bar and the choice's words, like `k7qx 3 | Strongly agree`. For several choices it's `k7qx 1, 4 | Red, Blue`, and for a box to type in, `k7qx 5: the text k7qx`.
-3. Waits up to 2 minutes for that line, reading the chat's window. You can use the mouse and keyboard while it waits.
+3. Waits up to 2 minutes for that line, reading the chat's window, so the line must be in view there. You can use the mouse and keyboard while it waits; before it brings the question back, it waits for them to be still.
 4. Checks the line before it does anything: the number must be there, and the words must name that choice better than any other, so a misread number never clicks the choice beside it.
-5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names), or types the text into the box. It never presses Enter.
+5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names, clearing any other box in the question that was checked), or types the text into the box. It never presses Enter.
 6. Reads the page again to check the choice shows as chosen.
 
-**Submit is off to start with.** With Answer it presses Submit after on (on the Snip tab), it presses the page's Submit button after a choice, but only when the page has exactly one button named Submit, Next, Continue, Done or Finish. It never presses Submit after a typed answer: check what it typed, then submit it yourself.
+**Submit is off to start with.** With Answer it presses Submit after on (on the Snip tab), it presses the page's Submit button after a choice, but only when the page has exactly one button named Submit, Next, Continue, Done or Finish, and no choices or boxes outside what it copies (so it never sends a form with other questions unanswered). It never presses Submit after a typed answer: check what it typed, then submit it yourself.
 
 It stops, says why, and clicks nothing when:
 
-- what it copies is a whole screen, or the question and the chat are in one window;
-- there's a CAPTCHA on the page (it doesn't answer those);
+- what it copies is a whole screen, or the chat's window is over the question or holds it in another tab;
+- there's a CAPTCHA, or a check that you're a person, in what it copies (it doesn't answer those);
 - it finds no choices, more than 30, or the choices of more than one question;
 - a choice is cut off at the edge of what it copies;
 - the chat's line doesn't fit the numbered choices, or doesn't come in 2 minutes;
 - the question changed or closed while the chat answered;
 - you're using the mouse or keyboard when it's about to click (it waits up to 10 seconds for them to be still).
 
-Press Ctrl+Alt+Q again, or the button, which reads Stop answering while it runs, to stop it at any step. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. Afterwards the clipboard holds the numbered picture, as after any paste.
+Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, brings its window back with a beep. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. Afterwards the clipboard holds the numbered picture, as after any paste.
 
 It's for forms and checklists you'd fill in yourself. It checks that it did what the chat said, not that the chat was right. Tested with Chrome and with SnipJack's own test windows on Windows.
 
@@ -178,7 +178,7 @@ These work from any app.
 | Copy and paste now | Ctrl+Alt+V | Control+Option+V |
 | Copy as text | Ctrl+Alt+T | Control+Option+T |
 | Watch for changes | Ctrl+Alt+W | Control+Option+W |
-| Answer it | Ctrl+Alt+Q | Control+Option+Q |
+| Answer it | Ctrl+Alt+Shift+Q | Control+Option+Shift+Q |
 | Open the window | Ctrl+Alt+P | Control+Option+P |
 
 To change one, click it or its Change button on the Shortcuts tab and press the new keys, holding Ctrl, Alt or Win (Control, Option or Command on a Mac). If another app already uses those keys, or another SnipJack shortcut does, the old shortcut stays and the line at the bottom says why. If a shortcut can't be claimed when the app starts, a line on the window says which.

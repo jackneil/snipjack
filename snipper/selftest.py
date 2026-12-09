@@ -269,7 +269,12 @@ class Survey:
                      "state": self.entry.get()})
         made.append({"kind": "button", "label": "Submit", "rect": self.rect(self.submit), "group": None,
                      "state": None})
-        return made, False
+        return made, []
+
+    def one_question(self, window):
+        """The tree of a page that holds only the color question and its Submit button."""
+        made, captcha = self.controls(window)
+        return [c for c in made if c["kind"] in ("one", "button")], captcha
 
 
 SURVEY_QUESTIONS = {"radio": ("Never", "About once a week", "Every day", "Yes, sometimes several times an hour"),
@@ -319,6 +324,8 @@ def answer_on_page(root, app, window, say):
             say(f"{name}: {app.status.get()}")
             return {c["label"]: c["state"] for c in now if c["kind"] != "button"}, now
 
+        app.confirm = lambda question: True  # the stand-in chat isn't an AI chat it knows
+
         def result(words, ok, detail=""):
             say(f"RESULT {words}: {ok} {detail}".rstrip())
             return int(bool(ok))
@@ -337,10 +344,12 @@ def answer_on_page(root, app, window, say):
         bare = [c["state"] for c in now if c["kind"] == "one" and c["label"] == ""]
         right += result("unlabeled: the second one chosen, by its words read beside it", bare == [False, True], bare)
         ask("submit", SURVEY_QUESTIONS["radio"], lambda code: [f"{code} 1 | Never"], submit=True)
-        right += result("submit: pressed once with the setting on",
-                        app.status.get() == "Picked 1, Never. Pressed Submit.")
+        right += result("submit: with the setting on, not pressed while the page's other questions are outside the area",
+                        app.status.get().startswith("Picked 1, Never. Submit wasn't pressed: the page has"),
+                        app.status.get())
         return right
     finally:
+        app.confirm = app._ask
         chat.win.destroy()
 
 
@@ -1514,13 +1523,19 @@ class SelfTest:
         self.helpers.append(survey.win)
         pump(0.6)
 
-        def ask(form, reply, area_of, before_reply=None, submit=False, hook=False):
+        asked = []
+        app.confirm = lambda question: asked.append(question) or True  # the stand-in chat isn't one it knows
+
+        def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None):
             """One press of Answer it on the survey in form, the chat replying with reply(code)
-            (chunks; None: no reply); the copy area is area_of() and the paste spot the chat."""
+            (chunks; None: no reply); the copy area is area_of() and the paste spot the chat. hook:
+            the page's tree (a Survey method), None for none; prepare() runs before the press."""
             survey.show(form)
+            if prepare is not None:
+                prepare()
             chat.clear()
             chat.reply = reply
-            app.controls_hook = survey.controls if hook else None
+            app.controls_hook = hook
             app.save(answer={"submit": submit})
             self.to_front(survey.win)
             pump(0.4)
@@ -1555,9 +1570,21 @@ class SelfTest:
                   seen["button"] == "Stop answering" and app.answer_button.get() == "Answer it",
                   (seen, app.answer_button.get()))
             sent = [words for _when, words in chat.pastes]
-            check("...the chat got the numbered picture and the message, and was sent",
-                  len(sent) == 2 and sent[0] is None and "blue number" in (sent[1] or "") and len(chat.enters) == 1,
-                  (sent, chat.enters), needs=both)
+            check("...the chat got the numbered picture and the message, and was sent, after asking once since "
+                  "the paste spot isn't a chat it knows",
+                  len(sent) == 2 and sent[0] is None and "blue number" in (sent[1] or "") and len(chat.enters) == 1
+                  and len(asked) == 1 and "presses Enter" in asked[0], (sent, chat.enters, asked), needs=both)
+            app.confirm = lambda question: False
+            ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area)
+            app.confirm = lambda question: True
+            check("...and answered No, it sends nothing",
+                  chat.pastes == [] and survey.clicks == []
+                  and app.status.get() == "Didn't answer: the paste spot isn't a chat to ask.",
+                  (chat.pastes, app.status.get()), needs=both)
+            ask("drawn", None, lambda: Survey.rect(chat.win, pad=-20))
+            check("an area the chat's window is over stops before anything is sent",
+                  chat.pastes == [] and app.status.get().startswith("The chat's window is over what it copies"),
+                  (chat.pastes, app.status.get()), needs=both)
             check("...the clipboard holds the picture again, not the message",
                   "blue number" not in (plat.clipboard_text() or ""), plat.clipboard_text(), needs=both)
             ask("drawn", lambda code: [f"{code} 2 | Red"], drawn_area)
@@ -1571,11 +1598,18 @@ class SelfTest:
                 app.run("paste")
                 refused["paste"] = app.status.get()
                 app.hotkeys.fake("answer")
-            ask("drawn", None, drawn_area, before_reply=press_again)
+            seen = ask("drawn", None, drawn_area, before_reply=press_again)
             check("while it waits, Copy and paste now refuses and says how to stop it",
                   refused.get("paste", "").startswith("Answer it is running"), refused, needs=both)
             check("...and its shortcut pressed again stops it",
-                  app.status.get() == "Stopped answering." and survey.clicks == [], app.status.get(), needs=both)
+                  "left_running" not in seen and app.status.get() == "Stopped answering." and survey.clicks == [],
+                  (seen, app.status.get()), needs=both)
+            ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area,
+                before_reply=lambda: setattr(app, "idle", typing))  # after the send, which waits for quiet too
+            app.idle = long_idle
+            check("someone typing when the chat answers: it waits, then clicks nothing and says why",
+                  survey.clicks == [] and app.status.get().startswith("You were using the keyboard or mouse"),
+                  (survey.clicks, app.status.get()), needs=both)
             app.answer_wait_s = 4
             ask("drawn", None, drawn_area)
             check("no answer from the chat: it gives up and says so",
@@ -1592,30 +1626,36 @@ class SelfTest:
             def radio_area():
                 return Survey.rect(survey.radio_part, pad=6)
 
-            ask("form", lambda code: ["Sure.\n", f"{code} 2 | Blue"], radio_area, hook=True)
+            ask("form", lambda code: ["Sure.\n", f"{code} 2 | Blue"], radio_area, hook=survey.controls)
             check("pick one: the named radio button is set, and Submit isn't pressed with the setting off",
                   survey.color.get() == "Blue" and not survey.submits, (survey.color.get(), survey.submits,
                                                                           app.status.get()), needs=both)
-            ask("form", lambda code: [f"{code} 3: Green"], radio_area, hook=True, submit=True)
+            ask("form", lambda code: [f"{code} 3: Green"], radio_area, hook=survey.one_question, submit=True)
             check("a colon after a radio's number still picks it, and with the setting on Submit is pressed once",
                   survey.color.get() == "Green" and len(survey.submits) == 1
                   and app.status.get() == "Picked 3, Green. Pressed Submit.",
+                  (survey.color.get(), survey.submits, app.status.get()), needs=both)
+            ask("form", lambda code: [f"{code} 1 | Red"], radio_area, hook=survey.controls, submit=True)
+            check("...but not while the page has other choices outside what it copies",
+                  survey.color.get() == "Red" and not survey.submits and "Submit wasn't pressed" in app.status.get(),
                   (survey.color.get(), survey.submits, app.status.get()), needs=both)
 
             def box_area():
                 return Survey.rect(survey.check_part, pad=6)
 
-            ask("form", lambda code: [f"{code} 2, 3 | Yes, sometimes, Green"], box_area, hook=True)
-            check("pick several, one label holding a comma: exactly the named boxes are checked",
+            ask("form", lambda code: [f"{code} 2, 3 | Yes, sometimes, Green"], box_area, hook=survey.controls,
+                prepare=lambda: survey.ticks["Red"].set(True))
+            check("pick several, one label holding a comma: exactly the named boxes end up checked, one that was "
+                  "checked and not named cleared",
                   {name: tick.get() for name, tick in survey.ticks.items()}
-                  == {"Red": False, "Yes, sometimes": True, "Green": True},
+                  == {"Red": False, "Yes, sometimes": True, "Green": True} and "Cleared 1" in app.status.get(),
                   ({name: tick.get() for name, tick in survey.ticks.items()}, app.status.get()), needs=both)
 
             def entry_area():
                 return Survey.rect(survey.entry_part, pad=6)
 
             ask("form", lambda code: [f"{code} 1: twice a week, ", f"more in summer {code}"], entry_area,
-                hook=True, submit=True)
+                hook=survey.controls, submit=True)
             check("typed: the box holds the chat's text, and Submit isn't pressed after a typed answer",
                   survey.entry.get() == "twice a week, more in summer" and not survey.submits
                   and app.status.get().startswith("Typed the answer into 1."),
@@ -1625,6 +1665,8 @@ class SelfTest:
         finally:
             if app.answering is not None:
                 app.answering.stop()
+            app.confirm = app._ask
+            app.idle = long_idle
             app.controls_hook = None
             app.answer_wait_s = WAIT_S
             app.save(answer={"submit": False})

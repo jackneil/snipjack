@@ -72,7 +72,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -956,10 +956,10 @@ def _ax_box(element):
 
 
 def _ax_page(window_element, limit=5000):
-    """(controls, captcha) of the web page in a window, or None when it shows no page controls yet.
-    Only controls whose middle is in the page's visible box count: Chrome gives the ones scrolled
-    out of view a position too, which can lie over the window's own tab strip."""
-    controls, captcha, seen = [], False, 0
+    """(controls, captcha rects) of the web page in a window, or None when it shows no page
+    controls yet. Only controls whose middle is in the page's visible box count: Chrome gives the
+    ones scrolled out of view a position too, which can lie over the window's own tab strip."""
+    controls, captcha, seen = [], [], 0
     stack = [(window_element, None, None)]
     while stack and seen < limit:
         element, page, group = stack.pop()
@@ -969,11 +969,13 @@ def _ax_page(window_element, limit=5000):
         if page is None and role == "AXWebArea":
             page = _ax_box(element)
         if page is not None:
-            captcha = captcha or core.names_captcha(name)
+            named_captcha = core.names_captcha(name)
             if role in ("AXGroup", "AXRadioGroup") and name:
                 group = name
             kind = _AX_KINDS.get(role)
-            box = _ax_box(element) if kind else None
+            box = _ax_box(element) if kind or named_captcha else None
+            if named_captcha and box is not None:
+                captcha.append(box)
             seen_now = box is not None and core.on_monitors(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), [page])
             if kind and seen_now and box[2] > box[0] and box[3] > box[1] and _ax_get(element, "AXEnabled") is not False:
                 value = _ax_get(element, "AXValue")
@@ -984,12 +986,17 @@ def _ax_page(window_element, limit=5000):
     return (controls, captcha) if controls or captcha else None
 
 
+def uia_ready():
+    """The build's smoke check of what reads a page's controls: on a Mac that's Accessibility,
+    part of the system, so there's nothing to load."""
+
+
 def page_controls(window):
     """(controls, captcha) of the web page window shows, read through Accessibility, with the same
     contract as on Windows: radio buttons ("one"), check boxes ("many"), text boxes ("text") and
     buttons ("button"), each a dict of kind, label, rect (top-left points, as click takes), group
-    and state; captcha is True when anything on the page names a CAPTCHA. ([], False) when there's
-    no page, or nothing on it to read.
+    and state; captcha lists the rects of what on the page names a CAPTCHA. ([], []) when there's
+    no page, or nothing on it to read (logged when the read failed).
 
     Chrome builds its page tree only once AXEnhancedUserInterface is set on it: measured, it stays
     empty for 5 seconds without, and comes on 2 to 3 seconds after the set, even though the set
@@ -998,11 +1005,11 @@ def page_controls(window):
     have to answer."""
     import ApplicationServices as AX
     if window.get("pid") in (None, os.getpid()):
-        return [], False
+        return [], []
     try:
         app, element = _ax_window(window["pid"], window["id"])
         if element is None:
-            return [], False
+            return [], []
         found = _ax_page(element)
         if found is not None:
             return found
@@ -1015,12 +1022,12 @@ def page_controls(window):
                 found = _ax_page(element)
                 if found is not None:
                     return found
-            return [], False
+            return [], []
         finally:
             AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", was)
     except Exception:
-        log.info("the page's controls couldn't be read: " + traceback.format_exc().strip().splitlines()[-1])
-        return [], False
+        log.warning("the page's controls couldn't be read:\n" + traceback.format_exc())
+        return [], []
 
 
 def activate(window, timeout=1.0):
