@@ -634,9 +634,14 @@ def probe_ocrboxes(say, seconds):
     was = _ax(app, "AXEnhancedUserInterface")
     AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
     try:
-        time.sleep(2)
-        _seen, rows = _ax_walk(element)
-        texts = [r for r in rows if r["page"] and r["role"] == "AXStaticText" and r["rect"] and str(r["value"] or "").strip()]
+        for waited in range(1, 11):  # the tree comes on a second or a few after the setting
+            time.sleep(1)
+            _seen, rows = _ax_walk(element)
+            texts = [r for r in rows if r["page"] and r["role"] == "AXStaticText" and r["rect"]
+                     and str(r["value"] or "").strip()]
+            if texts:
+                say(f"page texts there after {waited} s")
+                break
         mac.activate(window)
         time.sleep(0.5)
         img = mac.grab_window(window)
