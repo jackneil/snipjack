@@ -660,6 +660,15 @@ def draw_marks(img, marks, origin, scale=1.0):
 <p>Each layer's function gets a doctest that needs no browser: it returns <code>([], False)</code> for the desktop window or for a Tk window. The Chrome behaviour is proven by the M5 probes, not by doctests.</p>
 
 <h2 id="m4">M4: the app</h2>
+<aside class="callout"><strong>As built (2026-12-09):</strong>
+<ul>
+  <li>The run is its own module, <code>snipper/answering.py</code>. Every rule it uses that needs no screen is in <code>answer.py</code> with doctests.</li>
+  <li>The Submit check sits on the Snip tab, under the Answer it button, not in Settings. At 200% the window was already 1351 of its 1360 px, and Settings is the tallest tab. The window grew 35 px wider at 100% for the fourth button.</li>
+  <li>The reply wait arms at 0.1% of a 160 px thumbnail, not 0.5%. Measured: one reply line moves 0.22% of a 900×1000 window. An answer is taken only when two reads in a row agree, since a stream pausing mid-word looks still.</li>
+  <li>The question-changed check is 0.3% at a 320 px thumbnail. One changed word is 0.7% there, under the plan's 1%.</li>
+  <li>The Mac's <code>page_controls</code> keeps only controls whose middle is inside the page's visible box. Chrome gives scrolled-away controls positions too.</li>
+  <li>The clipboard after a run holds the numbered picture, as after any paste. That is what "the clipboard is back" means in M5.</li>
+</ul></aside>
 <ul class="tasks">
   <li><input type="checkbox" disabled> core: <code>DEFAULT_HOTKEYS["answer"] = "ctrl+alt+q"</code>, <code>ACTION_NAMES["answer"] = "Answer it"</code>, <code>settings["answer"] = {"submit": False}</code> in defaults and <code>normalize</code> (a junk value becomes the default). Extend the existing doctests that list hotkeys and the tray menu.</li>
   <li><input type="checkbox" disabled> Before M4: PR #20 (the Settings height fix) is merged, and this branch is rebased on it. Otherwise the 200% check starts at 1375 px and fails for a reason that isn't this work. Move <code>measure_tabs.py</code> from the scratchpad into <code>tests/debugging/</code>.</li>
@@ -671,6 +680,15 @@ def draw_marks(img, marks, origin, scale=1.0):
 </ul>
 
 <h2 id="m5">M5: self-test section and Chrome probes</h2>
+<aside class="callout"><strong>As built (2026-12-09):</strong>
+<ul>
+  <li>Windows: the self-test's <code>answer</code> section passes 14 of 14. <code>tests/debugging/answer_chrome_probe.py</code> (shared with the Mac probe <code>answerchrome</code> through <code>selftest.answer_on_page</code>) passes 5 of 5 on Chrome 159: radio, boxes, typed text with no Submit, the radios with no names, and Submit.</li>
+  <li>Found on the way: Windows' reader turns text it thinks is slanted and reports boxes in the turned picture. It saw 7.5° for three words in a column, which moved a box 25 px, so <code>core.unrotate</code> now turns the boxes back. That is very likely E3's "squeeze".</li>
+  <li>The same reader finds no word in a short band with no margin, so band reads get a 16 px margin.</li>
+  <li>It reads <code>t76k2 1 Blue</code> for <code>t76k 2 | Blue</code> in 4 of 40 codes, so the parse allows both. After that, 80 of 80 codes read right.</li>
+  <li>The Tk stand-in for the tree is read on the Tk thread.</li>
+  <li>The ChatGPT end-to-end run is left for Jack to do by hand. It sends to his account, and the paste spot has to be his chat.</li>
+</ul></aside>
 <ul class="tasks">
   <li><input type="checkbox" disabled> <code>selftest.py</code> section <code>answer</code>. A Tk "survey" window shows a question and three option lines with drawn circles. A Tk "chat" window has a text box. On Enter it reads the code from the message just pasted, waits 1 s, then types a reply in three chunks 0.7 s apart, to exercise the stability wait. The reply ends <code>CODE 2 | Blue</code>. Checks:
     <ul>
