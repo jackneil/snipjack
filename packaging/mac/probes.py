@@ -22,6 +22,8 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     locked [s]   screen_locked() once a second (lock the screen meanwhile)
     covered      is a Chrome window copied as it is now while another window covers all of it: a
                  throwaway profile shows a ticking clock, and two copies 2 s apart must differ
+    tabs         does a Chrome window keep its id and retitle itself when the tab showing changes,
+                 and does the paste-into-another-tab check (#14) fire: a throwaway profile, own pages
 """
 import os
 import subprocess
@@ -33,7 +35,7 @@ from pathlib import Path
 from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
-          "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes")
+          "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -392,6 +394,50 @@ def probe_covered(say, seconds):
     time.sleep(30)
     ticking("covered 30 s")
     subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def probe_tabs(say, seconds):
+    """What the paste-into-another-tab check (#14) rests on: Chrome, in a throwaway profile, opens a
+    window on page A, then page B in a new tab of that window (it shows B), then A again in a third
+    tab (it shows A). Is it the same window id all along, does the title the app reads follow the
+    tab that is showing, and does the check fire. Only its own test titles are compared; none is
+    written."""
+    import tempfile
+
+    from snipper.plat import mac
+    folder = Path(tempfile.mkdtemp(prefix="sniptabs-"))
+    pages = {}
+    for name in ("A", "B"):
+        pages[name] = folder / f"tab{name}.html"
+        pages[name].write_text(f"<title>SJTabs {name}</title><h1>{name}</h1>", encoding="utf-8")
+
+    def chrome(url, new_window=False):
+        subprocess.run(["open", "-na", "Google Chrome", "--args", f"--user-data-dir={folder / 'profile'}",
+                        "--no-first-run", "--no-default-browser-check", *(["--new-window"] if new_window else []), url],
+                       capture_output=True, timeout=30, check=False)
+
+    def ours():
+        return next((w for w in mac._windows() if str(w.get("title") or "").startswith("SJTabs")), None)
+
+    chrome(pages["A"].as_uri(), new_window=True)
+    time.sleep(6)
+    chrome(pages["B"].as_uri())
+    time.sleep(3)
+    picked = ours()
+    say(f"test window found: {picked is not None}")
+    if picked is None:
+        return
+    say(f"title shows tab B: {picked['title'].startswith('SJTabs B')}")
+    chrome(pages["A"].as_uri())
+    time.sleep(3)
+    now = next((w for w in mac._windows() if w["id"] == picked["id"]), None)
+    say(f"same window id with tab A showing: {now is not None}")
+    say(f"title now shows tab A: {bool(now) and str(now.get('title') or '').startswith('SJTabs A')}")
+    target = core.target_record(picked)
+    found = core.choose_window(mac.windows_front_to_back(), target)
+    say(f"choose_window finds it (not strict): {found is not None and found['id'] == picked['id']}")
+    say(f"other_tab fires with the source in it: {core.other_tab(target, found, True)}")
+    subprocess.run(["kill", str(picked["pid"])], capture_output=True, check=False)
 
 
 PASTE_NAMES = ("ALPHA", "BRAVO", "CHARLIE")
@@ -822,7 +868,7 @@ def main(argv, folder=None):
              "pastekinds2": lambda s, n: probe_pastekinds(s, n, parts=("pages", "notes", "docs")),
              "pastekinds3": lambda s, n: probe_pastekinds(s, n, parts=("textedit", "word", "notes", "docs")),
              "pasteclean": probe_pasteclean, "notesclean": probe_notesclean,
-             "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",))}[name](say, seconds)
+             "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

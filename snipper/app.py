@@ -2792,7 +2792,7 @@ class App:
         def section(row, title, icon):
             """A box with its heading, and the frame its rows go in."""
             box, inside = look.box(f, title, icon)
-            box.grid(row=row, column=0, sticky="we", pady=(px(8) if row else 0, 0))
+            box.grid(row=row, column=0, sticky="we", pady=(px(6) if row else 0, 0))  # the tallest tab: at 200% it must fit 1440
             return inside
 
         watch_rows = (("Look at it every", "interval", core.WATCH_MIN_INTERVAL_S, 3600, 1, "seconds"),
@@ -2844,5 +2844,5 @@ class App:
         ui.Button(advanced, look, text="Advanced paste settings", kind="outline", command=self.open_advanced).pack(
             anchor="w", pady=(px(6), 0))
         self.about_text = f"{APP_NAME} {__version__}. Free and open source: github.com/{REPO}"
-        look.rule(f).grid(row=4, column=0, sticky="we", pady=(px(12), px(8)))
+        look.rule(f).grid(row=4, column=0, sticky="we", pady=(px(8), px(6)))
         look.words(f, text=self.about_text, kind="small", fg=ui.MUTED, wrap=wrap).grid(row=5, column=0, sticky="w")
