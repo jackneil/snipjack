@@ -281,6 +281,18 @@ suite runs once, at the end.</p>
   <li><input type="checkbox" disabled> If it can't, the Mac box opens with "click here to type" and the suggestion
     pre-selected, so a click and Enter is the path. Write the result into this plan.</li>
 </ul>
+<aside class="callout ok">
+  <p><strong>Result, 2026-12-09, jackmb (macOS 27), signed test build, <code>--probe boxfocus</code>:</strong>
+  Chrome was in front before each press; the app's own hotkey (Control+Option+Shift+F19) was posted at the HID tap
+  and delivered by its Carbon hotkey; the box was brought forward one way per trial; three letters were posted
+  400 ms later.</p>
+<pre><code>activateWithOptions: focus=yes keys=yes (app in front True, the entry holds 3 letters)
+NSApp.activate: focus=yes keys=yes (app in front True, the entry holds 3 letters)
+pick style: focus=yes keys=yes (app in front True, the entry holds 3 letters)</code></pre>
+  <p>So the box uses what the picker already does: <code>activateWithOptions</code> with IgnoringOtherApps, then
+  <code>makeKeyAndOrderFront</code>. A posted hotkey may be treated more kindly than a key pressed by hand, so M3 keeps
+  its focus check: when the entry doesn't have the focus 300 ms after opening, the box says "Click here to type".</p>
+</aside>
 
 <h3>M1: the backend swap, on today's shortcut (no box or orb yet)</h3>
 <ul class="tasks">
