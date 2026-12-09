@@ -1542,6 +1542,47 @@ def join_lines(lines):
     return "\n".join(text for _top, _left, text in sorted(lines, key=lambda line: (line[0], line[1])))
 
 
+def word_boxes(words, factor):
+    """Words a reader found in a picture it read scaled by factor, as (line, text, left, top, right,
+    bottom), brought back to the picture's own pixels.
+
+    >>> word_boxes([(0, "Never", 24, 16, 104, 44)], 2)
+    [(0, 'Never', 12.0, 8.0, 52.0, 22.0)]
+    >>> word_boxes([(1, "big", 50, 10, 80, 20)], 0.5)
+    [(1, 'big', 100.0, 20.0, 160.0, 40.0)]
+    """
+    return [(line, text, left / factor, top / factor, right / factor, bottom / factor)
+            for line, text, left, top, right, bottom in words]
+
+
+def ocr_lines(words):
+    """Lines as (top, left, text), top to bottom, from a reader's words (line, text, left, top,
+    right, bottom). A line is split where the gap between two words is wider than twice its height,
+    so text from two columns at the same height never makes one line, and each line's left is its
+    own first word's.
+
+    >>> ocr_lines([(0, "Recent", 10, 100, 60, 116), (0, "k7qx", 300, 100, 340, 116),
+    ...            (0, "5:", 346, 100, 360, 116), (1, "chats", 10, 130, 50, 146)])
+    [(100, 10, 'Recent'), (100, 300, 'k7qx 5:'), (130, 10, 'chats')]
+    >>> ocr_lines([])
+    []
+    """
+    out, by_line = [], {}
+    for word in words:
+        by_line.setdefault(word[0], []).append(word)
+    for line in by_line.values():
+        line.sort(key=lambda word: word[2])
+        height = max(word[5] - word[3] for word in line)
+        group = [line[0]]
+        for word in line[1:]:
+            if word[2] - group[-1][4] > 2 * height:
+                out.append((min(w[3] for w in group), group[0][2], " ".join(w[1] for w in group)))
+                group = []
+            group.append(word)
+        out.append((min(w[3] for w in group), group[0][2], " ".join(w[1] for w in group)))
+    return sorted(out)
+
+
 def copied_text_message(text):
     """What Copy as text says it did.
 

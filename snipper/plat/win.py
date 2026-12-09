@@ -241,7 +241,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1186,13 +1186,36 @@ def ocr(img):
     >>> ocr(Image.new("RGB", (200, 60), "white"))
     ''
     """
-    # the reader's blocking wait refuses to run on a thread in a single-threaded COM apartment,
-    # which the Tk thread is once the shell has been called, so it runs on a thread of its own
+    return _on_reader_thread(_ocr_here, img)
+
+
+def ocr_words(img):
+    """The words in a PIL image and where each is: (line, text, left, top, right, bottom) in the
+    picture's own pixels, through the same reader as ocr. Raises core.OcrUnavailable as ocr does.
+
+    >>> from PIL import ImageDraw, ImageFont
+    >>> img = Image.new("RGB", (540, 150), "white")
+    >>> draw = ImageDraw.Draw(img)
+    >>> font = ImageFont.truetype("segoeui.ttf", 40)
+    >>> draw.text((20, 10), "Magic Snipper 123", fill="black", font=font)
+    >>> draw.text((20, 80), "second line", fill="black", font=font)
+    >>> words = ocr_words(img)
+    >>> [(w[0], w[1]) for w in words]
+    [(0, 'Magic'), (0, 'Snipper'), (0, '123'), (1, 'second'), (1, 'line')]
+    >>> 15 <= words[0][2] <= 30, 80 <= words[3][3] <= 100
+    (True, True)
+    """
+    return _on_reader_thread(_ocr_words_here, img)
+
+
+def _on_reader_thread(read, img):
+    """read(img) on a thread of its own: the reader's blocking wait refuses to run on a thread in a
+    single-threaded COM apartment, which the Tk thread is once the shell has been called."""
     done = {}
 
     def work():
         try:
-            done["text"] = _ocr_here(img)
+            done["value"] = read(img)
         except BaseException as error:
             done["error"] = error
     worker = threading.Thread(target=work, name="snipper-ocr", daemon=True)
@@ -1202,10 +1225,32 @@ def ocr(img):
         raise core.OcrUnavailable("the Windows text reader didn't answer.")
     if "error" in done:
         raise done["error"]
-    return done["text"]
+    return done["value"]
 
 
 def _ocr_here(img):
+    result, _factor = _recognize(img)
+    lines = []
+    for line in result.lines:
+        words = list(line.words)
+        top = min((w.bounding_rect.y for w in words), default=0)
+        left = min((w.bounding_rect.x for w in words), default=0)
+        lines.append((top, left, line.text))
+    return core.join_lines(lines)
+
+
+def _ocr_words_here(img):
+    result, factor = _recognize(img)
+    found = []
+    for number, line in enumerate(result.lines):
+        for word in line.words:
+            box = word.bounding_rect
+            found.append((number, word.text, box.x, box.y, box.x + box.width, box.y + box.height))
+    return core.word_boxes(found, factor)
+
+
+def _recognize(img):
+    """(the reader's result for img, the factor img was scaled by before it read it)."""
     try:
         from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
         from winrt.windows.media.ocr import OcrEngine
@@ -1225,14 +1270,7 @@ def _ocr_here(img):
     writer.write_bytes(Image.merge("RGBA", (blue, green, red, alpha)).tobytes())
     bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8, img.width,
                                                     img.height, BitmapAlphaMode.PREMULTIPLIED)
-    result = engine.recognize_async(bitmap).get()
-    lines = []
-    for line in result.lines:
-        words = list(line.words)
-        top = min((w.bounding_rect.y for w in words), default=0)
-        left = min((w.bounding_rect.x for w in words), default=0)
-        lines.append((top, left, line.text))
-    return core.join_lines(lines)
+    return engine.recognize_async(bitmap).get(), factor
 
 
 def alert(text, title):

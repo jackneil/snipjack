@@ -72,7 +72,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1440,7 +1440,9 @@ def _set_languages(request):
         log.info("the text reader keeps its default language: " + traceback.format_exc().strip().splitlines()[-1])
 
 
-def _read_png(png):
+def _vision(png, each):
+    """Run Vision's text reader on png and call each(line, its best reading) for every line it
+    found, inside the autorelease pool the results live in."""
     import objc
     import Vision
     from Foundation import NSDictionary
@@ -1454,23 +1456,51 @@ def _read_png(png):
         ok, error = handler.performRequests_error_([request], None)
         if not ok:
             raise core.OcrUnavailable(f"the macOS text reader failed: {error}")
-        lines = []
         for found in request.results() or []:
             best = found.topCandidates_(1)
             if best:
-                box = found.boundingBox()  # 0 to 1, from the bottom-left
-                lines.append((round(1 - (box.origin.y + box.size.height), 4), round(box.origin.x, 4),
-                              str(best[0].string())))
-        return core.join_lines(lines)
+                each(found, best[0])
 
 
-def _read_on_helper(png, seconds):
+def _read_png(png):
+    lines = []
+
+    def each(found, best):
+        box = found.boundingBox()  # 0 to 1, from the bottom-left
+        lines.append((round(1 - (box.origin.y + box.size.height), 4), round(box.origin.x, 4), str(best.string())))
+    _vision(png, each)
+    return core.join_lines(lines)
+
+
+def _read_words_png(png, width, height):
+    """(line, text, left, top, right, bottom) of each word, in the pixels of the width x height
+    picture png is. A line's start and its top and bottom come from the line's own box; a word's
+    place along the line from its range, which Vision gives only roughly (up to 7 points off,
+    measured), so the first word starts where the line does."""
+    words = []
+
+    def each(found, best):
+        number = len({word[0] for word in words})
+        line = found.boundingBox()  # 0 to 1, from the bottom-left
+        top, bottom = (1 - line.origin.y - line.size.height) * height, (1 - line.origin.y) * height
+        text = str(best.string())
+        for index, match in enumerate(re.finditer(r"\S+", text)):
+            got = best.boundingBoxForRange_error_((match.start(), match.end() - match.start()), None)
+            piece = got[0] if isinstance(got, tuple) else got
+            box = piece.boundingBox() if piece is not None else line
+            left = line.origin.x if index == 0 else box.origin.x
+            words.append((number, match.group(), left * width, top, (box.origin.x + box.size.width) * width, bottom))
+    _vision(png, each)
+    return words
+
+
+def _read_on_helper(png, seconds, read=_read_png):
     done = {}
 
     def work():
         with _ocr_lock:
             try:
-                done["text"] = _read_png(png)
+                done["value"] = read(png)
             except BaseException as error:
                 done["error"] = error
     worker = threading.Thread(target=work, name="snipper-ocr", daemon=True)
@@ -1480,7 +1510,7 @@ def _read_on_helper(png, seconds):
         raise core.OcrUnavailable("the macOS text reader didn't answer.")
     if "error" in done:
         raise done["error"]
-    return done["text"]
+    return done["value"]
 
 
 def ocr(img):
@@ -1492,6 +1522,18 @@ def ocr(img):
         img = img.resize((max(1, round(img.width * factor)), max(1, round(img.height * factor))),
                          Image.Resampling.LANCZOS)
     return _read_on_helper(_png_bytes(img.convert("RGB")), 60)
+
+
+def ocr_words(img):
+    """The words in a PIL image and where each is: (line, text, left, top, right, bottom) in the
+    picture's own pixels, through the same reader as ocr. Raises core.OcrUnavailable as ocr does."""
+    factor = core.ocr_scale(img.width, img.height, 16000)
+    if factor != 1:
+        img = img.resize((max(1, round(img.width * factor)), max(1, round(img.height * factor))),
+                         Image.Resampling.LANCZOS)
+    width, height = img.size
+    words = _read_on_helper(_png_bytes(img.convert("RGB")), 60, read=lambda png: _read_words_png(png, width, height))
+    return core.word_boxes(words, factor)
 
 
 def warm_up():
