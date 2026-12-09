@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SnipJack survey test</title>
+<style>
+  body { font: 16px/1.5 "Segoe UI", -apple-system, sans-serif; margin: 24px; max-width: 640px; }
+  fieldset { margin: 0 0 18px; padding: 10px 14px; border: 1px solid #bbb; }
+  legend { font-weight: 600; }
+  .row { margin: 4px 0; }
+  .fake { display: flex; align-items: center; gap: 8px; margin: 4px 0; cursor: pointer; }
+  .fake .dot { width: 14px; height: 14px; border: 2px solid #444; border-radius: 50%; }
+  .fake[aria-checked="true"] .dot { background: #154c91; }
+</style>
+</head>
+<body>
+<h1>SnipJack survey test</h1>
+<p>A page for testing Answer it: each kind of question SnipJack has to find. Nothing here is sent anywhere.</p>
+
+<fieldset>
+  <legend>1. How often do you copy the same chart?</legend>
+  <div class="row"><input type="radio" name="often" id="o1" value="never"><label for="o1">Never</label></div>
+  <div class="row"><input type="radio" name="often" id="o2" value="weekly"><label for="o2">About once a week</label></div>
+  <div class="row"><input type="radio" name="often" id="o3" value="daily"><label for="o3">Every day</label></div>
+  <div class="row"><input type="radio" name="often" id="o4" value="hourly"><label for="o4">Yes, sometimes several times an hour</label></div>
+</fieldset>
+
+<fieldset>
+  <legend>2. Which apps do you paste into? Pick all that apply.</legend>
+  <div class="row"><input type="checkbox" id="c1"><label for="c1">Slack</label></div>
+  <div class="row"><input type="checkbox" id="c2"><label for="c2">Teams</label></div>
+  <div class="row"><input type="checkbox" id="c3"><label for="c3">Word</label></div>
+  <div class="row"><input type="checkbox" id="c4"><label for="c4">ChatGPT</label></div>
+</fieldset>
+
+<fieldset>
+  <legend>3. What would you add?</legend>
+  <label for="t1">Your answer</label><br>
+  <input type="text" id="t1" size="50">
+</fieldset>
+
+<fieldset>
+  <legend>4. Unlabeled: the text only sits beside each one</legend>
+  <div class="row"><input type="radio" name="bare" value="a"> Somewhat agree</div>
+  <div class="row"><input type="radio" name="bare" value="b"> Somewhat disagree</div>
+</fieldset>
+
+<fieldset>
+  <legend>5. Drawn radios (divs with ARIA roles)</legend>
+  <div role="radiogroup" aria-label="Drawn radios">
+    <div class="fake" role="radio" aria-checked="false" tabindex="0"><span class="dot"></span>Very satisfied</div>
+    <div class="fake" role="radio" aria-checked="false" tabindex="-1"><span class="dot"></span>Very dissatisfied</div>
+  </div>
+</fieldset>
+
+<button type="button" id="submit" onclick="document.getElementById('said').textContent = 'Submitted.'">Submit</button>
+<p id="said"></p>
+
+<script>
+  for (const radio of document.querySelectorAll(".fake")) {
+    radio.addEventListener("click", () => {
+      for (const other of document.querySelectorAll(".fake")) other.setAttribute("aria-checked", "false");
+      radio.setAttribute("aria-checked", "true");
+    });
+  }
+</script>
+</body>
+</html>

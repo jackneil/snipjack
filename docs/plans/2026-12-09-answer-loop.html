@@ -215,6 +215,48 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
   <li>If E3 is off by more than 3 px, the fallback is cut from v1 entirely.</li>
 </ul></aside>
 
+<h3>Findings so far (2026-12-09)</h3>
+<table><thead><tr><th>Experiment</th><th>Result</th><th>What it changes</th></tr></thead><tbody>
+<tr><td>E1, Chrome 2026-12 on Windows 11, 100% scaling (<code>tests/debugging/uia_probe.py</code>)</td>
+<td><b>Pass.</b>
+<ul>
+  <li>All 14 page controls of <code>survey.html</code> come through UI Automation with no Chrome flag: 4 radios, 4 checkboxes, the text box, the 2 unlabeled radios, the 2 ARIA <code>div</code> radios (as RadioButton) and Submit.</li>
+  <li>They come with names, rects inside the window, and states (<code>IsSelected</code>, <code>ToggleState</code>, <code>Value</code>).</li>
+  <li>The two unlabeled radios have empty names, as expected.</li>
+  <li>The tree is lazy: the first read finds 0 page controls, and they appear about 1 s later.</li>
+  <li>A read takes 0.4 to 2.5 s over the whole window (68 elements).</li>
+  <li>Covered by another window: the same names and rects.</li>
+  <li>Read on the Tk thread inside mainloop, and on an MTA worker thread: both work.</li>
+  <li>Submit is the only "Submit", and it is under the Document element. The browser's own 13 buttons are not.</li>
+  <li>Real clicks at the tree's rect centres selected the radio, checked 2 boxes and checked a drawn radio, and the tree's states followed. Typed text showed in <code>Value</code>.</li>
+</ul></td>
+<td>
+<ul>
+  <li><code>controls_in</code> retries once after 1 s when the document has no controls.</li>
+  <li>It searches from the Document element, not the whole window, to cut the read time.</li>
+  <li>It runs on a worker thread anyway, so the Tk loop never waits on it.</li>
+  <li>Uses <code>comtypes</code>, a new Windows dependency, pinned with hashes. <code>/lockdown</code> runs before release.</li>
+</ul></td></tr>
+<tr><td>E1, Edge, same machine</td><td><b>Pass</b>, the same 14 controls, the same lazy start, and Submit alone inside the document.</td><td>None.</td></tr>
+<tr><td>E1, Firefox</td><td>Not installed on this machine, so untested.</td><td>Firefox counts as unproven in the README until someone runs the probe there.</td></tr>
+<tr><td>E3, Windows (<code>tests/debugging/ocr_boxes_probe.py</code>)</td>
+<td><b>Pass for normal text, with one quirk.</b>
+<ul>
+  <li>Word centres land within 0.5 px when the picture holds a normal amount of text: a small area that the reader doubles, a full page, and two columns.</li>
+  <li>Two columns at the same height are never merged into one line. Sidebar and reply stay apart.</li>
+  <li>"5:" in normal text is read.</li>
+  <li><b>Quirk:</b> on a large, nearly empty picture (3 lone words on 1100 x 1000), the reader's positions come back squeezed about 3.5% toward the middle. That puts them up to 17 px off at 12 pt and 11.5 px off at 11 pt. It repeats exactly, and it is the reader's doing, not SnipJack's scaling.</li>
+</ul></td>
+<td>
+<ul>
+  <li>Clicks on the tree path never use OCR positions.</li>
+  <li>The fallback re-reads a small crop around the word it will click, which the reader doubles and gets exact, and clicks from that.</li>
+  <li>OCR labels for unlabeled radios match by row with the tree's rects, so a few pixels off doesn't matter.</li>
+  <li>The reply's 40 px column rule is relative, so a 3.5% squeeze doesn't break it.</li>
+</ul></td></tr>
+<tr><td>E2, E3 on a Mac, E4</td><td>Not run yet.</td><td>E2 and Mac E3 need the <code>survey</code> and <code>ocrboxes</code> probes in a signed test build. E4 needs Jack sending the 20 messages by hand.</td></tr>
+</tbody></table>
+
 <h2 id="m1">M1: <code>snipper/answer.py</code>, the logic</h2>
 <p>Pure functions, no imports from <code>plat</code>. Tests are doctests. Add <code>test_answer_doctests</code> to <code>tests/unit/test_doctests.py</code> (<code>_run("snipper.answer")</code>), so CI runs them on both OSes.</p>
 <ul class="tasks">
