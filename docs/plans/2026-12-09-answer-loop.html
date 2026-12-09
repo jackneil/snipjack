@@ -6,7 +6,7 @@
 <title>Answer it: the answer loop, design and implementation plan</title>
 <meta name="jacked:type" content="plan">
 <meta name="jacked:status" content="draft">
-<meta name="jacked:branch" content="jack_20261209_1">
+<meta name="jacked:branch" content="jack_20261209_3">
 <meta name="jacked:date" content="2026-12-09">
 <meta name="jacked:project" content="snipjack">
 <style>
@@ -54,7 +54,7 @@
 <div class="meta">
   <div class="kv"><span class="k">Status:</span><span class="v"><span class="badge info">draft, awaiting review</span></span></div>
   <div class="kv"><span class="k">Date:</span><span class="v">2026-12-09</span></div>
-  <div class="kv"><span class="k">Branch:</span><span class="v">jack_20261209_1</span></div>
+  <div class="kv"><span class="k">Branch:</span><span class="v">jack_20261209_3</span></div>
   <div class="kv"><span class="k">Type:</span><span class="v">design + plan</span></div>
   <div class="kv"><span class="k">Risk tier:</span><span class="v">LARGE (new subsystem)</span></div>
 </div>
@@ -254,7 +254,29 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
   <li>OCR labels for unlabeled radios match by row with the tree's rects, so a few pixels off doesn't matter.</li>
   <li>The reply's 40 px column rule is relative, so a 3.5% squeeze doesn't break it.</li>
 </ul></td></tr>
-<tr><td>E2, E3 on a Mac, E4</td><td>Not run yet.</td><td>E2 and Mac E3 need the <code>survey</code> and <code>ocrboxes</code> probes in a signed test build. E4 needs Jack sending the 20 messages by hand.</td></tr>
+<tr><td>E2, Chrome on Jack's MacBook (macOS 26), probe <code>survey</code> in the signed test build</td>
+<td><b>Pass.</b>
+<ul>
+  <li>All 14 page controls come through Accessibility with labels (<code>AXTitle</code>), values (0/1, text) and rects in points inside the window.</li>
+  <li>Submit is the only one inside the <code>AXWebArea</code>. Chrome's own 10 buttons are outside it.</li>
+  <li><b><code>AXPress</code> worked</b> on a radio (its value went to 1). The vendor's "AXPress does nothing in browsers" claim is false for Chrome here.</li>
+  <li>A real click (<code>mac.click(expect=)</code>) worked, and the value followed.</li>
+  <li>Fully covered by another window: the same labels and rects. 300 ms after <code>mac.activate</code>: all 14 there.</li>
+  <li><b>Chrome's tree stays empty without <code>AXEnhancedUserInterface</code></b>: 0 page controls after 5 s of asking. Set, it comes on 2 to 3 s later, even though the set returns -25208. One run needed more than 2 s.</li>
+</ul></td>
+<td>
+<ul>
+  <li><code>controls_in</code> on a Mac sets <code>AXEnhancedUserInterface</code> on the browser app, polls up to 8 s for the page's controls, then puts the old value back in a <code>finally</code>.</li>
+  <li>Acting stays real clicks on both platforms (one code path), even though <code>AXPress</code> would work in Chrome.</li>
+</ul></td></tr>
+<tr><td>E3 on the Mac, probe <code>ocrboxes</code> (Retina, scale 2)</td>
+<td><b>Pass for rows and line starts.</b>
+<ul>
+  <li>Vision's word boxes, mapped to points, against where Accessibility puts the same text: up and down within 2.7 points for every word compared.</li>
+  <li>Across, within 3.2 points, except one word off by 7.0. Apple documents per-word boxes inside a line (<code>boundingBoxForRange</code>) as approximate.</li>
+</ul></td>
+<td>On a Mac, positions come from Vision's line boxes, which are the reader's own. Per-word ranges are used only to split a line's text, never to place a click. The fallback clicks the start of a line, refined on a small crop, as on Windows.</td></tr>
+<tr><td>E4</td><td>Not run yet.</td><td>Needs Jack: about 20 sends of the real message to ChatGPT with the existing "Send it", from a numbered picture of <code>survey.html</code>.</td></tr>
 </tbody></table>
 
 <h2 id="m1">M1: <code>snipper/answer.py</code>, the logic</h2>
