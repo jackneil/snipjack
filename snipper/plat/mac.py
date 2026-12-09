@@ -956,27 +956,31 @@ def _ax_box(element):
 
 
 def _ax_page(window_element, limit=5000):
-    """(controls, captcha) of the web page in a window, or None when it shows no page controls yet."""
+    """(controls, captcha) of the web page in a window, or None when it shows no page controls yet.
+    Only controls whose middle is in the page's visible box count: Chrome gives the ones scrolled
+    out of view a position too, which can lie over the window's own tab strip."""
     controls, captcha, seen = [], False, 0
-    stack = [(window_element, False, None)]
+    stack = [(window_element, None, None)]
     while stack and seen < limit:
-        element, in_page, group = stack.pop()
+        element, page, group = stack.pop()
         seen += 1
         role = _ax_get(element, "AXRole")
         name = str(_ax_get(element, "AXTitle") or _ax_get(element, "AXDescription") or "")
-        in_page = in_page or role == "AXWebArea"
-        if in_page:
+        if page is None and role == "AXWebArea":
+            page = _ax_box(element)
+        if page is not None:
             captcha = captcha or core.names_captcha(name)
             if role in ("AXGroup", "AXRadioGroup") and name:
                 group = name
             kind = _AX_KINDS.get(role)
             box = _ax_box(element) if kind else None
-            if kind and box and box[2] > box[0] and box[3] > box[1] and _ax_get(element, "AXEnabled") is not False:
+            seen_now = box is not None and core.on_monitors(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), [page])
+            if kind and seen_now and box[2] > box[0] and box[3] > box[1] and _ax_get(element, "AXEnabled") is not False:
                 value = _ax_get(element, "AXValue")
                 state = str(value or "") if kind == "text" else (bool(value) if kind != "button" else None)
                 controls.append({"kind": kind, "label": name, "rect": box, "group": group if kind == "one" else None,
                                  "state": state})
-        stack.extend((child, in_page, group) for child in reversed(list(_ax_get(element, "AXChildren") or ())))
+        stack.extend((child, page, group) for child in reversed(list(_ax_get(element, "AXChildren") or ())))
     return (controls, captcha) if controls or captcha else None
 
 

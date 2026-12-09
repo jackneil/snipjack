@@ -443,25 +443,40 @@ def click_point(mark):
     return (left + right) // 2, (top + bottom) // 2
 
 
+def tree_name(control):
+    """The name the tree gave a control: its label, unless the label was read in by OCR (a radio
+    with no name of its own), when it's the empty name the tree gave.
+
+    >>> tree_name({"label": "Yes"}), tree_name({"label": "Agree", "name": ""})
+    ('Yes', '')
+    """
+    return control.get("name", control["label"])
+
+
 def same_controls(before, after):
     """True when a fresh read of the question shows the same controls, in the same order, as the
-    one sent: same kinds, same names.
+    one sent: same kinds, same names as the tree gives them.
 
     >>> one = lambda label, top: {"kind": "one", "label": label, "rect": (0, top, 9, top + 9)}
     >>> same_controls([one("Yes", 0), one("No", 20)], [one("Yes", 5), one("No", 25)])
     True
     >>> same_controls([one("Yes", 0), one("No", 20)], [one("Yes", 0), one("Maybe", 20)])
     False
+    >>> same_controls([dict(one("Agree", 0), name="")], [one("", 0)])  # its label came from OCR
+    True
     """
-    return [(c["kind"], c["label"]) for c in before] == [(c["kind"], c["label"]) for c in after]
+    return [(c["kind"], tree_name(c)) for c in before] == [(c["kind"], tree_name(c)) for c in after]
 
 
 class ReplyWait:
-    """When to read the chat window, from small pictures of it taken a second apart: once it has
-    changed since the question went in (more than MOVED of it), then held still (under STILL) for
-    STEADY pairs in a row, and only when it changed since the last read. An answer counts once two
-    reads in a row give the same one: a stream that pauses mid-word looks still to a thumbnail, and
-    half an answer line must never be taken for the whole.
+    """When to read the chat window, from small pictures of it (core.thumbnail, THUMB wide) taken a
+    second apart: once it has changed since the question went in (more than MOVED of it), then held
+    still (under STILL) for STEADY pairs in a row, and only when it changed since the last read. An
+    answer counts once two reads in a row give the same one: a stream that pauses mid-word can look
+    still, and half an answer line must never be taken for the whole.
+
+    Measured on a 900 by 1000 window at THUMB 160: one reply line changes 0.22% of it, one more
+    word 0.05%, a text caret about 0.01%.
 
     >>> pic = lambda *values: ((len(values), 1), bytes(v for value in values for v in (value,) * 3))
     >>> wait = ReplyWait(pic(0, 0, 0, 0))
@@ -478,7 +493,7 @@ class ReplyWait:
     >>> wait.see(pic(99, 99, 99, 0)), wait.read(pic(99, 99, 99, 0), {"numbers": [3]})
     (True, {'numbers': [3]})
     """
-    MOVED, STILL, STEADY = 0.005, 0.002, 2
+    THUMB, MOVED, STILL, STEADY = 160, 0.001, 0.0003, 2
 
     def __init__(self, first):
         self.first = self.last = first
@@ -533,9 +548,11 @@ def confirm(answer, picked, fresh):
     True
     >>> confirm({"numbers": [5], "text": "thrice"}, [box], [box])
     "Typed into 5, but the box doesn't hold the chat's text. Check it."
+    >>> confirm({"numbers": [3], "text": None}, [dict(radio("Agree", False), name="")], [radio("", True)]) is None
+    True
     """
     for mark in picked:
-        same = [c for c in fresh if c["kind"] == mark["kind"] and c["label"] == mark["label"]]
+        same = [c for c in fresh if c["kind"] == mark["kind"] and tree_name(c) == tree_name(mark)]
         if not same:
             return f"Acted on {mark['number']}, but it's gone from the page now. Check it."
         cx, cy = click_point(mark)
