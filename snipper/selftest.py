@@ -272,6 +272,78 @@ class Survey:
         return made, False
 
 
+SURVEY_QUESTIONS = {"radio": ("Never", "About once a week", "Every day", "Yes, sometimes several times an hour"),
+                    "boxes": ("Slack", "Teams", "Word", "ChatGPT"), "typed": ("Your answer",), "unlabeled": ()}
+
+
+def answer_on_page(root, app, window, say):
+    """Answer it end to end on the tree path: tests/debugging/survey.html open in window (a
+    browser's), the app's own run, a stand-in chat answering. Real clicks and keys go into the
+    browser. say(line) gets a RESULT line for each question, confirmed through the page's tree.
+    The debugging probe on Windows and the Mac probe answerchrome both run this. Returns how many
+    of the five came out right."""
+    def pump(seconds, until=lambda: False):
+        end = time.time() + seconds
+        while time.time() < end and not until():
+            root.update()
+            time.sleep(0.02)
+
+    screen_w = plat.primary_size()[0]
+    chat = Chat(root, f"640x520+{max(0, screen_w - 660)}+120")
+    try:
+        plat.activate(window)
+        pump(0.5)
+        page, _captcha = plat.page_controls(window)
+        say(f"page: {len(page)} controls")
+        right = 0
+
+        def area_of(labels):
+            rects = [c["rect"] for c in page if c["kind"] != "button"
+                     and (c["label"] in labels or (not labels and c["label"] == ""))]
+            return window["rect"][0] + 12, min(r[1] for r in rects) - 45, window["rect"][2] - 40, max(
+                r[3] for r in rects) + 12
+
+        def ask(name, labels, reply, submit=False):
+            chat.clear()
+            chat.reply = reply
+            app.save(answer={"submit": submit}, source={"kind": "area"}, box=list(area_of(labels)))
+            app.remember_spot(chat.spot())
+            app.run("answer")
+            pump(60, until=lambda: app.answering is None)
+            if app.answering is not None:
+                app.answering.stop()
+                pump(1)
+            plat.activate(window)
+            pump(0.4)
+            now, _ = plat.page_controls(window)
+            say(f"{name}: {app.status.get()}")
+            return {c["label"]: c["state"] for c in now if c["kind"] != "button"}, now
+
+        def result(words, ok, detail=""):
+            say(f"RESULT {words}: {ok} {detail}".rstrip())
+            return int(bool(ok))
+
+        state, _ = ask("radio", SURVEY_QUESTIONS["radio"], lambda code: ["Thinking about it.\n", f"{code} 3 | Every day"])
+        right += result("radio: Every day chosen, nothing else", state.get("Every day") is True
+                        and state.get("Never") is False)
+        state, _ = ask("boxes", SURVEY_QUESTIONS["boxes"], lambda code: [f"{code} 1, 4 | Slack, ChatGPT"])
+        right += result("boxes: Slack and ChatGPT checked, Teams and Word not",
+                        [state.get(n) for n in ("Slack", "Teams", "Word", "ChatGPT")] == [True, False, False, True])
+        state, _ = ask("typed", SURVEY_QUESTIONS["typed"], lambda code: [f"{code} 1: a hotkey for ", f"the last area {code}"],
+                       submit=True)
+        right += result("typed: the box holds the text, no Submit", state.get("Your answer") == "a hotkey for the last area"
+                        and "Pressed" not in app.status.get(), repr(state.get("Your answer")))
+        _state, now = ask("unlabeled", SURVEY_QUESTIONS["unlabeled"], lambda code: [f"{code} 2 | Somewhat disagree"])
+        bare = [c["state"] for c in now if c["kind"] == "one" and c["label"] == ""]
+        right += result("unlabeled: the second one chosen, by its words read beside it", bare == [False, True], bare)
+        ask("submit", SURVEY_QUESTIONS["radio"], lambda code: [f"{code} 1 | Never"], submit=True)
+        right += result("submit: pressed once with the setting on",
+                        app.status.get() == "Picked 1, Never. Pressed Submit.")
+        return right
+    finally:
+        chat.win.destroy()
+
+
 class SelfTest:
     def __init__(self, root, app, shot_path=None, only=None):
         self.root, self.app, self.shot_path = root, app, shot_path

@@ -30,6 +30,7 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     ocrboxes     E3 of the answer loop on a Mac: Vision's word boxes in that page, mapped to screen
                  points, against where Chrome's Accessibility says the same text is
     pagecontrols the app's own mac.page_controls on that page, and answer.in_area and submit_button
+    answerchrome Answer it end to end on that page, with a stand-in chat (takes the mouse and keyboard)
 """
 import os
 import subprocess
@@ -42,7 +43,7 @@ from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
           "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs",
-          "survey", "ocrboxes", "pagecontrols")
+          "survey", "ocrboxes", "pagecontrols", "answerchrome")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -55,7 +56,7 @@ def parse(argv):
     >>> parse(["spy"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols [seconds]
+    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -452,8 +453,9 @@ SURVEY_TITLE = "SnipJack survey test"
 SURVEY_ROLES = ("AXRadioButton", "AXCheckBox", "AXTextField", "AXButton", "AXStaticText")
 
 
-def _survey_window(say):
-    """Chrome, in a throwaway profile, showing survey.html: (window, profile folder) or None."""
+def _survey_window(say, zoom=None):
+    """Chrome, in a throwaway profile, showing survey.html: (window, profile folder) or None. zoom
+    (a factor) draws the page smaller, so all of it, Submit too, fits a laptop's screen."""
     import tempfile
 
     from snipper.plat import mac
@@ -461,9 +463,11 @@ def _survey_window(say):
         say(f"survey.html isn't at {SURVEY_PAGE}")
         return None
     folder = Path(tempfile.mkdtemp(prefix="snipsurvey-"))
+    scale = [f"--force-device-scale-factor={zoom}"] if zoom else []
     subprocess.run(["open", "-na", "Google Chrome", "--args", f"--user-data-dir={folder / 'profile'}",
                     "--no-first-run", "--no-default-browser-check", "--new-window", "--window-position=80,60",
-                    "--window-size=900,1000", SURVEY_PAGE.as_uri()], capture_output=True, timeout=30, check=False)
+                    "--window-size=900,1000", *scale, SURVEY_PAGE.as_uri()], capture_output=True, timeout=30,
+                   check=False)
     for _ in range(30):
         time.sleep(0.5)
         window = next((w for w in mac._windows() if str(w.get("title") or "").startswith(SURVEY_TITLE)), None)
@@ -599,9 +603,11 @@ def probe_pagecontrols(say, seconds):
         return
     window, _folder = opened
     say(f"brought to the front: {mac.activate(window)}")
-    started = time.monotonic()
-    controls, captcha = mac.page_controls(window)
-    say(f"page_controls: {len(controls)} controls, captcha {captcha}, in {time.monotonic() - started:.1f} s")
+    for read in range(3):  # a run reads the tree three times or more in one process
+        started = time.monotonic()
+        controls, captcha = mac.page_controls(window)
+        say(f"page_controls read {read + 1}: {len(controls)} controls, captcha {captcha}, "
+            f"in {time.monotonic() - started:.1f} s")
     for c in controls:
         say(f"  {c['kind']:6} {c['label'][:36]!r:40} group={str(c['group'])[:28]!r:32} state={c['state']!r} {c['rect']}")
     radios = [c for c in controls if c["kind"] == "one" and c["label"] in ("Never", "Every day")]
@@ -616,6 +622,36 @@ def probe_pagecontrols(say, seconds):
     app, _element = mac._ax_window(window["pid"], window["id"])
     say(f"RESULT AXEnhancedUserInterface put back: {_ax(app, 'AXEnhancedUserInterface')!r}")
     subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def probe_answerchrome(say, seconds):
+    """Answer it end to end on the tree path (selftest.answer_on_page): the app's own run, in
+    instance 'probe' with a temp data folder, on survey.html in Chrome at 75% so Submit is on the
+    screen, with the self-test's stand-in chat answering. Takes the mouse and keyboard."""
+    import tempfile
+    import tkinter as tk
+
+    from snipper import core, plat
+    from snipper.app import App
+    from snipper.selftest import answer_on_page
+    names = core.instance_names("probe")
+    if not plat.claim_instance(names["mutex"]):
+        say("another probe instance is running")
+        return
+    opened = _survey_window(say, zoom=0.75)
+    if opened is None:
+        return
+    window, _folder = opened
+    root = tk.Tk()
+    root.withdraw()
+    root.tk.call("tk", "scaling", plat.system_dpi() / 72)
+    core.set_mac_words(plat.ui["mac_words"])
+    app = App(root, Path(tempfile.mkdtemp(prefix="snipprobe-")), names, testing=True)
+    try:
+        say(f"{answer_on_page(root, app, window, say)} of 5 right")
+    finally:
+        root.destroy()
+        subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
 
 
 def _vision_words(img):
@@ -1135,7 +1171,8 @@ def main(argv, folder=None):
              "pastekinds3": lambda s, n: probe_pastekinds(s, n, parts=("textedit", "word", "notes", "docs")),
              "pasteclean": probe_pasteclean, "notesclean": probe_notesclean,
              "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs,
-             "survey": probe_survey, "ocrboxes": probe_ocrboxes, "pagecontrols": probe_pagecontrols}[name](say, seconds)
+             "survey": probe_survey, "ocrboxes": probe_ocrboxes, "pagecontrols": probe_pagecontrols,
+             "answerchrome": probe_answerchrome}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1
