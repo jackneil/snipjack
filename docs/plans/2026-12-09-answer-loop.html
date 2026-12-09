@@ -103,7 +103,8 @@
   <li><b>Send.</b> Grab the area, draw a blue number beside each control (<code>answer.draw_marks</code>), and keep the unmarked picture, the controls, the window id and the title. Then paste into the chat as "Send it": picture, message, Enter. The existing paste machinery does this, and its clipboard restore and click guards come with it.</li>
   <li><b>Wait for the reply.</b> The paste leaves the chat in front, where it keeps drawing. Grab the chat window once a second, as Tk timer steps like the paste's own (<code>job.timers</code>), so the other shortcuts, and the stop, stay live. The wait has these parts:
     <ul>
-      <li>It is over once the picture has changed since the send (<code>core.changed_fraction</code> above 0.5%), a whole answer parses (<code>answer.parse_reply</code> on <code>ocr_words</code> lines), and three grabs in a row differ by under 0.2%. That threshold covers a blinking caret and the small animations of chat UIs.</li>
+      <li>The picture must first have changed since the send (<code>core.changed_fraction</code> above 0.5%), then three grabs in a row must differ by under 0.2%. That threshold covers a blinking caret and the small animations of chat UIs. Only then does it read the window. The read runs on a worker thread whose result a timer step polls, never through <code>plat.ocr</code>'s join on the Tk thread, which can block for 30 to 60 seconds.</li>
+      <li>The wait is over when that read parses as a whole answer (<code>answer.parse_reply</code> on lines built from <code>ocr_words</code> boxes, given the numbers of the text boxes). If it doesn't, the grabbing goes on, and it reads again after the next change settles.</li>
       <li>It gives up after 120 seconds ("The chat hasn't answered in 2 minutes").</li>
       <li>The user may use the mouse and keyboard freely while it waits, for example to read the chat.</li>
       <li>While it runs, Copy and paste now and Watch refuse to start ("Answer it is running: press Ctrl+Alt+Q to stop it"), and Answer it refuses to start while a Watch is on.</li>
@@ -114,7 +115,7 @@
       <li><code>plat.activate(question window)</code>, wait 300 ms for it to draw, then check the same window and title.</li>
       <li>Read the tree again: the same controls with the same labels. Positions are taken from this fresh read, not the first one.</li>
       <li>Grab the area again and compare it to the sent (unmarked) picture: <code>core.changed_fraction</code> at or under 1%.</li>
-      <li>The user is not using the mouse or keyboard: <code>plat.idle_seconds()</code> of at least 0.5. Otherwise it waits up to 10 seconds for a quiet half second, then stops ("You were using the mouse, so it didn't click").</li>
+      <li>The user is not using the mouse or keyboard. This uses the paste job's own guard (<code>_guarded</code>), which already tells SnipJack's own activate, clicks and keys apart from the user's, so the clicks between checkboxes don't trip it. When the user is active, it waits up to 10 seconds for a quiet moment, then stops ("You were using the mouse, so it didn't click").</li>
     </ul>
     Any of these failing stops the run and names the reason.</li>
   <li><b>Act.</b> Radio: <code>plat.click(center, expect=window_id)</code>. Checkboxes: click each named one whose state is wrong. Text box: click it, then paste the text through the clipboard (restored afterwards). Never press Enter.</li>
@@ -145,8 +146,10 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
       <li>ambiguous words are refused ("Somewhat" alone leads by 0.09, "very disatisfied" by 0.04).</li>
     </ul>
     A misread or mistyped number therefore stops the run instead of clicking the neighbour.</li>
-  <li><b>A typed answer ends with the code again.</b> It runs from the colon to that code, over as many lines as it wraps to. Only lines that start within 40 px of the first line's left edge count, so a sidebar's lines at the same height are left out. With no closing code yet, the answer is still coming in, and the wait goes on. At 120 seconds without it: "The chat's typed answer didn't come through whole. Nothing was typed."</li>
-  <li><b>After typing, the tree's value must equal the text.</b> Otherwise it stops before Submit.</li>
+  <li><b>A colon means typed text only after a text box's number.</b> Chats write <code>k7qx 3: Strongly agree</code> for a radio too, and after any other number a colon is read as the bar. Otherwise the run would wait out two minutes for a closing code that never comes.</li>
+  <li><b>Pick-several words are split on commas, and regrouped.</b> A label can hold a comma of its own ("Yes, sometimes"). The check tries every way of joining neighbouring pieces back into as many choices as numbers, and passes if one way matches every number.</li>
+  <li><b>A typed answer ends with the code again.</b> It runs from the colon to that code, over as many lines as it wraps to. Lines are built from OCR word boxes, split where a gap is wider than the words would leave, so a sidebar's text at the same height is a line of its own, never glued on. Only lines that start within 40 px of the code word's own left edge count. With no closing code yet, the answer is still coming in, and the wait goes on. At 120 seconds without it: "The chat's typed answer didn't come through whole. Nothing was typed."</li>
+  <li><b>After typing, the tree's value must equal the text.</b> Otherwise it stops before Submit. That proves the box holds what OCR read, not what the chat wrote. So, until E1/E2 show the chat's reply text can be read from the chat page's own tree, auto-submit never follows a typed answer: "Typed it. Check it and submit it yourself." Radios and checkboxes don't have this gap, because their words are matched against labels the tree gave.</li>
 </ul>
 
 <h2 id="files">Files</h2>
@@ -154,7 +157,7 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
 <tr><td><code>snipper/answer.py</code></td><td>New. Pure logic with doctests: code, message, numbering, stops, reply parsing, checks, marks drawing.</td></tr>
 <tr><td><code>snipper/core.py</code></td><td>The <code>answer</code> hotkey (<code>ctrl+alt+q</code>) and action name, <code>settings["answer"] = {"submit": False}</code> in defaults and normalize, and <code>word_boxes(lines, factor)</code>, the shared mapping from reader coordinates to picture coordinates.</td></tr>
 <tr><td><code>snipper/plat/win.py</code>, <code>snipper/plat/mac.py</code></td><td><code>ocr_words(img)</code> and <code>controls_in(window, rect)</code>, in <code>__all__</code> of both (the parity test enforces that).</td></tr>
-<tr><td><code>snipper/app.py</code></td><td>The <code>answer</code> action and its run (a job like paste, on the app's worker), the Snip tab button, the Settings checkbox, and the Shortcuts row (automatic from the hotkey tables).</td></tr>
+<tr><td><code>snipper/app.py</code></td><td>The <code>answer</code> action and its run (Tk timer steps like the paste job, with OCR on a polled worker thread), the Snip tab button, the Settings checkbox, and the Shortcuts row (automatic from the hotkey tables).</td></tr>
 <tr><td><code>snipper/selftest.py</code></td><td>Section <code>answer</code>: a fake survey window and a fake chat window, end to end.</td></tr>
 <tr><td><code>packaging/mac/probes.py</code>, <code>tests/debugging/survey_probe.py</code></td><td>Chrome probes against a local survey page: the tree, a click, a confirm.</td></tr>
 <tr><td><code>requirements.txt</code>, <code>packaging/windows/requirements-lock.txt</code></td><td>Only if M0 says Windows needs <code>comtypes</code>. Hash-locked like the rest.</td></tr>
@@ -162,7 +165,8 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
 </tbody></table>
 
 <h2 id="m0">M0: experiments that decide the forks</h2>
-<p>These are throwaway scripts in <code>tests/debugging/</code>, run on real machines. Each one writes yes/no lines and its findings go into this plan. No feature code until all three are back.</p>
+<p>These are throwaway scripts in <code>tests/debugging/</code>, run on real machines. Each one writes yes/no lines and its findings go into this plan. No feature code until all four are back.</p>
+<aside class="callout warn">E1 and E3 move the mouse and type on Windows, so Jack keeps his hands off while they run. E2 opens Chrome windows on his Mac. Warn before each one.</aside>
 <h3>E1, Windows: does Python see and act on Chrome's page controls through UI Automation?</h3>
 <ul class="tasks">
   <li><input type="checkbox" disabled> Write <code>tests/debugging/survey.html</code>: a title, one radio group (4 choices), one checkbox group (4), one text box, a Submit button. A <code>&lt;label for&gt;</code> on each. A second copy has no labels (only adjacent text), and a third draws custom <code>div</code> "radios" with ARIA roles.</li>
@@ -177,6 +181,7 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
   <li><input type="checkbox" disabled> Read the tree from a worker thread inside a running Tk process, scoped to the target window, not from a bare script: the OCR code records that the Tk thread's COM apartment breaks blocking WinRT calls, and UIA is COM too. Record which thread and apartment work.</li>
   <li><input type="checkbox" disabled> Read it with the Chrome window fully covered by another window: do the controls, names and states still come back, and are the rects right?</li>
   <li><input type="checkbox" disabled> Check the Submit rule: is the page's Submit button under the Document element, apart from the browser's own buttons?</li>
+  <li><input type="checkbox" disabled> With ChatGPT open in Chrome, can its reply text be read from the chat page's tree, as text rather than pixels? If so, typed answers can be checked against what the chat wrote, and auto-submit after them can be allowed.</li>
   <li><input type="checkbox" disabled> Repeat on Edge and Firefox. Note the version of each browser.</li>
 </ul>
 <h3>E2, Mac: does Chrome show its page controls to an outside app?</h3>
@@ -186,6 +191,7 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
   <li><input type="checkbox" disabled> Then test the vendor claim: does <code>AXPress</code> on a radio change <code>AXValue</code>? And does a real mouse click (the existing <code>mac.click</code>) change it?</li>
   <li><input type="checkbox" disabled> Read it with the Chrome window covered by another window, and again 300 ms after <code>mac.activate</code> brings it back: do the tree and a fresh <code>grab_window</code> both come back current?</li>
   <li><input type="checkbox" disabled> Is the page's Submit button under <code>AXWebArea</code>, apart from Chrome's own buttons?</li>
+  <li><input type="checkbox" disabled> Can a ChatGPT reply be read as text from Chrome's tree (<code>AXStaticText</code> values under the chat's <code>AXWebArea</code>)?</li>
   <li><input type="checkbox" disabled> Turn <code>AXEnhancedUserInterface</code> back off afterwards, and note any side effect (window moves, animations) while it was on. Repeat with Safari.</li>
 </ul>
 <h3>E3, both: do OCR word boxes map back to the right screen spot?</h3>
@@ -193,6 +199,14 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
   <li><input type="checkbox" disabled> Windows: keep each <code>OcrWord.bounding_rect</code> and divide by the <code>ocr_scale</code> factor. On a small area (where the factor is 2) and a large one, the box centre must land within 3 px of the word's real position (drawn into a Tk window at a known spot).</li>
   <li><input type="checkbox" disabled> Mac: Vision gives line boxes from 0 to 1, bottom-left origin. Per-word boxes come from <code>boundingBoxForRange</code>. Map them to picture pixels, then to screen points (picture pixels divided by the Retina scale). Check against a drawn word on a Retina screen and on a 1x external screen.</li>
   <li><input type="checkbox" disabled> Only the <code>plain</code> view feeds positions. The cleaned views (<code>ocr_views</code>) are for reading only, because <code>open</code> doubles the picture.</li>
+  <li><input type="checkbox" disabled> Two columns: a sidebar of short lines beside a reply column, at the same heights. Does Windows OCR, or Vision, merge same-height text from both columns into one line? Either way, check that lines built from word boxes (split at wide gaps) keep the reply's lines apart, with their left edge on the reply column.</li>
+</ul>
+<h3>E4, the reply format against a real chat</h3>
+<ul class="tasks">
+  <li><input type="checkbox" disabled> With the existing "Send it", send the real <code>answer.message</code> with a numbered picture of <code>survey.html</code> to ChatGPT in Chrome by hand, about 20 times across the three kinds, half in a light theme and half in a dark one.</li>
+  <li><input type="checkbox" disabled> For each, grab the chat window, OCR it, and run <code>parse_reply</code> and <code>check</code>. Count how often the last line parses and passes.</li>
+  <li><input type="checkbox" disabled> Tally every deviation: a colon on a choice, missing words, a missing closing code, the code in bold or a code block, an extra line after it. Adjust the message and the parser to what the real chat does before <code>answer.py</code> is frozen.</li>
+  <li><input type="checkbox" disabled> Pass bar: 18 of 20 parse and pass the check, and none of the other 2 would click a wrong choice.</li>
 </ul>
 <aside class="callout"><strong>Forks:</strong>
 <ul>
@@ -307,30 +321,34 @@ def stop_reason(marks, area, captcha=False):
     return None
 
 
-def parse_reply(lines, code):
+def parse_reply(lines, code, boxes=()):
     """The chat's answer, read from the lines OCR found in its window, or None while there's no
-    whole one. lines: (top, left, text) as the reader gives them. The last answer line wins. A typed
-    answer runs from its colon to the code written again, over as many lines as it wraps to, taking
-    only lines that start in its own column, so a sidebar's lines at the same height are left out.
-    OCR often reads | as l, I, ! or /, so those count as the bar.
+    whole one. lines: (top, left, text), built from word boxes so a line never spans two columns;
+    boxes: the numbers of the boxes to type in. The last answer line wins. After a box's number, a
+    colon starts a typed answer, which runs to the code written again, over as many lines as it
+    wraps to, taking only lines that start in its own column. After any other number a colon is
+    read as the bar (chats write it either way), and OCR often reads | as l, I, ! or /, so those
+    count too.
 
     &gt;&gt;&gt; parse_reply([(10, 5, "Thinking it over."), (30, 5, "k7qx 3 | Strongly agree")], "k7qx")
     {'numbers': [3], 'words': 'Strongly agree', 'text': None}
     &gt;&gt;&gt; parse_reply([(10, 5, "K7QX 1, 4 l Red, Blue")], "k7qx")
     {'numbers': [1, 4], 'words': 'Red, Blue', 'text': None}
+    &gt;&gt;&gt; parse_reply([(10, 5, "k7qx 3: Strongly agree")], "k7qx", boxes=(5,))
+    {'numbers': [3], 'words': 'Strongly agree', 'text': None}
     &gt;&gt;&gt; parse_reply([(10, 5, "k7qx 2 | Old"), (30, 5, "k7qx 3 | New")], "k7qx")["numbers"]
     [3]
     &gt;&gt;&gt; parse_reply([(10, 5, "the code k-7-q-x without its dashes")], "k7qx") is None
     True
     &gt;&gt;&gt; parse_reply([(10, 5, "ak7qx 3 | glued")], "k7qx") is None
     True
-    &gt;&gt;&gt; parse_reply([(10, 5, "k7qx 5: about twice a week k7qx")], "k7qx")
+    &gt;&gt;&gt; parse_reply([(10, 5, "k7qx 5: about twice a week k7qx")], "k7qx", boxes=(5,))
     {'numbers': [5], 'words': '', 'text': 'about twice a week'}
     &gt;&gt;&gt; wrapped = [(10, 200, "k7qx 5: about twice a week, more"), (31, 12, "Recent chats"),
     ...            (32, 201, "in summer k7qx")]
-    &gt;&gt;&gt; parse_reply(wrapped, "k7qx")
+    &gt;&gt;&gt; parse_reply(wrapped, "k7qx", boxes=(5,))
     {'numbers': [5], 'words': '', 'text': 'about twice a week, more in summer'}
-    &gt;&gt;&gt; parse_reply(wrapped[:2], "k7qx") is None  # still coming in
+    &gt;&gt;&gt; parse_reply(wrapped[:2], "k7qx", boxes=(5,)) is None  # still coming in
     True
     """
     lines = sorted(lines)
@@ -343,7 +361,7 @@ def parse_reply(lines, code):
         if not match:
             continue
         numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
-        if not match.group(2):
+        if not (match.group(2) and len(numbers) == 1 and numbers[0] in boxes):
             found = {"numbers": numbers, "words": match.group(3), "text": None}
             continue
         found, pieces = None, []
@@ -402,6 +420,23 @@ def _numbers(numbers):
     return " and ".join(str(n) for n in numbers)
 
 
+def _groupings(parts, count):
+    """Every way to join consecutive comma pieces back into count choices, since a label can hold
+    a comma of its own.
+
+    &gt;&gt;&gt; list(_groupings(["Yes", " sometimes", " No"], 2))
+    [['Yes', 'sometimes, No'], ['Yes, sometimes', 'No']]
+    &gt;&gt;&gt; list(_groupings(["Red"], 2))
+    []
+    """
+    if count == 1:
+        yield [",".join(parts).strip()]
+        return
+    for cut in range(1, len(parts) - count + 2):
+        for rest in _groupings(parts[cut:], count - 1):
+            yield [",".join(parts[:cut]).strip(), *rest]
+
+
 def check(answer, marks):
     """Why the chat's pick can't be done as it says, or None when it can.
 
@@ -434,6 +469,14 @@ def check(answer, marks):
     True
     &gt;&gt;&gt; check({"numbers": [1, 3], "words": "Red", "text": None}, boxes)
     'The chat picked 1 and 3 but named 1 choice. Nothing was clicked.'
+    &gt;&gt;&gt; often = number_marks([{"kind": "many", "label": c, "rect": (0, 20 * i, 9, 20 * i + 9)}
+    ...                       for i, c in enumerate(("Yes, sometimes", "No", "Never"))])
+    &gt;&gt;&gt; check({"numbers": [1, 2], "words": "Yes, sometimes, No", "text": None}, often) is None
+    True
+    &gt;&gt;&gt; check({"numbers": [1, 3], "words": "Yes, sometimes, No", "text": None}, often)
+    "The chat picked 3 ('No'), but 3 is 'Never'. Nothing was clicked."
+    &gt;&gt;&gt; check({"numbers": [1], "words": "Yes, sometimes", "text": None}, often) is None
+    True
     """
     by_number = {m["number"]: m for m in marks}
     missing = [n for n in answer["numbers"] if n not in by_number]
@@ -451,11 +494,16 @@ def check(answer, marks):
     if not answer["words"].strip():
         return (f"The chat didn't say the words of {_numbers(answer['numbers'])}, so its number can't be "
                 "checked. Nothing was clicked.")
-    parts = [p for p in answer["words"].split(",") if p.strip()] if len(picked) &gt; 1 else [answer["words"]]
-    if len(parts) != len(picked):
-        return (f"The chat picked {_numbers(answer['numbers'])} but named {len(parts)} "
-                f"choice{'' if len(parts) == 1 else 's'}. Nothing was clicked.")
-    for mark, words in zip(picked, parts):
+    pieces = [p for p in answer["words"].split(",") if p.strip()]
+    groupings = list(_groupings(pieces, len(picked)))
+    if not groupings:
+        return (f"The chat picked {_numbers(answer['numbers'])} but named {len(pieces)} "
+                f"choice{'' if len(pieces) == 1 else 's'}. Nothing was clicked.")
+    fits = [g for g in groupings
+            if all((best_match(words, marks) or {}).get("number") == mark["number"] for mark, words in zip(picked, g))]
+    if fits:
+        return None
+    for mark, words in zip(picked, groupings[-1]):  # one piece per choice when the counts agree
         named = best_match(words, marks)
         if named is None:
             return (f"The chat picked {mark['number']}, but its words ('{words.strip()}') don't clearly name "
@@ -463,7 +511,7 @@ def check(answer, marks):
         if named["number"] != mark["number"]:
             return (f"The chat picked {mark['number']} ('{words.strip()}'), but {mark['number']} is "
                     f"'{mark['label']}'. Nothing was clicked.")
-    return None
+    return f"The chat's words don't match the choices {_numbers(answer['numbers'])}. Nothing was clicked."
 
 
 def draw_marks(img, marks, origin, scale=1.0):
@@ -496,6 +544,7 @@ def draw_marks(img, marks, origin, scale=1.0):
 <ul class="tasks">
   <li><input type="checkbox" disabled> <code>core.word_boxes(words, factor)</code>: (text, left, top, right, bottom) in reader pixels, divided by <code>factor</code>, rounded. Doctest with a factor of 2 and of 0.5.</li>
   <li><input type="checkbox" disabled> <code>win.ocr_words(img)</code>: the same reader set-up as <code>_ocr_here</code>, shared through one helper rather than copied. It returns <code>core.word_boxes</code> of every <code>OcrWord</code>. Doctest: the existing "Magic Snipper 123" picture gives three words, with the first box's left inside 15..30 px.</li>
+  <li><input type="checkbox" disabled> <code>core.ocr_lines(words)</code>: word boxes grouped into (top, left, text) lines, one row at a time, split where the gap between two words is wider than about twice the row's height. That keeps two columns apart, and a line's left is its own first word's. Doctest with a sidebar word and a reply word on the same row: two lines.</li>
   <li><input type="checkbox" disabled> <code>mac.ocr_words(img)</code>: per-word boxes from <code>boundingBoxForRange</code> on each candidate's word ranges, flipped and scaled to picture pixels. It goes in <code>__all__</code> of both layers. The parity test fails until it does.</li>
   <li><input type="checkbox" disabled> Commit "ocr_words: where each word is, in picture pixels".</li>
 </ul>
@@ -534,10 +583,17 @@ def draw_marks(img, marks, origin, scale=1.0):
       <li>A reply naming the wrong words clicks nothing and says why.</li>
       <li>No reply means it gives up and says so. The wait is shortened through a test hook, not by sleeping 120 s.</li>
       <li>Changing the survey before the reply stops the run.</li>
-      <li>Submit stays unclicked with the setting off, and is clicked once with it on.</li>
       <li>The clipboard is back afterwards.</li>
     </ul>
-    Tk has no accessibility tree on either OS, so this exercises the OCR fallback path.</li>
+    Tk has no accessibility tree on either OS, so the plain run exercises the OCR fallback path.</li>
+  <li><input type="checkbox" disabled> Then the same windows with the self-test's hook (<code>app.controls_hook</code>, a test-only stand-in for <code>plat.controls_in</code>) supplying controls for Tk widgets: a radio group, three checkboxes, an Entry and a Submit button, with state read from the widgets. That runs all three kinds end to end, plus Submit, on both OSes:
+    <ul>
+      <li>pick one: the right radio ends up set;</li>
+      <li>pick several, with a label holding a comma: exactly the named boxes are checked;</li>
+      <li>typed: the Entry holds the text, and with auto-submit on, Submit still isn't clicked after a typed answer;</li>
+      <li>with the setting off, Submit stays unclicked after a radio; with it on, it is clicked once;</li>
+      <li>a reply with a colon after a radio's number still clicks it.</li>
+    </ul></li>
   <li><input type="checkbox" disabled> Tree path, Windows: <code>tests/debugging/survey_probe.py</code> opens <code>survey.html</code> in a throwaway Chrome profile. It runs <code>controls_in</code>, clicks radio 2, checks boxes 1 and 3, fills the text box, and confirms each through the tree. Results are yes/no lines.</li>
   <li><input type="checkbox" disabled> Tree path, Mac: the same as probe <code>survey</code>, run inside the signed test build over Tailscale SSH (<code>open -n -g SnipJack.app --args --probe survey</code>).</li>
   <li><input type="checkbox" disabled> One real end-to-end run each on Windows and Mac with ChatGPT in Chrome as the paste spot and <code>survey.html</code> as the question. Results go in the PR.</li>
