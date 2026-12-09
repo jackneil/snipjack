@@ -96,6 +96,47 @@ def stop_reason(marks, area, captcha=False):
     return None
 
 
+SUBMIT_NAMES = ("submit", "next", "continue", "done", "finish")
+
+
+def in_area(controls, area):
+    """The choices and boxes to type in (not buttons) of a page that lie at least half inside area,
+    in reading order and numbered: the marks for one question.
+
+    >>> page = [{"kind": "one", "label": "Yes", "rect": (10, 10, 20, 20)},
+    ...         {"kind": "one", "label": "Half out", "rect": (10, 95, 20, 105)},
+    ...         {"kind": "one", "label": "Mostly out", "rect": (10, 97, 20, 107)},
+    ...         {"kind": "button", "label": "Submit", "rect": (10, 40, 60, 60)},
+    ...         {"kind": "many", "label": "Elsewhere", "rect": (500, 10, 510, 20)}]
+    >>> [(m["number"], m["label"]) for m in in_area(page, (0, 0, 200, 100))]
+    [(1, 'Yes'), (2, 'Half out')]
+    """
+    def inside(rect):
+        left, top, right, bottom = rect
+        width, height = max(1, right - left), max(1, bottom - top)
+        shared_w = max(0, min(right, area[2]) - max(left, area[0]))
+        shared_h = max(0, min(bottom, area[3]) - max(top, area[1]))
+        return shared_w * shared_h * 2 >= width * height
+    return number_marks([c for c in controls if c["kind"] in ("one", "many", "text") and inside(c["rect"])])
+
+
+def submit_button(controls):
+    """The page's one Submit button: a button whose whole name, apart from case and arrows, is
+    Submit, Next, Continue, Done or Finish. None when there are none or more than one, so "Continue
+    with Google" or a Back and Next pair never get clicked by guess.
+
+    >>> button = lambda name: {"kind": "button", "label": name, "rect": (0, 0, 9, 9)}
+    >>> submit_button([button("Back"), button("Next →")])["label"]
+    'Next →'
+    >>> submit_button([button("Continue with Google")]), submit_button([button("Next"), button("Submit")])
+    (None, None)
+    >>> submit_button([{"kind": "one", "label": "Submit", "rect": (0, 0, 9, 9)}]) is None
+    True
+    """
+    found = [c for c in controls if c["kind"] == "button" and _norm(c["label"]) in SUBMIT_NAMES]
+    return found[0] if len(found) == 1 else None
+
+
 def parse_reply(lines, code, boxes=()):
     """The chat's answer, read from the lines OCR found in its window, or None while there's no
     whole one. lines: (top, left, text), built from word boxes so a line never spans two columns;

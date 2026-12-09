@@ -72,7 +72,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -932,6 +932,91 @@ def _ax_window(pid, number):
         if _ax_number(window) == number:
             return app, window
     return app, None
+
+
+_AX_KINDS = {"AXRadioButton": "one", "AXCheckBox": "many", "AXTextField": "text", "AXTextArea": "text",
+             "AXButton": "button"}
+
+
+def _ax_get(element, name):
+    import ApplicationServices as AX
+    error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    return None if error else value
+
+
+def _ax_box(element):
+    """(left, top, right, bottom) of an element in top-left points, or None."""
+    import ApplicationServices as AX
+    where, size = _ax_get(element, "AXPosition"), _ax_get(element, "AXSize")
+    if where is None or size is None:
+        return None
+    _ok, point = AX.AXValueGetValue(where, AX.kAXValueCGPointType, None)
+    _ok, extent = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+    return (round(point.x), round(point.y), round(point.x + extent.width), round(point.y + extent.height))
+
+
+def _ax_page(window_element, limit=5000):
+    """(controls, captcha) of the web page in a window, or None when it shows no page controls yet."""
+    controls, captcha, seen = [], False, 0
+    stack = [(window_element, False, None)]
+    while stack and seen < limit:
+        element, in_page, group = stack.pop()
+        seen += 1
+        role = _ax_get(element, "AXRole")
+        name = str(_ax_get(element, "AXTitle") or _ax_get(element, "AXDescription") or "")
+        in_page = in_page or role == "AXWebArea"
+        if in_page:
+            captcha = captcha or core.names_captcha(name)
+            if role in ("AXGroup", "AXRadioGroup") and name:
+                group = name
+            kind = _AX_KINDS.get(role)
+            box = _ax_box(element) if kind else None
+            if kind and box and box[2] > box[0] and box[3] > box[1] and _ax_get(element, "AXEnabled") is not False:
+                value = _ax_get(element, "AXValue")
+                state = str(value or "") if kind == "text" else (bool(value) if kind != "button" else None)
+                controls.append({"kind": kind, "label": name, "rect": box, "group": group if kind == "one" else None,
+                                 "state": state})
+        stack.extend((child, in_page, group) for child in reversed(list(_ax_get(element, "AXChildren") or ())))
+    return (controls, captcha) if controls or captcha else None
+
+
+def page_controls(window):
+    """(controls, captcha) of the web page window shows, read through Accessibility, with the same
+    contract as on Windows: radio buttons ("one"), check boxes ("many"), text boxes ("text") and
+    buttons ("button"), each a dict of kind, label, rect (top-left points, as click takes), group
+    and state; captcha is True when anything on the page names a CAPTCHA. ([], False) when there's
+    no page, or nothing on it to read.
+
+    Chrome builds its page tree only once AXEnhancedUserInterface is set on it: measured, it stays
+    empty for 5 seconds without, and comes on 2 to 3 seconds after the set, even though the set
+    reports an error. So when the first look finds nothing it's set, the page waited for (up to 8
+    seconds) and the old value put back. Never asked of this app itself, whose own main thread would
+    have to answer."""
+    import ApplicationServices as AX
+    if window.get("pid") in (None, os.getpid()):
+        return [], False
+    try:
+        app, element = _ax_window(window["pid"], window["id"])
+        if element is None:
+            return [], False
+        found = _ax_page(element)
+        if found is not None:
+            return found
+        was = bool(_ax_get(app, "AXEnhancedUserInterface"))
+        AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+        try:
+            end = time.monotonic() + 8
+            while time.monotonic() < end:
+                time.sleep(0.5)
+                found = _ax_page(element)
+                if found is not None:
+                    return found
+            return [], False
+        finally:
+            AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", was)
+    except Exception:
+        log.info("the page's controls couldn't be read: " + traceback.format_exc().strip().splitlines()[-1])
+        return [], False
 
 
 def activate(window, timeout=1.0):

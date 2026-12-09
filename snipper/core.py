@@ -1542,6 +1542,16 @@ def join_lines(lines):
     return "\n".join(text for _top, _left, text in sorted(lines, key=lambda line: (line[0], line[1])))
 
 
+def names_captcha(text):
+    """Does a name on a web page say it's a CAPTCHA? Answer it stops for those and never tries one.
+
+    >>> [names_captcha(t) for t in ("reCAPTCHA", "I’m not a robot", "hCaptcha challenge", "Capture settings")]
+    [True, True, True, False]
+    """
+    low = str(text or "").lower()
+    return "captcha" in low or "not a robot" in low
+
+
 def word_boxes(words, factor):
     """Words a reader found in a picture it read scaled by factor, as (line, text, left, top, right,
     bottom), brought back to the picture's own pixels.

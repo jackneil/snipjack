@@ -241,7 +241,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1271,6 +1271,120 @@ def _recognize(img):
     bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8, img.width,
                                                     img.height, BitmapAlphaMode.PREMULTIPLIED)
     return engine.recognize_async(bitmap).get(), factor
+
+
+_UIA_KINDS = {50013: "one", 50002: "many", 50004: "text", 50000: "button"}  # RadioButton, CheckBox, Edit, Button
+_UIA_DOCUMENT, _UIA_GROUP = 50030, 50026
+
+
+def page_controls(window):
+    """(controls, captcha) of the web page window shows, read through Windows UI Automation: its
+    radio buttons ("one"), check boxes ("many"), text boxes ("text") and buttons ("button"), each a
+    dict of kind, label, rect (screen pixels, as click takes), group (for a radio, the name of the
+    nearest named group around it, None when there's none) and state (selected or checked as a
+    bool, a text box's text). captcha is True when anything on the page names a CAPTCHA. Only
+    controls that are on screen and enabled count. ([], False) when the window shows no page or the
+    tree can't be read (logged). A browser switches its tree on when something first asks and fills
+    it in a second or two later (measured on Chrome and Edge), so a page with nothing on it is asked
+    again for up to 5 seconds. Bring the window to the front first: Chrome builds no page tree for a
+    window that has been covered since it opened (measured: none in 5 seconds behind another window,
+    all of it at once in front; once built, the tree stays while covered).
+
+    >>> import tkinter as tk
+    >>> root = tk.Tk()
+    >>> root.update()
+    >>> page_controls({"id": int(root.wm_frame(), 16)})
+    ([], False)
+    >>> root.destroy()
+    """
+    done = {}
+
+    def work():  # UI Automation is COM: on a thread of its own, in the multithreaded apartment
+        try:
+            done["value"] = _uia_page(window["id"])
+        except Exception:
+            log.info("the page's controls couldn't be read: " + traceback.format_exc().strip().splitlines()[-1])
+    worker = threading.Thread(target=work, name="snipper-uia", daemon=True)
+    worker.start()
+    worker.join(20)
+    return done.get("value", ([], False))
+
+
+def _uia_page(hwnd):
+    import comtypes
+    import comtypes.client
+    try:
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        started = True
+    except OSError:  # this thread has its apartment already: comtypes gives one to the thread that imports it
+        started = False
+    try:
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as UIA
+        auto = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
+        root = auto.ElementFromHandle(hwnd)
+        is_document = auto.CreatePropertyCondition(UIA.UIA_ControlTypePropertyId, _UIA_DOCUMENT)
+        end = time.monotonic() + 5  # the first question switches the browser's tree on; it fills in after
+        while True:
+            document = root.FindFirst(UIA.TreeScope_Descendants, is_document)
+            controls, captcha = _uia_controls(UIA, auto, document) if document else ([], False)
+            if controls or captcha or time.monotonic() > end:
+                return controls, captcha
+            time.sleep(0.5)
+    finally:
+        if started:
+            comtypes.CoUninitialize()
+
+
+def _uia_controls(UIA, auto, document):
+    every = document.FindAll(UIA.TreeScope_Descendants, auto.CreateTrueCondition())
+    walker = auto.ControlViewWalker
+    controls, captcha = [], False
+    for index in range(min(every.Length, 5000)):
+        element = every.GetElement(index)
+        name = element.CurrentName or ""
+        captcha = captcha or core.names_captcha(name)
+        kind = _UIA_KINDS.get(element.CurrentControlType)
+        if kind is None or element.CurrentIsOffscreen or not element.CurrentIsEnabled:
+            continue
+        box = element.CurrentBoundingRectangle
+        if box.right <= box.left or box.bottom <= box.top:
+            continue
+        controls.append({"kind": kind, "label": name, "rect": (box.left, box.top, box.right, box.bottom),
+                         "group": _uia_group(walker, element) if kind == "one" else None,
+                         "state": _uia_state(UIA, element, kind)})
+    return controls, captcha
+
+
+def _uia_group(walker, element):
+    """The name of the nearest named group around a radio (a fieldset's legend, a radiogroup's label)."""
+    node = element
+    for _ in range(8):
+        try:
+            node = walker.GetParentElement(node)
+        except Exception:
+            return None
+        if not node or node.CurrentControlType == _UIA_DOCUMENT:
+            return None
+        if node.CurrentControlType == _UIA_GROUP and node.CurrentName:
+            return node.CurrentName
+    return None
+
+
+def _uia_state(UIA, element, kind):
+    try:
+        if kind == "one":
+            pattern = element.GetCurrentPattern(UIA.UIA_SelectionItemPatternId)
+            return bool(pattern.QueryInterface(UIA.IUIAutomationSelectionItemPattern).CurrentIsSelected)
+        if kind == "many":
+            pattern = element.GetCurrentPattern(UIA.UIA_TogglePatternId)
+            return pattern.QueryInterface(UIA.IUIAutomationTogglePattern).CurrentToggleState == 1
+        if kind == "text":
+            pattern = element.GetCurrentPattern(UIA.UIA_ValuePatternId)
+            return pattern.QueryInterface(UIA.IUIAutomationValuePattern).CurrentValue
+    except Exception:
+        return None
+    return None
 
 
 def alert(text, title):

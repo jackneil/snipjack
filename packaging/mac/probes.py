@@ -29,6 +29,7 @@ anything from the screen: only app names, window ids, layers, key codes and coun
                  A throwaway profile shows tests/debugging/survey.html; only its labels are written
     ocrboxes     E3 of the answer loop on a Mac: Vision's word boxes in that page, mapped to screen
                  points, against where Chrome's Accessibility says the same text is
+    pagecontrols the app's own mac.page_controls on that page, and answer.in_area and submit_button
 """
 import os
 import subprocess
@@ -41,7 +42,7 @@ from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
           "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs",
-          "survey", "ocrboxes")
+          "survey", "ocrboxes", "pagecontrols")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -54,7 +55,7 @@ def parse(argv):
     >>> parse(["spy"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes [seconds]
+    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -588,6 +589,35 @@ def probe_survey(say, seconds):
         subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
 
 
+def probe_pagecontrols(say, seconds):
+    """The app's own mac.page_controls on survey.html, then answer.in_area for question 1 and
+    answer.submit_button: the tree path of Answer it, read only."""
+    from snipper import answer
+    from snipper.plat import mac
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    say(f"brought to the front: {mac.activate(window)}")
+    started = time.monotonic()
+    controls, captcha = mac.page_controls(window)
+    say(f"page_controls: {len(controls)} controls, captcha {captcha}, in {time.monotonic() - started:.1f} s")
+    for c in controls:
+        say(f"  {c['kind']:6} {c['label'][:36]!r:40} group={str(c['group'])[:28]!r:32} state={c['state']!r} {c['rect']}")
+    radios = [c for c in controls if c["kind"] == "one" and c["label"] in ("Never", "Every day")]
+    if radios:
+        area = (window["rect"][0], min(c["rect"][1] for c in radios) - 40, window["rect"][2],
+                max(c["rect"][3] for c in radios) + 60)
+        marks = answer.in_area(controls, area)
+        say(f"RESULT question 1's area holds: {[(m['number'], m['label']) for m in marks]}")
+        say(f"RESULT stop reason for it: {answer.stop_reason(marks, area, captcha)}")
+    button = answer.submit_button(controls)
+    say(f"RESULT submit_button: {None if button is None else (button['label'], button['rect'])}")
+    app, _element = mac._ax_window(window["pid"], window["id"])
+    say(f"RESULT AXEnhancedUserInterface put back: {_ax(app, 'AXEnhancedUserInterface')!r}")
+    subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
 def _vision_words(img):
     """[(word, left, top, right, bottom)] in picture pixels, from Vision's per-word boxes."""
     import re
@@ -1105,7 +1135,7 @@ def main(argv, folder=None):
              "pastekinds3": lambda s, n: probe_pastekinds(s, n, parts=("textedit", "word", "notes", "docs")),
              "pasteclean": probe_pasteclean, "notesclean": probe_notesclean,
              "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs,
-             "survey": probe_survey, "ocrboxes": probe_ocrboxes}[name](say, seconds)
+             "survey": probe_survey, "ocrboxes": probe_ocrboxes, "pagecontrols": probe_pagecontrols}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1
