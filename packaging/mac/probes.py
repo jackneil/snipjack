@@ -34,6 +34,8 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     chatstandin  answerchrome's stand-in chat, run by answerchrome as a process of its own
     clickkinds   does Chrome's tree follow a click on a check box, with AXEnhancedUserInterface held on and
                  put back off, after another app had the front (takes the mouse)
+    boxfocus     M0 of #25: does a box opened from the app's hotkey, with Chrome in front, take the keys
+                 without a click, per way of bringing it forward (takes the keyboard for a few seconds)
 """
 import json
 import os
@@ -48,7 +50,7 @@ from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
           "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs",
-          "survey", "ocrboxes", "pagecontrols", "answerchrome", "chatstandin", "clickkinds")
+          "survey", "ocrboxes", "pagecontrols", "answerchrome", "chatstandin", "clickkinds", "boxfocus")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -61,7 +63,7 @@ def parse(argv):
     >>> parse(["spy"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome|chatstandin|clickkinds [seconds]
+    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome|chatstandin|clickkinds|boxfocus [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -822,6 +824,116 @@ def _vision_words(img):
     return out
 
 
+BOX_METHODS = ("activateWithOptions", "NSApp.activate", "pick style")
+BOX_LETTERS = "abc"
+
+
+def probe_boxfocus(say, seconds):
+    """M0 of #25: does a small window this app opens from its global hotkey, with Chrome in front,
+    take the keys without a click? Chrome (a throwaway profile on survey.html) is brought forward,
+    the hotkey PROBE_COMBO is posted at the HID tap, and the app's own Hotkeys deliver it. The box
+    is a Toplevel with an Entry, brought forward one way per trial (BOX_METHODS: activateWithOptions
+    with IgnoringOtherApps, NSApplication.activate, or the picker's borderless "pick" window with
+    activateWithOptions). 400 ms later three letters are posted; a line says whether the Entry had
+    the focus and whether the letters landed in it. Takes the keyboard for a few seconds."""
+    import tkinter as tk
+
+    from AppKit import (NSApplication, NSApplicationActivateIgnoringOtherApps,
+                        NSApplicationActivationPolicyAccessory, NSRunningApplication)
+    from snipper.plat import mac
+    root = tk.Tk()
+    root.withdraw()
+    NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    opened = _survey_window(say)
+    if opened is None:
+        root.destroy()
+        return
+    chrome, folder = opened
+    mods, _key = core.parse_hotkey(PROBE_COMBO)
+    combo_flags = sum(mac._EVENT_FLAGS[m] for m in mods) | mac._FN_FLAG
+    combo_code = mac.combo_codes(PROBE_COMBO, mac._layout_keys())[1]
+    letters = [mac._layout_keys().get(ch, mac._KEY_CODES[ch]) for ch in BOX_LETTERS]
+    pending = list(BOX_METHODS)
+    state = {"trial": 0, "opened": 0}
+
+    def next_trial():
+        if not pending:
+            root.quit()
+            return
+        state["trial"] += 1
+        mac.activate(chrome)
+        root.after(1000, post_hotkey, state["trial"])
+
+    def post_hotkey(trial):
+        front = mac.front_app()
+        say(f"trial {trial} ({pending[0]}): front before the hotkey is Chrome: {front['pid'] == chrome['pid']}")
+        mac._post(mac._keys(combo_code, combo_flags))
+        root.after(4000, hotkey_missed, trial)
+
+    def hotkey_missed(trial):
+        if state["opened"] < trial and pending:
+            say(f"{pending.pop(0)}: the hotkey never arrived")
+            next_trial()
+
+    def on_action(_action):
+        if not pending or state["opened"] >= state["trial"]:
+            return
+        state["opened"] = state["trial"]
+        method = pending.pop(0)
+        top = tk.Toplevel(root)
+        top.title("SnipJack box probe")
+        if method == "pick style":
+            mac.overlay_window(top, "pick")
+        entry = tk.Entry(top, width=30)
+        entry.pack(padx=14, pady=14)
+        top.geometry("+520+220")
+        top.update_idletasks()
+        app = NSApplication.sharedApplication()
+        if method == "NSApp.activate":
+            if hasattr(app, "activate"):
+                app.activate()
+            else:
+                app.activateIgnoringOtherApps_(True)
+        else:
+            NSRunningApplication.currentApplication().activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+        window = mac._nswindow(top)
+        if window is not None:
+            window.makeKeyAndOrderFront_(None)
+        entry.focus_force()
+        root.after(400, type_letters, method, top, entry)
+
+    def type_letters(method, top, entry):
+        try:
+            focus = root.focus_get() is entry
+        except KeyError:
+            focus = False
+        own_front = mac.front_app()["pid"] == os.getpid()
+        for code in letters:
+            mac._post(mac._keys(code, 0))
+        root.after(400, record, method, top, entry, focus, own_front)
+
+    def record(method, top, entry, focus, own_front):
+        got = entry.get()
+        say(f"{method}: focus={'yes' if focus else 'no'} keys={'yes' if got == BOX_LETTERS else 'no'} "
+            f"(app in front {own_front}, the entry holds {len(got)} letters)")
+        top.destroy()
+        root.after(600, next_trial)
+
+    hotkeys = mac.start_hotkeys([("box", PROBE_COMBO)], on_action)
+    say(f"hotkey {PROBE_COMBO} registered: {not hotkeys.failed}")
+    try:
+        if not hotkeys.failed:
+            root.after(500, next_trial)
+            root.after(int(seconds * 1000), root.quit)
+            root.mainloop()
+    finally:
+        hotkeys.stop()
+        subprocess.run(["kill", str(chrome["pid"])], capture_output=True, check=False)
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+        root.destroy()
+
+
 def probe_ocrboxes(say, seconds):
     """E3 of the answer loop on a Mac: Vision's word boxes in the survey page, mapped to screen points,
     against the text's own position as Chrome's Accessibility gives it."""
@@ -1311,7 +1423,8 @@ def main(argv, folder=None):
              "pasteclean": probe_pasteclean, "notesclean": probe_notesclean,
              "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs,
              "survey": probe_survey, "ocrboxes": probe_ocrboxes, "pagecontrols": probe_pagecontrols,
-             "answerchrome": probe_answerchrome, "clickkinds": probe_clickkinds}[name](say, seconds)
+             "answerchrome": probe_answerchrome, "clickkinds": probe_clickkinds,
+             "boxfocus": probe_boxfocus}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1
