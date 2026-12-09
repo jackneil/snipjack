@@ -203,8 +203,17 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
 </ul>
 <h3>E4, the reply format against a real chat</h3>
 <ul class="tasks">
-  <li><input type="checkbox" disabled> With the existing "Send it", send the real <code>answer.message</code> with a numbered picture of <code>survey.html</code> to ChatGPT in Chrome by hand, about 20 times across the three kinds, half in a light theme and half in a dark one.</li>
-  <li><input type="checkbox" disabled> For each, grab the chat window, OCR it, and run <code>parse_reply</code> and <code>check</code>. Count how often the last line parses and passes.</li>
+  <li><input type="checkbox" disabled> Run it through the Codex CLI (Jack's choice, 2026-12-09) with <code>tests/debugging/e4_codex.py</code>:
+    <ul>
+      <li>Each of the 5 questions of <code>survey.html</code> is cropped from a live Chrome window and numbered with the plan's <code>draw_marks</code>.</li>
+      <li>4 rounds go through <code>codex exec</code> (read-only, ephemeral, an empty folder), each with a fresh code and the plan's <code>message</code>. That's 20 sends on the subscription.</li>
+    </ul></li>
+  <li><input type="checkbox" disabled> Score each reply twice with the plan's <code>parse_reply</code> and <code>check</code>:
+    <ul>
+      <li>on its raw text, which tests whether the model follows the format;</li>
+      <li>on a Windows OCR read of it drawn as a chat window (markdown bold and code, a sidebar beside it, light and dark taking turns), screenshotted by headless Chrome, which tests the reading.</li>
+    </ul>
+    This tests OpenAI's models and the OCR, not ChatGPT's own window. A real ChatGPT pass comes in M5's end-to-end runs.</li>
   <li><input type="checkbox" disabled> Tally every deviation: a colon on a choice, missing words, a missing closing code, the code in bold or a code block, an extra line after it. Adjust the message and the parser to what the real chat does before <code>answer.py</code> is frozen.</li>
   <li><input type="checkbox" disabled> Pass bar: 18 of 20 parse and pass the check, and none of the other 2 would click a wrong choice.</li>
 </ul>
@@ -276,7 +285,22 @@ Typed:       k7qx 5: about twice a week, more in summer k7qx</code></pre>
   <li>Across, within 3.2 points, except one word off by 7.0. Apple documents per-word boxes inside a line (<code>boundingBoxForRange</code>) as approximate.</li>
 </ul></td>
 <td>On a Mac, positions come from Vision's line boxes, which are the reader's own. Per-word ranges are used only to split a line's text, never to place a click. The fallback clicks the start of a line, refined on a small crop, as on Windows.</td></tr>
-<tr><td>E4</td><td>Not run yet.</td><td>Needs Jack: about 20 sends of the real message to ChatGPT with the existing "Send it", from a numbered picture of <code>survey.html</code>.</td></tr>
+<tr><td>E4, Codex CLI (its default model), <code>tests/debugging/e4_codex.py</code>, 20 sends, 4 per question</td>
+<td><b>Pass, 20 of 20</b>, read three ways:
+<ul>
+  <li>from the raw reply text: 20 of 20 parse and pass the check;</li>
+  <li>read by OCR off a chat-styled window, light and dark taking turns: 20 of 20;</li>
+  <li>the same with the asking message in a bubble above the reply, the spelled code and all: 20 of 20, and the message never parsed as an answer.</li>
+</ul>
+About 17 s a send. Typed answers came with their closing code every time, for example <code>w7ce 1: A few practical examples and a clear summary of next steps. w7ce</code>.
+<br>What it did not test:
+<ul>
+  <li>Every reply was the answer line alone. ChatGPT tends to write a paragraph first.</li>
+  <li>Every pick-several reply named one box, so a reply with several numbers never came from the model.</li>
+  <li>Picks were always the first choice, so no real model ever named a wrong number.</li>
+</ul>
+Those stay covered by the doctests until M5's real ChatGPT runs.</td>
+<td>The message and parser stand as written; <code>answer.py</code> can be frozen into M1 as the plan holds it. M5's end-to-end runs must include a ChatGPT reply with prose before the answer line, and a pick-several question with an obvious multi-answer, such as "pick the even numbers".</td></tr>
 </tbody></table>
 
 <h2 id="m1">M1: <code>snipper/answer.py</code>, the logic</h2>
