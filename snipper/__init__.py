@@ -23,7 +23,7 @@ a moved or switched window never gets a stray Enter.
         so it runs beside a copy that is already running
 """
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 APP_NAME = "SnipJack"
 BUNDLE_ID = "com.jackmd.snipjack"
 TEAM_ID = "H8935EWUM5"  # the Apple developer team the Mac app is signed by; an update must be too
