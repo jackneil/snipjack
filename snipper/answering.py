@@ -220,18 +220,38 @@ class AnswerRun:
         if self.question["id"] == self.chat["id"]:
             return self.end("The chat's window is over what it copies, or holds the question in another tab. Move "
                             "the chat off the question, or put the question in a window of its own.", alert=True)
-        # the window as it is now: a browser window picked on a ChatGPT tab may show Slack by now
-        known = core.is_ai_chat(target) and core.is_ai_chat(dict(target, title=self.chat.get("title")))
-        if not known and not app.confirm(
-                f"Answer it sends the question to {core.window_words(self.chat)} and presses Enter there, as if "
-                "sending a chat message. Is that an AI chat you want to ask?"):
-            return self.end("Didn't answer: the paste spot isn't a chat to ask.", note="not sent: not an AI chat")
+        # the window as it is now: a browser window picked on a ChatGPT tab may show Slack by now. A
+        # Yes counts for that window showing that title, so one conversation is asked about once.
+        seen = (self.chat["id"], core.normalize_title(self.chat.get("title")))
+        known = seen in app.answer_ok or (
+            core.is_ai_chat(target) and core.is_ai_chat(dict(target, title=self.chat.get("title"))))
+        if not known:
+            if not self.ask_to_send():
+                return self.end("Didn't answer: the paste spot isn't a chat to ask.", note="not sent: not an AI chat")
+            app.answer_ok.add(seen)
         if self.ended:  # stopped while the question was up
             return
         log.info(f"answer: started, a {picked.kind} pick, the chat {'known' if known else 'confirmed'}")
         self.say("Answer it: reading the question...")
         self.hide()
         self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
+
+    def ask_to_send(self):
+        """Ask before sending to a paste spot that isn't a chat SnipJack knows. The press came from
+        a shortcut while another app had the front, so this app's window is brought forward first,
+        or the question could open behind it; it goes away again after when it wasn't open."""
+        app = self.app
+        was_open = app.panel is not None and app.panel.winfo_exists() and app.panel.state() == "normal"
+        app.show_panel("Answer it: check where it sends the question.")
+        own = plat.window_info(plat.tk_window_id(app.panel))
+        if own is not None and not MAC:
+            plat.activate(own, timeout=0.5)
+        try:
+            return app.confirm(f"Answer it sends the question to {core.window_words(self.chat)} and presses Enter "
+                               "there, as if sending a chat message. Is that an AI chat you want to ask?")
+        finally:
+            if not was_open and app.panel.winfo_exists() and not self.ended:
+                plat.withdraw_now(app.panel)
 
     def hide(self):
         """This app's windows out of the way of the question (they come back at the end)."""

@@ -35,7 +35,7 @@ TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "past
                 "answer": "ctrl+alt+shift+f2"}
 HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
 OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
-TIME_LIMIT_S = 600  # the answer section alone takes about 150 seconds
+TIME_LIMIT_S = 900  # measured: a full Windows run took 569 s (2026-12-09), the answer section about 170 of it
 
 
 def long_idle():
@@ -1524,7 +1524,12 @@ class SelfTest:
         pump(0.6)
 
         asked = []
-        app.confirm = lambda question: asked.append(question) or True  # the stand-in chat isn't one it knows
+
+        def yes(question):  # the stand-in chat isn't one it knows, so it asks
+            asked.append(question)
+            return True
+        app.confirm = yes
+        app.answer_ok.clear()
 
         def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None):
             """One press of Answer it on the survey in form, the chat replying with reply(code)
@@ -1574,9 +1579,12 @@ class SelfTest:
                   "the paste spot isn't a chat it knows",
                   len(sent) == 2 and sent[0] is None and "blue number" in (sent[1] or "") and len(chat.enters) == 1
                   and len(asked) == 1 and "presses Enter" in asked[0], (sent, chat.enters, asked), needs=both)
+            said_yes = set(app.answer_ok)
+            app.answer_ok.clear()
             app.confirm = lambda question: False
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area)
-            app.confirm = lambda question: True
+            app.confirm = yes
+            app.answer_ok |= said_yes
             check("...and answered No, it sends nothing",
                   chat.pastes == [] and survey.clicks == []
                   and app.status.get() == "Didn't answer: the paste spot isn't a chat to ask.",
@@ -1591,6 +1599,7 @@ class SelfTest:
             check("words that don't fit the number click nothing, and say why",
                   survey.clicks == [] and "2 is 'Blue'" in app.status.get()
                   and "Nothing was clicked" in app.status.get(), (survey.clicks, app.status.get()), needs=both)
+            check("...and it didn't ask again about the chat it was told Yes for", len(asked) == 1, asked, needs=both)
 
             refused = {}
 
@@ -1666,6 +1675,7 @@ class SelfTest:
             if app.answering is not None:
                 app.answering.stop()
             app.confirm = app._ask
+            app.answer_ok.clear()
             app.idle = long_idle
             app.controls_hook = None
             app.answer_wait_s = WAIT_S

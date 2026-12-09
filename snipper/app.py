@@ -145,6 +145,7 @@ class App:
         self._settings_cache = None
         self.watch_button = tk.StringVar(master=root, value="Watch for changes")
         self.answering = None  # the Answer it run under way (answering.AnswerRun)
+        self.answer_ok = set()  # (window id, title) of chats Answer it was told it may send to, until quit
         self.answer_button = tk.StringVar(master=root, value=core.ACTION_NAMES["answer"])
         self.answer_submit_var = tk.BooleanVar(master=root)
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
