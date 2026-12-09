@@ -22,6 +22,7 @@ from PIL import Image, ImageTk
 
 from . import APP_NAME, REPO, __version__, core, plat, ui
 from . import update as updater
+from .answering import WAIT_S as ANSWER_WAIT_S, AnswerRun
 
 log = logging.getLogger("snipper")
 
@@ -143,6 +144,12 @@ class App:
         self.idle = plat.idle_seconds  # the self-test stands in for a person at the keyboard here
         self._settings_cache = None
         self.watch_button = tk.StringVar(master=root, value="Watch for changes")
+        self.answering = None  # the Answer it run under way (answering.AnswerRun)
+        self.answer_ok = set()  # (window id, title) of chats Answer it was told it may send to, until quit
+        self.answer_button = tk.StringVar(master=root, value=core.ACTION_NAMES["answer"])
+        self.answer_submit_var = tk.BooleanVar(master=root)
+        self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
+        self.answer_wait_s = ANSWER_WAIT_S  # how long the chat gets to answer; the self-test shortens it
         self.watch_text = tk.StringVar(master=root, value="")
         self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent", "max_sends")}
         self.shortcut_texts = {}
@@ -297,7 +304,8 @@ class App:
         except (OSError, OverflowError, ValueError):  # a time no clock can show: leave the line out
             pass
         versions = core.version_rows(__version__, self.update[0] if self.update else None, self.update_note, checked)
-        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching, versions=versions)
+        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching, versions=versions,
+                              answering=self.answering is not None)
 
     # -- new versions --
 
@@ -1445,6 +1453,19 @@ class App:
         if action in ("get_update", "check_updates"):  # from the menu: the window stays as it is
             (self.get_update if action == "get_update" else self.check_now)(from_menu=True)
             return
+        if action == "answer" and self.capture is None:  # stopping must work even mid-send
+            try:
+                self.toggle_answer()
+            except Exception:
+                log.error(traceback.format_exc())
+                if self.answering is not None:
+                    self.answering.end(WENT_WRONG, alert=True)
+            return
+        if action in ("watch", "paste") and self.answering is not None:
+            plat.beep()
+            self.status.set("Answer it is running." + (self.answering.stop_words("to stop it first")
+                                                       or " Stop it from the tray menu first."))
+            return
         if action == "watch" and self.capture is None:  # stopping must work even mid-send
             try:
                 self.toggle_watch()
@@ -1464,6 +1485,27 @@ class App:
                 self._paste_end(self.job, WENT_WRONG)
             else:
                 self._done(WENT_WRONG)
+
+    def toggle_answer(self):
+        """Answer it (answering.AnswerRun), or stop the one under way."""
+        if self.answering is not None:
+            self.answering.stop()
+            return
+        if self.picking or self.busy:
+            return
+        if self.watching:
+            plat.beep()
+            self.show_panel("Answer it doesn't run while a watch is on. Stop watching first.")
+            return
+        self.answering = AnswerRun(self, WENT_WRONG)
+        self.answer_button.set("Stop answering")
+        if self.tray is not None:
+            self.tray.set_menu(self.tray_rows())
+        self.answering.start()
+
+    def save_answer_options(self):
+        """Save the Snip tab's "Answer it presses Submit after"."""
+        self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get())))
 
     def _done(self, status):
         self.picking = self.busy = False
@@ -1924,14 +1966,15 @@ class App:
             finish()
         self._hide_panel_then(read, rects=[box])
 
-    def paste(self, image=None, on_done=None, remember=True, session=None):
+    def paste(self, image=None, on_done=None, remember=True, session=None, options=None, message=None):
         """Copy what's picked (or send the given picture), then paste it the way the paste settings
         say (core.paste_steps: click the spot, keys, the picture or its words, the message, the send
         key or a new line). on_done(pasted) runs at the end, whichever way it ends. remember=False
         keeps it out of the clip history (a clip pasted from the history is already there). session
         is the watch a send is for: it pastes only into that watch's own window (strict), skips the
         send key when someone used the keyboard or mouse since it started, and gives the keyboard
-        back after.
+        back after. options and message, when given, stand in for the paste settings and the
+        message (Answer it sends its question this way).
 
         The order: the picture is copied (and its words read, when they're pasted) and put on the
         clipboard (and in the history) first; then the window is found and brought to the front;
@@ -1939,6 +1982,7 @@ class App:
         right before it. Before each keystroke the window must still have the keyboard, no key may
         be held and the clipboard must still be this paste's; anything else stops it there and the
         status says what happened, never more. Nothing that can send goes before what's pasted."""
+        override = (options, message) if options is not None else None
         if session is not None:
             picked, spot, target = session.picked, session.spot, session.target
             options, template = session.paste, session.message
@@ -1946,6 +1990,8 @@ class App:
             picked = self.picked_now()
             spot, target = self.saved_spot()
             options, template = self.options(), str(self.settings().get("message") or "")
+        if override is not None:
+            options, template = override
         if image is None and picked.why:
             self.show_panel(f"Didn't paste: {picked.why}")
             if on_done:
@@ -2728,7 +2774,7 @@ class App:
         more.grid(row=7, column=1, columnspan=2, sticky="we")
         names = core.ACTION_NAMES  # the same names the Shortcuts tab and the README give them
         for column, (text, action) in enumerate(((names["again"], "again"), (names["text"], "text"),
-                                                 (self.watch_button, "watch"))):
+                                                 (self.watch_button, "watch"), (self.answer_button, "answer"))):
             more.grid_columnconfigure(column, weight=1, uniform="more")
             name = {"text": text} if isinstance(text, str) else {"textvariable": text}
             ui.Button(more, look, keys=self._keys(action), stack=True, command=lambda a=action: self.run(a),
@@ -2738,6 +2784,14 @@ class App:
         self.watch_lamp = tk.Frame(self.watch_label, bg=ui.RULE, width=px(8), height=px(8))
         self.watch_lamp.pack(side="left", padx=(px(2), px(8)))
         look.words(self.watch_label, textvariable=self.watch_text, wrap=wrap - px(60)).pack(side="left")
+        self.answer_submit_var.set(bool(self.settings()["answer"]["submit"]))
+        look.check(f, "Answer it presses Submit after", self.answer_submit_var, self.save_answer_options).grid(
+            row=9, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
+        look.words(f, kind="small", fg=ui.MUTED, wrap=wrap - px(60),
+                   text="Answer it sends the question to the chat you picked as the paste spot (ChatGPT, say), "
+                        "then clicks the choice it names. Submit is pressed only when this is on and the page has "
+                        "one Submit, Next, Continue, Done or Finish button, never after a typed answer."
+                   ).grid(row=10, column=1, columnspan=2, sticky="w")
 
     def _tab_shortcuts(self, f, wrap):
         px, look = self.px, self.look

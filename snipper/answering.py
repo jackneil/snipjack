@@ -1,0 +1,658 @@
+"""Answer it: one run, from the question on screen to the chat and back, made of Tk timer steps
+like the paste job, so the shortcuts, and the stop, stay live while it waits. Slow reads (the page's
+tree, OCR) run on a worker thread that a timer step polls. The rules it follows are in answer.py;
+this is the part that touches the screen.
+
+The order: find the question's window and the chat's (asking first when the chat isn't an AI chat
+SnipJack knows, since it presses Enter there), bring the question forward, read its controls (the
+page's tree, or OCR lines as choices when there's none), stop on anything answer.stop_reason
+names, number them on a picture and send that with the message through the paste job (Send it).
+Then grab the chat window once a second until two reads in a row give the same answer line, check
+it against what was numbered, wait until no one is using the keyboard or mouse, bring the question
+back, check it's still what was sent, act with real clicks (and a paste for typed text), each one
+checked just before it goes, read it again to confirm, and press Submit only when that's on and
+the tree found exactly one.
+
+The log gets what happened and why in numbers and kinds, never the page's words or the chat's.
+"""
+import logging
+import sys
+import threading
+import time
+import traceback
+
+from PIL import Image
+
+from . import answer, core, plat
+
+log = logging.getLogger("snipper")
+
+MAC = sys.platform == "darwin"
+WAIT_S = 120  # how long the chat gets to answer
+GRAB_EVERY_MS = 1000
+DRAW_MS = 300  # after a window comes forward, before it's read or grabbed
+HIDE_MS = 150  # after this app's own windows are hidden, before what they covered is grabbed
+POLL_MS = 50  # how often a worker's result is looked for
+WORK_LIMIT_S = 40  # a read (the page's tree, OCR) that takes longer than this ends the run
+QUIET_S = 1.0  # no one may have touched the keyboard or mouse for this long before a click
+QUIET_WAIT_S = 10.0  # how long it waits for that, at most
+KEYS_UP_S = 3.0  # how long the shortcut's own keys get to come up
+CLICK_GAP_MS = 150  # between clicks, and between a click and keys
+PASTE_SETTLE_MS = 400  # after a paste keystroke, before the clipboard is changed again
+CONFIRM_MS = 400  # after the last click, before it's read again to confirm
+SAME_PICTURE = 0.001  # how much of the question may change while the chat answers, at SAME_THUMB wide
+# measured at this width: one word changed is 0.7% of a 512 by 422 window on Windows but 0.29% on a
+# Retina Mac; an unchanged question 0.00% on both, a text caret about 0.01%
+SAME_THUMB = 320
+NEAR = 20  # rect units around a fallback click whose picture must change
+MARGIN = 16  # picture pixels of margin round a small part before it's read
+CHANGED = "The question changed while the chat answered, so nothing was clicked."
+
+
+class AnswerRun:
+    """One press of Answer it. app is the App; the run ends itself (end), and app.answering is it
+    while it runs."""
+
+    def __init__(self, app, went_wrong):
+        self.app, self.went_wrong = app, went_wrong
+        self.timers, self.hidden, self.ended, self.stopped = [], [], False, False
+        self.question = self.chat = self.area = self.fixed = None
+        self.marks, self.tree, self.scale = [], False, 1.0
+        self.sent = self.marked = self.code = self.paste_job = None
+        self.wait = self.deadline = None
+        self.texts, self.reads, self.got = [], 0, None
+        self.fresh, self.picked, self.clear, self.steps, self.done_steps = [], [], [], [], []
+        self.near_before = self.back = self.acting_since = self.quiet_by = self.read_at = None
+        self.typed = False
+        self.on_sent = lambda pasted: self.guarded(lambda: self.sent_off(pasted))
+
+    # -- the plumbing: timers, workers, the end --
+
+    def later(self, ms, step):
+        """step() after ms, unless the run has ended; whatever it raises ends the run."""
+        self.timers.append(self.app.root.after(int(ms), lambda: self.guarded(step)))
+
+    def guarded(self, step):
+        """Run a step; what it raises ends the run, with the reason in words where there is one
+        (no text reader, a permission off) and the traceback in the log."""
+        if self.ended:
+            return
+        try:
+            step()
+        except (core.OcrUnavailable, core.PermissionNeeded) as reason:
+            self.end(f"Didn't answer: {reason}" + self.so_far(), alert=True, note=type(reason).__name__)
+        except OSError:
+            log.error(traceback.format_exc())
+            self.end("Didn't answer: the screen or the clipboard couldn't be used just now (is the screen "
+                     "locked?). Try again." + self.so_far(), alert=True, note="OSError, traceback above")
+        except Exception:
+            log.error(traceback.format_exc())
+            self.end(self.went_wrong + self.so_far(), alert=True, note="error, traceback above")
+
+    def work(self, read, then):
+        """read() on a worker thread, then then(its result) on the Tk thread; dropped if the run has
+        ended by then. What read raises is raised on the Tk thread, where guarded ends the run, and
+        a read that takes past WORK_LIMIT_S ends it too."""
+        got, give_up = {}, time.monotonic() + WORK_LIMIT_S
+
+        def run():
+            try:
+                got["value"] = read()
+            except Exception as error:
+                got["error"] = error
+        worker = threading.Thread(target=run, name="snipper-answer", daemon=True)
+        worker.start()
+
+        def poll():
+            if worker.is_alive():
+                if time.monotonic() > give_up:
+                    return self.end("Didn't answer: reading the screen took too long." + self.so_far(), alert=True)
+                self.later(POLL_MS, poll)
+            elif "error" in got:
+                raise got["error"]
+            else:
+                then(got["value"])
+        self.later(POLL_MS, poll)
+
+    def say(self, status):
+        self.app.status.set(status)
+
+    def stop_words(self, words="to stop"):
+        """" Press Ctrl+Alt+Shift+Q to stop." for the status, or nothing when the shortcut is off."""
+        try:
+            key = core.display_hotkey(core.parse_hotkey(self.app.settings()["hotkeys"].get("answer") or ""))
+        except ValueError:
+            return ""
+        return f" Press {key} {words}."
+
+    def stop(self):
+        self.stopped = True
+        self.end("Stopped answering." + self.so_far(), note="stopped by the user")
+
+    def so_far(self):
+        """What it already clicked or typed, for a status that ends the run partway."""
+        if not self.done_steps:
+            return ""
+        return f" It had already acted on {answer._numbers(self.done_steps)}."
+
+    def end(self, status, alert=False, flash=None, note=None):
+        """The one way out, however it ends: no more steps, a send under way stopped, the picture
+        back on the clipboard after a typed answer, this app's windows back, the status said. The
+        log gets note when the status holds the page's or the chat's words."""
+        if self.ended:
+            return
+        self.ended = True
+        log.info(f"answer: ended: {note or status}")
+        for timer in self.timers:
+            try:
+                self.app.root.after_cancel(timer)
+            except Exception:
+                pass
+        self.timers.clear()
+        app = self.app
+        for undo in (self.end_paste, self.put_cursor_back, self.put_picture_back, lambda _status: plat.release_pages()):
+            try:
+                undo(status)
+            except Exception:
+                log.error(traceback.format_exc())
+        app.answering = None
+        try:
+            app.answer_button.set(core.ACTION_NAMES["answer"])
+            if app.tray is not None:
+                app.tray.set_menu(app.tray_rows())
+            panel = app.panel
+            for win in self.hidden:
+                if win is not panel and win.winfo_exists():
+                    win.deiconify()
+            if alert:
+                plat.beep()
+                app.show_panel(status)
+                return
+            self.say(status)
+            if panel in self.hidden and self.stopped:
+                app.show_panel()
+            if flash and self.area is not None:
+                app.flash(self.area, flash)
+        except Exception:
+            log.error(traceback.format_exc())
+
+    def end_paste(self, status):
+        if self.paste_job is not None and not self.paste_job.ended:
+            self.app._paste_end(self.paste_job, status)
+
+    def put_cursor_back(self, _status):
+        if self.back is not None:
+            plat.set_cursor(*self.back)
+            self.back = None
+
+    def put_picture_back(self, _status):
+        if self.typed and self.marked is not None:
+            self.typed = False
+            plat.image_to_clipboard(self.marked)  # as a paste leaves it: the picture that went
+
+    # -- 1: what to answer, and where --
+
+    def start(self):
+        app = self.app
+        granted = plat.permissions()
+        for what in ("screen", "access"):
+            if not granted.get(what, True):
+                return self.end(f"Didn't answer: {core.permission_off(what)}", alert=True)
+        picked = app.picked_now()
+        spot, target = app.saved_spot()
+        if picked.kind == "screen":
+            return self.end("Answer it needs the question's window, or an area around the question, picked as "
+                            "what to copy, not a whole screen.", alert=True)
+        if picked.why:
+            return self.end(f"Didn't answer: {picked.why}", alert=True, note="what it copies can't be copied")
+        if picked.rect is None or spot is None or not target:
+            return self.end("Pick the question as what to copy and the chat as the paste spot first.", alert=True)
+        mine = app.own_windows()
+        self.chat = plat.find_window(target, exclude=mine)
+        if self.chat is None:
+            return self.end(core.not_open_message(target), alert=True, note="the chat window isn't open")
+        if picked.kind == "window":
+            self.question = picked.window
+        else:
+            left, top, right, bottom = picked.rect
+            self.question = app._window_under(((left + right) // 2, (top + bottom) // 2), mine)
+            self.fixed = tuple(picked.rect)
+        if self.question is None:
+            return self.end("No window shows under what it copies.", alert=True)
+        if self.question["id"] == self.chat["id"]:
+            return self.end("The chat's window is over what it copies, or holds the question in another tab. Move "
+                            "the chat off the question, or put the question in a window of its own.", alert=True)
+        # the window as it is now: a browser window picked on a ChatGPT tab may show Slack by now. A
+        # Yes counts for that window showing that title, so one conversation is asked about once.
+        seen = (self.chat["id"], core.normalize_title(self.chat.get("title")))
+        known = seen in app.answer_ok or (
+            core.is_ai_chat(target) and core.is_ai_chat(dict(target, title=self.chat.get("title"))))
+        if not known:
+            if not self.ask_to_send():
+                return self.end("Didn't answer: the paste spot isn't a chat to ask.", note="not sent: not an AI chat")
+            app.answer_ok.add(seen)
+        if self.ended:  # stopped while the question was up
+            return
+        log.info(f"answer: started, a {picked.kind} pick, the chat {'known' if known else 'confirmed'}")
+        self.say("Answer it: reading the question...")
+        self.hide()
+        self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
+
+    def ask_to_send(self):
+        """Ask before sending to a paste spot that isn't a chat SnipJack knows. The press came from
+        a shortcut while another app had the front, so this app's window is brought forward first,
+        or the question could open behind it; it goes away again after when it wasn't open."""
+        app = self.app
+        was_open = app.panel is not None and app.panel.winfo_exists() and app.panel.state() == "normal"
+        app.show_panel("Answer it: check where it sends the question.")
+        own = plat.window_info(plat.tk_window_id(app.panel))
+        if own is not None and not MAC:
+            plat.activate(own, timeout=0.5)
+        try:
+            return app.confirm(f"Answer it sends the question to {core.window_words(self.chat)} and presses Enter "
+                               "there, as if sending a chat message. Is that an AI chat you want to ask?")
+        finally:
+            if not was_open and app.panel.winfo_exists() and not self.ended:
+                plat.withdraw_now(app.panel)
+
+    def hide(self):
+        """This app's windows out of the way of the question (they come back at the end)."""
+        app = self.app
+        app._clear_cards()
+        for win in (app.panel, app.history_win, app.advanced_win):
+            if win is not None and win.winfo_exists() and win.state() == "normal":
+                plat.withdraw_now(win)
+                if win not in self.hidden:
+                    self.hidden.append(win)
+
+    def keys_up(self, give_up):
+        if plat.modifiers_down() or plat.buttons_down():  # the shortcut's own keys are probably still held
+            if time.monotonic() < give_up:
+                return self.later(30, lambda: self.keys_up(give_up))
+            return self.end("Didn't answer: a key or mouse button stayed down.", alert=True)
+        self.forward(self.read_question)
+
+    def forward(self, then):
+        """The question's window to the front, then(), once it has drawn. A browser builds its
+        page's tree only for a window that has been in front (measured on Chrome)."""
+        if not plat.activate(self.question):
+            return self.end(f"Didn't answer: {core.window_words(self.question)} wouldn't come to the front.",
+                            alert=True, note="the question's window wouldn't come to the front")
+        self.later(DRAW_MS, then)
+
+    # -- 2, 3: the question's controls, and the stops --
+
+    def where(self):
+        """The question's area on the screen now: the area picked, or the whole window where it is."""
+        if self.fixed is not None:
+            return self.fixed
+        live = plat.window_info(self.question["id"])
+        return tuple(live["rect"]) if live else tuple(self.question["rect"])
+
+    def read_question(self):
+        self.area = self.where()
+        img = plat.grab(self.area)
+        self.scale = img.width / max(1, self.area[2] - self.area[0])
+        self.sent = img
+        read = self.reader()
+        self.work(lambda: self.look(img, read), self.looked)
+
+    def reader(self):
+        """What the worker calls for (controls, captcha) of the question's page: plat.page_controls,
+        or the self-test's stand-in, whose answer is taken now, on the Tk thread, since it reads Tk
+        widgets."""
+        question = self.question
+        if self.app.controls_hook is None:  # held live for the run's reads; end() lets go
+            return lambda: plat.page_controls(question, hold=True)
+        found = self.app.controls_hook(question)
+        return lambda: found
+
+    def crop(self, img, rect):
+        """The part of img (a picture of self.area) that shows rect (rect units)."""
+        x, y = self.area[0], self.area[1]
+        box = tuple(round((v - o) * self.scale) for v, o in zip(rect, (x, y, x, y)))
+        return img.crop(box)
+
+    def lines_in(self, img, rect):
+        """OCR's lines in the part of img that shows rect, in rect units. The part gets a margin of
+        its own corner's color first: measured, Windows' reader finds no word at all in a 512 by 65
+        band with a word in it, and every word with 10 pixels or more round it."""
+        part = self.crop(img, rect).convert("RGB")
+        framed = Image.new("RGB", (part.width + 2 * MARGIN, part.height + 2 * MARGIN), part.getpixel((0, 0)))
+        framed.paste(part, (MARGIN, MARGIN))
+        words = [(w[0], w[1], *(v - MARGIN for v in w[2:])) for w in plat.ocr_words(framed)]
+        return answer.to_screen(core.ocr_line_boxes(words), rect[:2], self.scale)
+
+    def look(self, img, read):
+        """On the worker: the question's marks, from the tree, or from OCR lines when there's none."""
+        controls, captcha = read()
+        marks = answer.in_area(controls, self.area)
+        if marks:
+            for index, mark in enumerate(marks):
+                if not mark["label"].strip():  # a radio with no name: its words, read from its own row
+                    try:
+                        words = answer.first_words(self.lines_in(img, answer.label_band(mark, self.area)))
+                    except core.OcrUnavailable:
+                        words = ""
+                    marks[index] = dict(mark, label=words, name=mark["label"])
+            return {"marks": marks, "captcha": answer.captcha_in(captcha, self.area), "tree": True}
+        if self.fixed is None:  # OCR guesses at choices only in an area someone drew round one question
+            return {"marks": [], "captcha": answer.captcha_in(captcha, self.area), "tree": False}
+        lines = answer.to_screen(core.ocr_line_boxes(plat.ocr_words(img)), self.area[:2], self.scale)
+        return {"marks": answer.ocr_marks(lines), "tree": False,
+                "captcha": answer.captcha_in(captcha, self.area)
+                or core.names_captcha(" ".join(line[4] for line in lines))}
+
+    def looked(self, found):
+        self.marks, self.tree = found["marks"], found["tree"]
+        log.info(f"answer: {len(self.marks)} marks from {'the tree' if self.tree else 'OCR'} "
+                 f"({', '.join(sorted({m['kind'] for m in self.marks})) or 'none'}), captcha {found['captcha']}, "
+                 f"scale {self.scale:g}")
+        if not self.tree and self.fixed is None:
+            return self.end("Couldn't read this page's choices from its window. Pick an area around the question "
+                            "as what to copy, instead of the whole window.", alert=True)
+        why = answer.stop_reason(self.marks, self.area, found["captcha"])
+        if why:
+            return self.end(why, alert=True)
+        self.send()
+
+    # -- 4: the send --
+
+    def send(self):
+        app = self.app
+        self.code = answer.make_code()
+        self.marked = answer.draw_marks(self.sent, self.marks, self.area[:2], self.scale)
+        options = dict(app.options(), kind="send", what="picture", max_width=None, go_back=False)
+        self.say("Answer it: sending the question to the chat...")
+        app.paste(image=self.marked, on_done=self.on_sent, remember=False, options=options,
+                  message=answer.message(self.code))
+        if app.job is not None and app.job.on_done is self.on_sent:
+            self.paste_job = app.job
+
+    def sent_off(self, _pasted):
+        job, self.paste_job = self.paste_job, None
+        if job is None or not job.complete:
+            return self.end(f"Didn't send the question: {self.app.status.get()}", alert=True,
+                            note="the send to the chat didn't go through")
+        self.chat = job.window
+        first = self.thumb(self.grab_chat())
+        if first is None:
+            return
+        self.wait = answer.ReplyWait(first)
+        self.deadline = time.monotonic() + self.app.answer_wait_s
+        self.later(GRAB_EVERY_MS, self.tick)
+
+    # -- 5: the wait for the reply --
+
+    def grab_chat(self):
+        """A picture of the chat window, or None after ending the run when it's gone."""
+        live = plat.window_info(self.chat["id"])
+        if live is None:
+            self.end("The chat window closed before it answered.", alert=True)
+            return None
+        try:
+            return plat.grab_window(live)
+        except core.WindowNotDrawn:
+            return plat.grab(tuple(live["rect"]))
+
+    @staticmethod
+    def thumb(img):
+        return None if img is None else core.thumbnail(img, answer.ReplyWait.THUMB)
+
+    def tick(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            wait = self.wait
+            return self.end(answer.gave_up(self.texts, self.code, round(self.app.answer_wait_s), wait.moved), alert=True,
+                            note=f"no answer: changed {wait.moved}, reads {self.reads}, last parse "
+                                 f"{'some' if wait.parsed else 'none'}")
+        self.say(f"Answer it: waiting for the chat's answer, {round(self.app.answer_wait_s - left)} s."
+                 + self.stop_words())
+        img = self.grab_chat()
+        if img is None:
+            return
+        pic = self.thumb(img)
+        if not self.wait.see(pic):
+            return self.later(GRAB_EVERY_MS, self.tick)
+        boxes = tuple(m["number"] for m in self.marks if m["kind"] == "text")
+        self.reads += 1
+
+        def read():
+            lines = core.ocr_lines(plat.ocr_words(img))
+            return lines, answer.parse_reply(lines, self.code, boxes, count=len(self.marks))
+        self.work(read, lambda found: self.replied(pic, *found))
+
+    def replied(self, pic, lines, parsed):
+        self.texts = [text for _top, _left, text in lines]
+        got = self.wait.read(pic, parsed)
+        if got is None:
+            return self.later(GRAB_EVERY_MS, self.tick)
+        self.got = got
+        log.info(f"answer: the chat picked {got['numbers']}{' with text to type' if got['text'] is not None else ''}")
+        why = answer.check(got, self.marks)
+        if why:
+            return self.end(why, alert=True, note="the chat's pick didn't fit the numbered choices")
+        self.say(f"Answer it: the chat picked {', '.join(str(n) for n in got['numbers'])}. Checking the question...")
+        self.quiet_by = time.monotonic() + QUIET_WAIT_S
+        # still before the question comes forward: keys someone is typing must not land in it
+        self.when_quiet(lambda: self.forward(self.recheck))
+
+    # -- 6: the question again, checked before anything is clicked --
+
+    def when_quiet(self, then, again=None, waited=False):
+        """then(), once no one has touched the keyboard or mouse for QUIET_S; again() instead when
+        it had to wait, or someone touched them since self.read_at (what was read may have
+        scrolled since). The run ends when that hasn't settled by self.quiet_by."""
+        app = self.app
+        idle, now, injected = app.idle(), time.monotonic(), plat.last_injected()
+        busy = plat.modifiers_down() or plat.buttons_down() or not core.person_idle(idle, now, QUIET_S, injected)
+        if not busy:
+            # input while the page was being read (a scroll, say) makes what was read stale too
+            stale = waited or (self.read_at is not None and core.person_touched(idle, now, self.read_at, injected))
+            if not stale or again is None:
+                return then()
+            if now < self.quiet_by:
+                return again()
+        elif now < self.quiet_by:
+            self.say("Answer it: waiting for the keyboard and mouse to be still...")
+            return self.later(250, lambda: self.when_quiet(then, again, waited=True))
+        self.end("You were using the keyboard or mouse, so it didn't click." + self.stop_words("to try again"),
+                 alert=True)
+
+    def recheck(self):
+        live = plat.window_info(self.question["id"])
+        if live is None:
+            return self.end("The question's window closed while the chat answered. Nothing was clicked.", alert=True)
+        if core.normalize_title(live.get("title")) != core.normalize_title(self.question.get("title")):
+            return self.end("The question's window changed while the chat answered (another page or tab). "
+                            "Nothing was clicked.", alert=True)
+        self.question = live
+        self.hide()
+        self.later(HIDE_MS, self.recheck_picture)
+
+    def recheck_picture(self):
+        self.read_at = time.monotonic()
+        self.area = self.where()
+        now = plat.grab(self.area)
+        moved = core.changed_fraction(core.thumbnail(self.sent, SAME_THUMB), core.thumbnail(now, SAME_THUMB))
+        log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE})")
+        if moved > SAME_PICTURE:
+            return self.end(CHANGED, alert=True, note="the question's picture changed")
+        if not self.tree:
+            self.fresh = self.marks
+            return self.when_quiet(self.act_start, again=self.recheck_picture)
+        self.work(self.reader(), self.reread)
+
+    def reread(self, found):
+        controls, captcha = found
+        if not controls:
+            return self.end("Couldn't read the page's controls again, so nothing was clicked.", alert=True)
+        if answer.captcha_in(captcha, self.area):
+            return self.end(answer.stop_reason([], self.area, True), alert=True)
+        fresh = answer.in_area(controls, self.area)
+        if not answer.same_controls(self.marks, fresh):
+            return self.end(CHANGED, alert=True, note="the question's controls changed")
+        # the positions from this read; the labels OCR filled in, carried over by order
+        self.fresh = [dict(now, label=then["label"], name=answer.tree_name(then)) for now, then in zip(fresh, self.marks)]
+        self.when_quiet(self.act_start, again=self.recheck_picture)
+
+    # -- 7: act, each step checked just before it goes --
+
+    def act_start(self):
+        if plat.foreground_window() != self.question["id"] and not plat.activate(self.question):
+            return self.end(f"{core.window_words(self.question)} wouldn't come to the front, so nothing was clicked.",
+                            alert=True, note="the question's window wouldn't come to the front")
+        by_number = {m["number"]: m for m in self.fresh}
+        self.picked = [by_number[n] for n in self.got["numbers"]]
+        if any(m["kind"] == "many" for m in self.picked):  # the question's other boxes: clear the checked ones
+            self.clear = [m for m in self.fresh if m["kind"] == "many" and m.get("state") is True
+                          and m["number"] not in self.got["numbers"]]
+        named = [m for m in self.picked if not (m["kind"] == "many" and m.get("state") is True)]
+        self.steps = named + self.clear
+        self.back = plat.cursor()
+        self.acting_since = time.monotonic()
+        self.act(0)
+
+    def input_problem(self):
+        """Why the next click or key mustn't go, or None: a key or button held, the question's
+        window not in front, or someone using the keyboard or mouse since the clicks began."""
+        if plat.modifiers_down() or plat.buttons_down():
+            return "A key or mouse button was held down, so it stopped."
+        if plat.foreground_window() != self.question["id"]:
+            return "The question's window lost the front, so it stopped."
+        if core.person_touched(self.app.idle(), time.monotonic(), self.acting_since, plat.last_injected()):
+            return "You used the keyboard or mouse, so it stopped."
+        return None
+
+    def act(self, index):
+        if index == len(self.steps):
+            return self.later(CONFIRM_MS, self.confirm)
+        why = self.input_problem()
+        if why:
+            return self.end(why + self.so_far(), alert=True)
+        mark = self.steps[index]
+        if mark.get("read"):
+            near = (mark["rect"][0] - NEAR, mark["rect"][1] - NEAR, mark["rect"][2] + NEAR, mark["rect"][3] + NEAR)
+            band = (self.area[0], max(self.area[1], near[1]), self.area[2], min(self.area[3], near[3]))
+            img = plat.grab(self.area)
+
+            def look_again():
+                return answer.nearest_line(self.lines_in(img, band), mark["label"])
+
+            def found(line):
+                if line is None:
+                    return self.end(f"Couldn't find {mark['number']} ('{mark['label']}') again on the screen. "
+                                    "Nothing was clicked.", alert=True, note=f"choice {mark['number']} not found again")
+                why = self.input_problem()  # the read took a moment: anything since then stops it too
+                if why:
+                    return self.end(why + self.so_far(), alert=True)
+                again = dict(mark, rect=line[:4])
+                self.near_before = (self.crop(img, self.around(again)), again)
+                self.click(again, index)
+            return self.work(look_again, found)
+        self.click(mark, index)
+
+    @staticmethod
+    def around(mark):
+        """Where a fallback click's effect shows: round its point, and further left, where a choice's
+        circle or box sits in front of its words."""
+        x, y = answer.click_point(mark)
+        return x - 2 * NEAR, y - NEAR, x + NEAR, y + NEAR
+
+    def click(self, mark, index):
+        x, y = answer.click_point(mark)
+        log.info(f"answer: click {mark['number']} ({mark['kind']}{', by OCR' if mark.get('read') else ''}) at {x}, {y}")
+        if not plat.click(x, y, expect=self.question["id"]):
+            under = plat.window_at(x, y)
+            if under is None or under["id"] != self.question["id"]:
+                why = f"Something covered {mark['number']} just before the click, so it didn't click."
+            else:
+                why = f"{plat.ui['os_name']} refused the click on {mark['number']}."
+            return self.end(why + self.so_far(), alert=True)
+        self.done_steps.append(mark["number"])
+        if mark["kind"] != "text":
+            return self.later(CLICK_GAP_MS, lambda: self.act(index + 1))
+        self.later(CLICK_GAP_MS, lambda: self.type_text(index))
+
+    def type_text(self, index):
+        """Into the box just clicked: select what's in it, then paste the chat's text over it (no
+        Enter, ever), each key checked as the clicks are, and the clipboard checked to still hold
+        the text."""
+        why = self.input_problem()
+        if why:
+            return self.end(why + " Nothing was typed.", alert=True)
+        if not plat.press_keys("cmd+a" if MAC else "ctrl+a", self.question):
+            return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True)
+        plat.text_to_clipboard(self.got["text"])
+        self.typed = True
+        seq = plat.clipboard_seq()
+
+        def paste():
+            problem = self.input_problem()
+            if problem is None and plat.clipboard_seq() != seq:
+                problem = "Something else changed the clipboard, so it stopped."
+            if problem:
+                return self.end(problem + " Nothing was typed.", alert=True)
+            if not plat.press_paste(self.question):
+                return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True)
+            self.later(PASTE_SETTLE_MS, lambda: self.act(index + 1))
+        self.later(CLICK_GAP_MS, paste)
+
+    # -- 8, 9: confirm, then Submit --
+
+    def confirm(self):
+        self.put_cursor_back(None)
+        try:
+            self.put_picture_back(None)
+        except OSError:
+            log.error(traceback.format_exc())
+        if not self.tree:
+            before, mark = self.near_before
+            after = self.crop(plat.grab(self.area), self.around(mark))
+            if core.changed_fraction(core.thumbnail(before, 32), core.thumbnail(after, 32)) == 0:
+                return self.end(f"Clicked {mark['number']}, but nothing changed there. Check it.", alert=True)
+            return self.done()
+        self.work(self.reader(), self.confirmed)
+
+    def confirmed(self, found):
+        controls, captcha = found
+        why = answer.confirm(self.got, self.picked, controls, cleared=self.clear)
+        if why:
+            return self.end(why, alert=True)
+        self.done(controls, captcha)
+
+    def done(self, controls=None, captcha=None):
+        words = answer.done_words(self.got, self.picked, self.clear)
+        note = f"done: {self.got['numbers']}"
+        if self.got["text"] is not None:
+            return self.end(f"{words} Check it and submit it yourself.", flash="Typed it", note=note + ", typed")
+        if not self.app.settings()["answer"]["submit"]:
+            return self.end(words, flash=words, note=note)
+        if not self.tree:
+            return self.end(f"{words} Submit is pressed only where the page's controls can be read, so it "
+                            "wasn't. Press it yourself.", alert=True, note=note + ", no Submit: no tree")
+        if captcha:
+            return self.end(f"{words} There's a CAPTCHA on the page, so Submit wasn't pressed.", alert=True,
+                            note=note + ", no Submit: a CAPTCHA on the page")
+        others = answer.outside(controls or [], self.area)
+        if others:
+            return self.end(f"{words} Submit wasn't pressed: the page has {others} more choice"
+                            f"{'' if others == 1 else 's'} or box{'' if others == 1 else 'es'} outside what it copies, "
+                            "maybe other questions. Press it yourself when they're done.", alert=True,
+                            note=note + f", no Submit: {others} controls outside the area")
+        button = answer.submit_button(controls or [])
+        if button is None:
+            return self.end(f"{words} Found no single Submit button, so none was pressed. Press it yourself.",
+                            alert=True, note=note + ", no Submit: none or several")
+        why = self.input_problem()
+        if why:
+            return self.end(f"{words} Submit wasn't pressed: {why[0].lower()}{why[1:]}", alert=True,
+                            note=note + ", no Submit: input")
+        x, y = answer.click_point(button)
+        if not core.on_monitors((x, y), [self.question["rect"]]):
+            return self.end(f"{words} The {button['label']} button is outside the window, so it wasn't pressed. "
+                            "Press it yourself.", alert=True, note=note + ", no Submit: outside the window")
+        if not plat.click(x, y, expect=self.question["id"]):
+            return self.end(f"{words} Couldn't press {button['label']}: something covered it. Press it yourself.",
+                            alert=True, note=note + ", no Submit: covered")
+        self.end(f"{words} Pressed {button['label']}.", flash=words, note=note + ", Submit pressed")

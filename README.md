@@ -13,6 +13,7 @@ Copy part of your screen, a whole window or a whole screen again and again with 
 - **Follows the window you paste into.** If it moves, grows, gets minimized, or is closed and opened again, the paste still finds it. If some other window is in front, nothing is pasted and it tells you why.
 - **Copy the words as text.** Reads the words in what you picked and puts them on the clipboard as plain text, even text that's hard to see.
 - **Watch and send on change.** Keeps an eye on what you picked and sends it to the paste spot when it changes, with a wait you choose between sends.
+- **Answer a question with a chat.** Sends a question on the screen to a chat like ChatGPT, reads which choice the chat names, and clicks it (or types its answer) back in the question's window. Submit is pressed only if you turn that on.
 - **A message with the paste.** Type a line to go in with the picture. `{time}` and `{date}` fill in when it's sent.
 - **Advanced paste settings for the odd app.** The key that sends, keys to press before or after each paste, pasting the words instead of the picture, and more, out of the way until you need them. [What do you want it to do?](#what-do-you-want-it-to-do) lists which to set for what.
 - **History.** Every copy is kept (the newest 50 unless you change it), so you can copy or paste an earlier one again.
@@ -64,7 +65,8 @@ Copying never changes anything on the screen, and a web page you copy can't tell
 
   Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
-- **Copy again, Copy as text, Watch for changes:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
+- **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
+- **Answer it presses Submit after:** off to start with (see [Answer it](#answer-it)).
 
 The dark line at the bottom of the window says what the last action did, or why it didn't.
 
@@ -126,6 +128,33 @@ Watch sends only when it's safe to:
 
 It stops, and says why, when the window it pastes into closes or its title changes (a chat that renames itself right after a send is fine), when the window it watches closes, after 100 sends (change that under Settings, Stop after), and when you pick something new to copy or a new paste spot. While it watches, the tray icon (the menu bar icon on a Mac) gets a red dot.
 
+## Answer it
+
+Answer it (Ctrl+Alt+Shift+Q) answers one question on the screen with the help of a chat, like ChatGPT in a browser. Set it up once: pick the question's window, or an area around one question, as what to copy, and the chat's message box as the paste spot. Keep the chat in a window of its own, not a tab beside the question. When the paste spot isn't ChatGPT or Claude, it asks before sending, since it presses Enter there. Then each press:
+
+1. Finds the question's choices and the boxes to type in. In a web page it reads them from the page itself; where it can't, and what it copies is an area, each line of words it reads becomes a choice to pick one of (never a line that's only a button's word, like Submit or Pay). Password boxes are never filled in.
+2. Sends the chat a picture of the question with a blue number beside each choice, and a message that asks it to end its reply with one line: a short code, the number, a bar and the choice's words, like `k7qx 3 | Strongly agree`. For several choices it's `k7qx 1, 4 | Red, Blue`, and for a box to type in, `k7qx 5: the text k7qx`.
+3. Waits up to 2 minutes for that line, reading the chat's window, so the line must be in view there. You can use the mouse and keyboard while it waits; before it brings the question back, it waits for them to be still.
+4. Checks the line before it does anything: the number must be there, and the words must name that choice better than any other, so a misread number never clicks the choice beside it.
+5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names, clearing any other box in the question that was checked), or types the text into the box. It never presses Enter.
+6. Reads the page again to check the choice shows as chosen.
+
+**Submit is off to start with.** With Answer it presses Submit after on (on the Snip tab), it presses the page's Submit button after a choice, but only when the page has exactly one button named Submit, Next, Continue, Done or Finish, and no choices or boxes outside what it copies (so it never sends a form with other questions unanswered). It never presses Submit after a typed answer: check what it typed, then submit it yourself.
+
+It stops, says why, and clicks nothing when:
+
+- what it copies is a whole screen, or the chat's window is over the question or holds it in another tab;
+- there's a CAPTCHA, or a check that you're a person, in what it copies (it doesn't answer those);
+- it finds no choices, more than 30, or the choices of more than one question;
+- a choice is cut off at the edge of what it copies;
+- the chat's line doesn't fit the numbered choices, or doesn't come in 2 minutes;
+- the question changed or closed while the chat answered;
+- you're using the mouse or keyboard when it's about to click (it waits up to 10 seconds for them to be still).
+
+Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, brings its window back with a beep. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. Afterwards the clipboard holds the numbered picture, as after any paste.
+
+It's for forms and checklists you'd fill in yourself. It checks that it did what the chat said, not that the chat was right. Tested with Chrome and with SnipJack's own test windows on Windows and macOS.
+
 ## Clip history
 
 ![The clip history window](docs/images/clip-history.png)
@@ -149,6 +178,7 @@ These work from any app.
 | Copy and paste now | Ctrl+Alt+V | Control+Option+V |
 | Copy as text | Ctrl+Alt+T | Control+Option+T |
 | Watch for changes | Ctrl+Alt+W | Control+Option+W |
+| Answer it | Ctrl+Alt+Shift+Q | Control+Option+Shift+Q |
 | Open the window | Ctrl+Alt+P | Control+Option+P |
 
 To change one, click it or its Change button on the Shortcuts tab and press the new keys, holding Ctrl, Alt or Win (Control, Option or Command on a Mac). If another app already uses those keys, or another SnipJack shortcut does, the old shortcut stays and the line at the bottom says why. If a shortcut can't be claimed when the app starts, a line on the window says which.
@@ -209,7 +239,8 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 | `paste.message_at` | `"auto"` (where it fits the choice), `"after"`, `"under"` or `"above"`. | Advanced, The message goes |
 | `paste.max_width` | The widest a pasted picture can be, in pixels, or `null` for any width. | Advanced, Make pictures at most |
 | `paste.keep_cursor`, `paste.go_back` | `true` or `false`. | Advanced, Keep my cursor; Go back |
-| `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`). | Shortcuts tab |
+| `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`, `answer`). | Shortcuts tab |
+| `answer.submit` | Answer it presses Submit after a choice: `true` or `false`. | Snip tab, Answer it presses Submit after |
 | `history.on`, `history.keep` | Keep a history of clips; how many. | Settings, Clip history |
 | `watch.interval`, `watch.cooldown`, `watch.threshold`, `watch.max_sends` | Seconds between looks; seconds between sends; how much has to change (0.02 is 2 percent); sends before it stops. | Settings, Watching for changes |
 | `updates.check` | Ask GitHub once a day for a newer version. (The rest of `updates` is the app's own notes.) | Settings, Check for new versions |
@@ -220,7 +251,7 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 On Windows, SnipJack sits in the tray at the bottom right; clicking its icon opens the window. On a Mac it lives in the menu bar only, with no Dock icon. Its menu has:
 
 - Open SnipJack, Show what's picked
-- Copy and paste now, Copy again, Copy as text, Watch for changes (Stop watching while it watches), Pick what to copy, each with its shortcut
+- Copy and paste now, Copy again, Copy as text, Watch for changes (Stop watching while it watches), Answer it (Stop answering while it runs), Pick what to copy, each with its shortcut
 - Clip history
 - The version, or Update to the newer one when there is one, and when it last looked
 - Check for updates

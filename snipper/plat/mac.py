@@ -72,7 +72,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -934,6 +934,150 @@ def _ax_window(pid, number):
     return app, None
 
 
+_AX_KINDS = {"AXRadioButton": "one", "AXCheckBox": "many", "AXTextField": "text", "AXTextArea": "text",
+             "AXButton": "button"}
+
+
+def _ax_get(element, name):
+    import ApplicationServices as AX
+    error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    return None if error else value
+
+
+def _ax_box(element):
+    """(left, top, right, bottom) of an element in top-left points, or None."""
+    import ApplicationServices as AX
+    where, size = _ax_get(element, "AXPosition"), _ax_get(element, "AXSize")
+    if where is None or size is None:
+        return None
+    _ok, point = AX.AXValueGetValue(where, AX.kAXValueCGPointType, None)
+    _ok, extent = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+    return (round(point.x), round(point.y), round(point.x + extent.width), round(point.y + extent.height))
+
+
+def _ax_page(window_element, limit=5000):
+    """(controls, captcha rects) of the web page in a window, or None when it shows no page
+    controls yet. Only controls whose middle is in the page's visible box count: Chrome gives the
+    ones scrolled out of view a position too, which can lie over the window's own tab strip."""
+    controls, captcha, seen = [], [], 0
+    stack = [(window_element, None, None)]
+    while stack and seen < limit:
+        element, page, group = stack.pop()
+        seen += 1
+        role = _ax_get(element, "AXRole")
+        name = str(_ax_get(element, "AXTitle") or _ax_get(element, "AXDescription") or "")
+        if page is None and role == "AXWebArea":
+            page = _ax_box(element)
+        if page is not None:
+            named_captcha = core.names_captcha(name)
+            if role in ("AXGroup", "AXRadioGroup") and name:
+                group = name
+            kind = _AX_KINDS.get(role)
+            box = _ax_box(element) if kind or named_captcha else None
+            if named_captcha:
+                captcha.append(box if box is not None else page)  # no place given: count it as the whole page
+            if kind == "text" and _ax_get(element, "AXSubrole") == "AXSecureTextField":
+                kind = None  # a password box: never filled in
+            seen_now = box is not None and core.on_monitors(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), [page])
+            enabled = _ax_get(element, "AXEnabled") is not False
+            if kind and kind != "button" and enabled and box is not None and not seen_now:
+                controls.append({"kind": "hidden", "label": "", "rect": box, "group": None, "state": None})
+            if kind and seen_now and box[2] > box[0] and box[3] > box[1] and enabled:
+                value = _ax_get(element, "AXValue")
+                state = str(value or "") if kind == "text" else (bool(value) if kind != "button" else None)
+                controls.append({"kind": kind, "label": name, "rect": box, "group": group if kind == "one" else None,
+                                 "state": state})
+        stack.extend((child, page, group) for child in reversed(list(_ax_get(element, "AXChildren") or ())))
+    return (controls, captcha) if controls or captcha else None
+
+
+def uia_ready():
+    """The build's smoke check of what reads a page's controls: on a Mac that's Accessibility,
+    part of the system, so there's nothing to load."""
+
+
+_held_pages = {}  # pid -> (its app element, its AXEnhancedUserInterface before): held on by page_controls(hold=True)
+_held_lock = threading.Lock()
+
+
+def _hold_page(pid, app):
+    """AXEnhancedUserInterface on for pid's app until release_pages, and the page given time to
+    come live the first time. Measured (probe clickkinds): with it held on, the tree follows every
+    click, even after another app had the front; put back off, the tree Chrome leaves behind
+    stops following clicks once another app has had the front, and a read finds that dead tree
+    straight away (a box checked on the screen still read unchecked 3 s later). Held on, after 3 s
+    the tree was live."""
+    import ApplicationServices as AX
+    with _held_lock:
+        if pid in _held_pages:
+            return
+        _held_pages[pid] = (app, bool(_ax_get(app, "AXEnhancedUserInterface")))
+        AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+    time.sleep(3)
+
+
+def release_pages():
+    """Put back AXEnhancedUserInterface on every app page_controls(hold=True) held it on for."""
+    import ApplicationServices as AX
+    with _held_lock:
+        held = list(_held_pages.values())
+        _held_pages.clear()
+    for app, was in held:
+        try:
+            AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", was)
+        except Exception:
+            log.warning("AXEnhancedUserInterface couldn't be put back:\n" + traceback.format_exc())
+
+
+def page_controls(window, hold=False):
+    """(controls, captcha) of the web page window shows, read through Accessibility, with the same
+    contract as on Windows: radio buttons ("one"), check boxes ("many"), text boxes ("text") and
+    buttons ("button"), each a dict of kind, label, rect (top-left points, as click takes), group
+    and state; choices and boxes scrolled out of view come as kind "hidden", and password boxes
+    not at all; captcha lists the rects of what on the page names a CAPTCHA. ([], []) when there's
+    no page, or nothing on it to read (logged when the read failed).
+
+    Chrome builds its page tree only once AXEnhancedUserInterface is set on it: measured, it stays
+    empty for 5 seconds without, and comes on 2 to 3 seconds after the set, even though the set
+    reports an error. So when the first look finds nothing it's set, the page waited for (up to 8
+    seconds) and the old value put back. With hold, it's set first and kept on until
+    release_pages, which a run that reads a page more than once needs: see _hold_page. Never asked
+    of this app itself, whose own main thread would have to answer."""
+    import ApplicationServices as AX
+    if window.get("pid") in (None, os.getpid()):
+        return [], []
+    try:
+        app, element = _ax_window(window["pid"], window["id"])
+        if element is None:
+            return [], []
+        if hold:
+            _hold_page(window["pid"], app)
+            end = time.monotonic() + 8
+            found = _ax_page(element)
+            while found is None and time.monotonic() < end:
+                time.sleep(0.5)
+                found = _ax_page(element)
+            return found if found is not None else ([], [])
+        found = _ax_page(element)
+        if found is not None:
+            return found
+        was = bool(_ax_get(app, "AXEnhancedUserInterface"))
+        AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+        try:
+            end = time.monotonic() + 8
+            while time.monotonic() < end:
+                time.sleep(0.5)
+                found = _ax_page(element)
+                if found is not None:
+                    return found
+            return [], []
+        finally:
+            AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", was)
+    except Exception:
+        log.warning("the page's controls couldn't be read:\n" + traceback.format_exc())
+        return [], []
+
+
 def activate(window, timeout=1.0):
     """Bring the window to the front (out of the Dock when minimized); True once it has the
     keyboard, within timeout seconds. Another app's window is raised through Accessibility, and
@@ -1440,7 +1584,9 @@ def _set_languages(request):
         log.info("the text reader keeps its default language: " + traceback.format_exc().strip().splitlines()[-1])
 
 
-def _read_png(png):
+def _vision(png, each):
+    """Run Vision's text reader on png and call each(line, its best reading) for every line it
+    found, inside the autorelease pool the results live in."""
     import objc
     import Vision
     from Foundation import NSDictionary
@@ -1454,23 +1600,51 @@ def _read_png(png):
         ok, error = handler.performRequests_error_([request], None)
         if not ok:
             raise core.OcrUnavailable(f"the macOS text reader failed: {error}")
-        lines = []
         for found in request.results() or []:
             best = found.topCandidates_(1)
             if best:
-                box = found.boundingBox()  # 0 to 1, from the bottom-left
-                lines.append((round(1 - (box.origin.y + box.size.height), 4), round(box.origin.x, 4),
-                              str(best[0].string())))
-        return core.join_lines(lines)
+                each(found, best[0])
 
 
-def _read_on_helper(png, seconds):
+def _read_png(png):
+    lines = []
+
+    def each(found, best):
+        box = found.boundingBox()  # 0 to 1, from the bottom-left
+        lines.append((round(1 - (box.origin.y + box.size.height), 4), round(box.origin.x, 4), str(best.string())))
+    _vision(png, each)
+    return core.join_lines(lines)
+
+
+def _read_words_png(png, width, height):
+    """(line, text, left, top, right, bottom) of each word, in the pixels of the width x height
+    picture png is. A line's start and its top and bottom come from the line's own box; a word's
+    place along the line from its range, which Vision gives only roughly (up to 7 points off,
+    measured), so the first word starts where the line does."""
+    words = []
+
+    def each(found, best):
+        number = len({word[0] for word in words})
+        line = found.boundingBox()  # 0 to 1, from the bottom-left
+        top, bottom = (1 - line.origin.y - line.size.height) * height, (1 - line.origin.y) * height
+        text = str(best.string())
+        for index, match in enumerate(re.finditer(r"\S+", text)):
+            got = best.boundingBoxForRange_error_((match.start(), match.end() - match.start()), None)
+            piece = got[0] if isinstance(got, tuple) else got
+            box = piece.boundingBox() if piece is not None else line
+            left = line.origin.x if index == 0 else box.origin.x
+            words.append((number, match.group(), left * width, top, (box.origin.x + box.size.width) * width, bottom))
+    _vision(png, each)
+    return words
+
+
+def _read_on_helper(png, seconds, read=_read_png):
     done = {}
 
     def work():
         with _ocr_lock:
             try:
-                done["text"] = _read_png(png)
+                done["value"] = read(png)
             except BaseException as error:
                 done["error"] = error
     worker = threading.Thread(target=work, name="snipper-ocr", daemon=True)
@@ -1480,7 +1654,7 @@ def _read_on_helper(png, seconds):
         raise core.OcrUnavailable("the macOS text reader didn't answer.")
     if "error" in done:
         raise done["error"]
-    return done["text"]
+    return done["value"]
 
 
 def ocr(img):
@@ -1492,6 +1666,18 @@ def ocr(img):
         img = img.resize((max(1, round(img.width * factor)), max(1, round(img.height * factor))),
                          Image.Resampling.LANCZOS)
     return _read_on_helper(_png_bytes(img.convert("RGB")), 60)
+
+
+def ocr_words(img):
+    """The words in a PIL image and where each is: (line, text, left, top, right, bottom) in the
+    picture's own pixels, through the same reader as ocr. Raises core.OcrUnavailable as ocr does."""
+    factor = core.ocr_scale(img.width, img.height, 16000)
+    if factor != 1:
+        img = img.resize((max(1, round(img.width * factor)), max(1, round(img.height * factor))),
+                         Image.Resampling.LANCZOS)
+    width, height = img.size
+    words = _read_on_helper(_png_bytes(img.convert("RGB")), 60, read=lambda png: _read_words_png(png, width, height))
+    return core.word_boxes(words, factor)
 
 
 def warm_up():

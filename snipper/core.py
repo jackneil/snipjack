@@ -7,6 +7,7 @@ instance names, and the box and spot math the app layer needs.
 import functools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -27,13 +28,15 @@ LOG_FILE = "snipper.log"
 ICON_FILE = "snipper.ico"
 WATCH_ICON_FILE = "snipper-watch.ico"
 
-HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch")
+HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch", "answer")
 ACTIVE_HOTKEYS = HOTKEY_ACTIONS
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
-                   "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w"}
+                   "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w",
+                   "answer": "ctrl+alt+shift+q"}  # not Ctrl+Alt+Q: that's AltGr+Q, the @ on a German keyboard
 ACTION_NAMES = {"pick": "Pick what to copy", "again": "Copy again", "paste": "Copy and paste now",
-                "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes"}
-NESTED = ("hotkeys", "history", "watch", "updates")
+                "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes",
+                "answer": "Answer it"}
+NESTED = ("hotkeys", "history", "watch", "updates", "answer")
 IMPORT_KEYS = ("box", "spot", "target", "enter", "delay")  # tray_promoted stays behind: own tray entry
 
 MODIFIERS = ("ctrl", "alt", "shift", "cmd")  # cmd is the Windows key on Windows, Command on a Mac
@@ -421,8 +424,8 @@ def display_hotkey_or_off(combo):
 def hotkey_id(action):
     """The number the OS knows a hotkey by: its place in HOTKEY_ACTIONS, from 1.
 
-    >>> [hotkey_id(a) for a in ("pick", "again", "paste", "panel", "text", "watch")]
-    [1, 2, 3, 4, 5, 6]
+    >>> [hotkey_id(a) for a in ("pick", "again", "paste", "panel", "text", "watch", "answer")]
+    [1, 2, 3, 4, 5, 6, 7]
     """
     return HOTKEY_ACTIONS.index(action) + 1
 
@@ -508,7 +511,7 @@ def shortcuts_note():
             f"If another app already uses those keys, the old shortcut stays. The {icon} opens this window too.")
 
 
-def tray_menu(hotkeys, watching=False, versions=()):
+def tray_menu(hotkeys, watching=False, versions=(), answering=False):
     """The tray menu as (label, action) rows, None for a separator; the first row is the default,
     and a row whose action is None is shown greyed out. versions: the rows version_rows gives.
 
@@ -519,6 +522,7 @@ def tray_menu(hotkeys, watching=False, versions=()):
     ('Copy again\\tCtrl+Alt+C', 'again')
     ('Copy as text\\tCtrl+Alt+T', 'text')
     ('Watch for changes\\tCtrl+Alt+W', 'watch')
+    ('Answer it\\tCtrl+Alt+Shift+Q', 'answer')
     ('Pick what to copy\\tCtrl+Alt+A', 'pick')
     ('Clip history', 'history')
     None
@@ -526,15 +530,18 @@ def tray_menu(hotkeys, watching=False, versions=()):
     ('Check for updates', 'check_updates')
     None
     ('Quit SnipJack', 'quit')
-    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({})[-3:]
-    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), [('Clip history', 'history'), None, ('Quit SnipJack', 'quit')])
+    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({}, answering=True)[6]
+    (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), ('Stop answering', 'answer'))
+    >>> tray_menu({})[-3:]
+    [('Clip history', 'history'), None, ('Quit SnipJack', 'quit')]
     """
     def row(text, action):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
             row("Copy and paste now", "paste"), row("Copy again", "again"), row("Copy as text", "text"),
-            row("Stop watching" if watching else "Watch for changes", "watch"), row("Pick what to copy", "pick"),
+            row("Stop watching" if watching else "Watch for changes", "watch"),
+            row("Stop answering" if answering else "Answer it", "answer"), row("Pick what to copy", "pick"),
             ("Clip history", "history"), *([None, *versions] if versions else []), None, (f"Quit {APP_NAME}", "quit")]
 
 
@@ -625,13 +632,13 @@ def default_settings():
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted']
+    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer']
     >>> s["source"]
     {'kind': 'area'}
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
     ('ctrl+alt+a', 'send', 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
-    >>> s["watch"]
-    {'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}
+    >>> s["watch"], s["answer"]
+    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False})
     >>> default_settings()["hotkeys"] is s["hotkeys"], default_settings()["paste"]["before"] is s["paste"]["before"]
     (False, False)
     """
@@ -640,7 +647,7 @@ def default_settings():
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
             "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
-            "tray_promoted": False}
+            "tray_promoted": False, "answer": {"submit": False}}
 
 
 def _box_list(value):
@@ -792,6 +799,8 @@ def normalize(raw):
     'ctrl+shift+q'
     >>> normalize("junk") == default_settings() == normalize({})
     True
+    >>> [normalize({"version": 3, "answer": a})["answer"] for a in ({"submit": True}, {"submit": "yes"}, "junk")]
+    [{'submit': True}, {'submit': False}, {'submit': False}]
     """
     if not isinstance(raw, dict):
         return default_settings()
@@ -824,6 +833,7 @@ def normalize(raw):
                           installing=updates["installing"] if isinstance(updates.get("installing"), str) else None)
     out["autostart"] = _flag(out["autostart"], False)
     out["tray_promoted"] = _flag(out["tray_promoted"], False)
+    out["answer"] = dict(out["answer"], submit=_flag(out["answer"].get("submit"), False))
     return out
 
 
@@ -1245,6 +1255,30 @@ def guess_paste_kind(target):
     return None
 
 
+_AI_CHAT_APPS = {"chatgpt.exe", "claude.exe", "com.openai.chat", "com.anthropic.claudefordesktop"}
+_AI_CHAT_PAGES = ("ChatGPT", "Claude")
+
+
+def is_ai_chat(target):
+    """True when a paste spot's window is an AI chat SnipJack knows (ChatGPT or Claude, the app or
+    the site): Answer it sends a question there without asking. Anywhere else (a chat with people,
+    a document) it asks first, since it presses Enter.
+
+    >>> is_ai_chat({"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "Survey help - ChatGPT - Google Chrome"})
+    True
+    >>> is_ai_chat({"exe": "Claude.exe", "cls": "x", "title": "Claude"}), is_ai_chat({"exe": "slack.exe", "title": "general"})
+    (True, False)
+    >>> is_ai_chat({"exe": "chrome.exe", "title": "general - Slack - Google Chrome"}), is_ai_chat(None)
+    (False, False)
+    """
+    if not isinstance(target, dict):
+        return False
+    app = {str(target.get("exe") or "").lower(), str(target.get("cls") or "").lower()}
+    if app & _BROWSERS:
+        return _site(str(target.get("title") or "")) in _AI_CHAT_PAGES
+    return bool(app & _AI_CHAT_APPS)
+
+
 def kind_for_new_spot(before, after):
     """The paste choice picking a new paste spot sets, or None to keep the one there is: the new
     spot's guess, unless the old spot's app guessed the same, so a choice made on purpose for a
@@ -1540,6 +1574,109 @@ def join_lines(lines):
     ''
     """
     return "\n".join(text for _top, _left, text in sorted(lines, key=lambda line: (line[0], line[1])))
+
+
+_CAPTCHA_WORDS = ("captcha", "not a robot", "cloudflare security challenge", "verify you are human",
+                  "verifying you are human", "human verification", "funcaptcha", "arkose", "geetest")
+
+
+def names_captcha(text):
+    """Does a name on a web page say it's a CAPTCHA or a check that a person is there? Answer it
+    stops for those and never tries one. Cloudflare's Turnstile names itself "Widget containing a
+    Cloudflare security challenge" and its box "Verify you are human".
+
+    >>> [names_captcha(t) for t in ("reCAPTCHA", "I’m not a robot", "hCaptcha challenge", "Capture settings")]
+    [True, True, True, False]
+    >>> [names_captcha(t) for t in ("Widget containing a Cloudflare security challenge", "Verify you are human",
+    ...                             "Verifying you are human. This may take a few seconds.", "Verify your email")]
+    [True, True, True, False]
+    >>> [names_captcha(t) for t in ("What is your team's biggest security challenge?", "Are you human resources staff?")]
+    [False, False]
+    """
+    low = str(text or "").lower()
+    return any(word in low for word in _CAPTCHA_WORDS)
+
+
+def unrotate(words, angle, width, height):
+    """Word boxes (line, text, left, top, right, bottom) from a reader that turned a width by
+    height picture by angle degrees (clockwise, round its middle) to level its text, put back in
+    the picture's own frame: each box keeps its size and its middle goes back where it was.
+    Windows' reader does this by itself, and with sparse text it guesses an angle: measured, 7.5
+    degrees for three short words in a column, which put a word's box 25 pixels below its ink.
+
+    >>> unrotate([(0, "a", 90, 40, 110, 60)], 90, 200, 100)  # the picture's middle stays put
+    [(0, 'a', 90.0, 40.0, 110.0, 60.0)]
+    >>> [tuple(round(v) for v in w[2:]) for w in unrotate([(0, "a", 140, 40, 160, 60)], 90, 200, 100)]
+    [(90, 90, 110, 110)]
+    >>> unrotate([(0, "a", 1, 2, 3, 4)], None, 10, 10)
+    [(0, 'a', 1, 2, 3, 4)]
+    """
+    if not angle:
+        return list(words)
+    turn = math.radians(angle)
+    cos, sin, cx, cy = math.cos(turn), math.sin(turn), width / 2, height / 2
+    out = []
+    for line, text, left, top, right, bottom in words:
+        dx, dy = (left + right) / 2 - cx, (top + bottom) / 2 - cy
+        mx, my = cx + dx * cos - dy * sin, cy + dx * sin + dy * cos
+        half_w, half_h = (right - left) / 2, (bottom - top) / 2
+        out.append((line, text, mx - half_w, my - half_h, mx + half_w, my + half_h))
+    return out
+
+
+def word_boxes(words, factor):
+    """Words a reader found in a picture it read scaled by factor, as (line, text, left, top, right,
+    bottom), brought back to the picture's own pixels.
+
+    >>> word_boxes([(0, "Never", 24, 16, 104, 44)], 2)
+    [(0, 'Never', 12.0, 8.0, 52.0, 22.0)]
+    >>> word_boxes([(1, "big", 50, 10, 80, 20)], 0.5)
+    [(1, 'big', 100.0, 20.0, 160.0, 40.0)]
+    """
+    return [(line, text, left / factor, top / factor, right / factor, bottom / factor)
+            for line, text, left, top, right, bottom in words]
+
+
+def ocr_lines(words):
+    """Lines as (top, left, text), top to bottom, from a reader's words (line, text, left, top,
+    right, bottom). A line is split where the gap between two words is wider than twice its height,
+    so text from two columns at the same height never makes one line, and each line's left is its
+    own first word's.
+
+    >>> ocr_lines([(0, "Recent", 10, 100, 60, 116), (0, "k7qx", 300, 100, 340, 116),
+    ...            (0, "5:", 346, 100, 360, 116), (1, "chats", 10, 130, 50, 146)])
+    [(100, 10, 'Recent'), (100, 300, 'k7qx 5:'), (130, 10, 'chats')]
+    >>> ocr_lines([])
+    []
+    """
+    return [(top, left, text) for left, top, _right, _bottom, text in ocr_line_boxes(words)]
+
+
+def ocr_line_boxes(words):
+    """The lines of ocr_lines with their whole box: (left, top, right, bottom, text), top to
+    bottom.
+
+    >>> ocr_line_boxes([(0, "Every", 30, 100, 70, 116), (0, "day", 76, 102, 100, 118), (0, "Far", 400, 100, 420, 116)])
+    [(30, 100, 100, 118, 'Every day'), (400, 100, 420, 116, 'Far')]
+    """
+    out, by_line = [], {}
+    for word in words:
+        by_line.setdefault(word[0], []).append(word)
+
+    def box(group):
+        return (group[0][2], min(w[3] for w in group), max(w[4] for w in group), max(w[5] for w in group),
+                " ".join(w[1] for w in group))
+    for line in by_line.values():
+        line.sort(key=lambda word: word[2])
+        height = max(word[5] - word[3] for word in line)
+        group = [line[0]]
+        for word in line[1:]:
+            if word[2] - group[-1][4] > 2 * height:
+                out.append(box(group))
+                group = []
+            group.append(word)
+        out.append(box(group))
+    return sorted(out, key=lambda line: (line[1], line[0]))
 
 
 def copied_text_message(text):

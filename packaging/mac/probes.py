@@ -24,10 +24,22 @@ anything from the screen: only app names, window ids, layers, key codes and coun
                  throwaway profile shows a ticking clock, and two copies 2 s apart must differ
     tabs         does a Chrome window keep its id and retitle itself when the tab showing changes,
                  and does the paste-into-another-tab check (#14) fire: a throwaway profile, own pages
+    survey       E2 of the answer loop (#21): Chrome's page controls through Accessibility, with
+                 and without AXEnhancedUserInterface, AXPress against a real click, and covered.
+                 A throwaway profile shows tests/debugging/survey.html; only its labels are written
+    ocrboxes     E3 of the answer loop on a Mac: Vision's word boxes in that page, mapped to screen
+                 points, against where Chrome's Accessibility says the same text is
+    pagecontrols the app's own mac.page_controls on that page, and answer.in_area and submit_button
+    answerchrome Answer it end to end on that page, with a stand-in chat (takes the mouse and keyboard)
+    chatstandin  answerchrome's stand-in chat, run by answerchrome as a process of its own
+    clickkinds   does Chrome's tree follow a click on a check box, with AXEnhancedUserInterface held on and
+                 put back off, after another app had the front (takes the mouse)
 """
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -35,7 +47,8 @@ from pathlib import Path
 from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
-          "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs")
+          "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs",
+          "survey", "ocrboxes", "pagecontrols", "answerchrome", "chatstandin", "clickkinds")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -45,10 +58,10 @@ def parse(argv):
 
     >>> parse(["focus", "30"]), parse(["idle"]), parse(["at", "9999"])
     (('focus', 30.0), ('idle', 20.0), ('at', 300.0))
-    >>> parse(["spy"])
+    >>> parse(["spy"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|hotkey-second|focus|at|layout|keys|paste|apps|launcher|locked [seconds]
+    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome|chatstandin|clickkinds [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -116,11 +129,11 @@ def _register(options):
     return RegisterEventHotKey(code, mods, (q._QMHK, q.registrationCounter), GetEventDispatcherTarget(), options, None)
 
 
-def _second_process():
-    """The command that runs this program's hotkey-second probe."""
+def _second_process(name="hotkey-second", *more):
+    """The command that runs this program's probe name (hotkey-second, chatstandin) in another process."""
     if getattr(sys, "frozen", False):
-        return [sys.executable, "--probe", "hotkey-second"]
-    return [sys.executable, str(Path(__file__).with_name("launch.py")), "--probe", "hotkey-second"]
+        return [sys.executable, "--probe", name, *more]
+    return [sys.executable, str(Path(__file__).with_name("launch.py")), "--probe", name, *more]
 
 
 def probe_hotkey(say, seconds, second=False):
@@ -438,6 +451,431 @@ def probe_tabs(say, seconds):
     say(f"choose_window finds it (not strict): {found is not None and found['id'] == picked['id']}")
     say(f"other_tab fires with the source in it: {core.other_tab(target, found, True)}")
     subprocess.run(["kill", str(picked["pid"])], capture_output=True, check=False)
+
+
+SURVEY_PAGE = Path.home() / "Github" / "jacked-magic-snipper" / "tests" / "debugging" / "survey.html"
+SURVEY_TITLE = "SnipJack survey test"
+SURVEY_ROLES = ("AXRadioButton", "AXCheckBox", "AXTextField", "AXButton", "AXStaticText")
+
+
+def _survey_window(say, zoom=None):
+    """Chrome, in a throwaway profile, showing survey.html: (window, profile folder) or None. zoom
+    (a factor) draws the page smaller, so all of it, Submit too, fits a laptop's screen."""
+    import tempfile
+
+    from snipper.plat import mac
+    if not SURVEY_PAGE.exists():
+        say(f"survey.html isn't at {SURVEY_PAGE}")
+        return None
+    folder = Path(tempfile.mkdtemp(prefix="snipsurvey-"))
+    scale = [f"--force-device-scale-factor={zoom}"] if zoom else []
+    subprocess.run(["open", "-na", "Google Chrome", "--args", f"--user-data-dir={folder / 'profile'}",
+                    "--no-first-run", "--no-default-browser-check", "--new-window", "--window-position=80,60",
+                    "--window-size=900,1000", *scale, SURVEY_PAGE.as_uri()], capture_output=True, timeout=30,
+                   check=False)
+    for _ in range(30):
+        time.sleep(0.5)
+        window = next((w for w in mac._windows() if str(w.get("title") or "").startswith(SURVEY_TITLE)), None)
+        if window is not None:
+            time.sleep(1.5)
+            return window, folder
+    say("the survey window never appeared")
+    return None
+
+
+def _ax(element, name):
+    import ApplicationServices as AX
+    error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    return None if error else value
+
+
+def _ax_rect(element):
+    """(left, top, right, bottom) in top-left points, or None."""
+    import ApplicationServices as AX
+    where, size = _ax(element, "AXPosition"), _ax(element, "AXSize")
+    if where is None or size is None:
+        return None
+    _ok, point = AX.AXValueGetValue(where, AX.kAXValueCGPointType, None)
+    _ok, extent = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+    return (round(point.x), round(point.y), round(point.x + extent.width), round(point.y + extent.height))
+
+
+def _ax_walk(root, limit=5000):
+    """(elements seen, [rows]) of the controls and text under root; a row knows whether it's inside
+    the page (an AXWebArea) or part of the browser around it."""
+    rows, stack, seen = [], [(root, False)], 0
+    while stack and seen < limit:
+        element, in_page = stack.pop()
+        seen += 1
+        role = _ax(element, "AXRole")
+        inside = in_page or role == "AXWebArea"
+        if role in SURVEY_ROLES:
+            rows.append({"role": role, "title": _ax(element, "AXTitle"), "desc": _ax(element, "AXDescription"),
+                         "value": _ax(element, "AXValue"), "rect": _ax_rect(element), "page": inside,
+                         "element": element})
+        stack.extend((child, inside) for child in reversed(list(_ax(element, "AXChildren") or ())))
+    return seen, rows
+
+
+def _label(row):
+    return str(row["title"] or row["desc"] or "")
+
+
+def probe_survey(say, seconds):
+    """E2 of the answer loop (#21): what Accessibility shows of Chrome's page controls."""
+    import ApplicationServices as AX
+
+    from snipper.plat import mac
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    app, element = mac._ax_window(window["pid"], window["id"])
+    say(f"window element found: {element is not None}, window rect (points) {window['rect']}")
+    if element is None:
+        return
+    controls = lambda rows: [r for r in rows if r["page"] and r["role"] != "AXStaticText"]  # noqa: E731
+    was = _ax(app, "AXEnhancedUserInterface")
+    for wait in (0, 1, 1, 1, 2):  # asking alone, without the setting: does Chrome switch its tree on?
+        time.sleep(wait)
+        seen, rows = _ax_walk(element)
+        say(f"without AXEnhancedUserInterface ({was!r}), {wait} s more: {seen} elements, "
+            f"{len(controls(rows))} page controls")
+    if not controls(rows):
+        error = AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+        say(f"set AXEnhancedUserInterface to True: error {error}")
+        for wait in (1, 2):
+            time.sleep(wait)
+            seen, rows = _ax_walk(element)
+            say(f"after {wait} s more: {seen} elements, {len(controls(rows))} page controls")
+    say(f"RESULT the tree came on without AXEnhancedUserInterface: {bool(controls(rows)) and _ax(app, 'AXEnhancedUserInterface') == was}")
+    try:
+        page = controls(rows)
+        for row in page:
+            say(f"  {row['role']:13} {_label(row)[:40]!r:44} value={row['value']!r} rect={row['rect']}")
+        left, top, right, bottom = window["rect"]
+        say(f"RESULT page controls: {len(page)} {sorted({r['role'] for r in page})}")
+        say("RESULT rects inside the window: "
+            f"{all(r['rect'] and left <= r['rect'][0] and r['rect'][2] <= right and top <= r['rect'][1] and r['rect'][3] <= bottom for r in page)}")
+        submits = [r for r in rows if r["role"] == "AXButton" and _label(r).strip().lower() == "submit"]
+        say(f"RESULT Submit buttons: {len(submits)}, inside the page: {[r['page'] for r in submits]}")
+        say(f"RESULT browser buttons outside the page: {sum(1 for r in rows if r['role'] == 'AXButton' and not r['page'])}")
+
+        def find(rows, role, name):
+            return next((r for r in controls(rows) if r["role"] == role and _label(r).startswith(name)), None)
+
+        pressed = find(rows, "AXRadioButton", "Every day")
+        if pressed is not None:
+            error = AX.AXUIElementPerformAction(pressed["element"], "AXPress")
+            time.sleep(0.8)
+            say(f"RESULT AXPress on 'Every day': error {error}, value after {_ax(pressed['element'], 'AXValue')!r}")
+        clicked = find(rows, "AXRadioButton", "About once a week")
+        if clicked is not None and clicked["rect"]:
+            l, t, r, b = clicked["rect"]
+            mac.activate(window)
+            time.sleep(0.5)
+            done = mac.click((l + r) // 2, (t + b) // 2, expect=window["id"])
+            time.sleep(0.8)
+            say(f"RESULT real click on 'About once a week': click made {done}, value after "
+                f"{_ax(clicked['element'], 'AXValue')!r}")
+        subprocess.run(["open", "-na", "Google Chrome", "--args", f"--user-data-dir={_folder / 'profile'}",
+                        "--new-window", "--window-position=40,30", "--window-size=1000,1100",
+                        "data:text/html,<body style='background:%23556677'></body>"],
+                       capture_output=True, timeout=30, check=False)
+        time.sleep(3)
+        under = mac.window_at((left + right) // 2, (top + bottom) // 2)
+        seen, covered = _ax_walk(element)
+        same = [(_label(r), r["rect"]) for r in controls(covered)] == [(_label(r), r["rect"]) for r in page]
+        say(f"RESULT covered fully: {under is not None and under['id'] != window['id']}, "
+            f"{len(controls(covered))} page controls, same labels and rects: {same}")
+        mac.activate(window)
+        time.sleep(0.3)
+        seen, back = _ax_walk(element)
+        say(f"RESULT 300 ms after activate: {len(controls(back))} page controls")
+    finally:
+        AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", bool(was))
+        say(f"AXEnhancedUserInterface put back to {bool(was)}")
+        subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def probe_pagecontrols(say, seconds):
+    """The app's own mac.page_controls on survey.html, then answer.in_area for question 1 and
+    answer.submit_button: the tree path of Answer it, read only."""
+    from snipper import answer
+    from snipper.plat import mac
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    say(f"brought to the front: {mac.activate(window)}")
+    for read in range(3):  # a run reads the tree three times or more in one process
+        started = time.monotonic()
+        controls, captcha = mac.page_controls(window)
+        say(f"page_controls read {read + 1}: {len(controls)} controls, captcha {captcha}, "
+            f"in {time.monotonic() - started:.1f} s")
+    for c in controls:
+        say(f"  {c['kind']:6} {c['label'][:36]!r:40} group={str(c['group'])[:28]!r:32} state={c['state']!r} {c['rect']}")
+    radios = [c for c in controls if c["kind"] == "one" and c["label"] in ("Never", "Every day")]
+    if radios:
+        area = (window["rect"][0], min(c["rect"][1] for c in radios) - 40, window["rect"][2],
+                max(c["rect"][3] for c in radios) + 60)
+        marks = answer.in_area(controls, area)
+        say(f"RESULT question 1's area holds: {[(m['number'], m['label']) for m in marks]}")
+        say(f"RESULT stop reason for it: {answer.stop_reason(marks, area, captcha)}")
+    button = answer.submit_button(controls)
+    say(f"RESULT submit_button: {None if button is None else (button['label'], button['rect'])}")
+    app, _element = mac._ax_window(window["pid"], window["id"])
+    say(f"RESULT AXEnhancedUserInterface put back: {_ax(app, 'AXEnhancedUserInterface')!r}")
+    subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def probe_answerchrome(say, seconds):
+    """Answer it end to end on the tree path (selftest.answer_on_page): the app's own run, in
+    instance 'probe' with a temp data folder, on survey.html in Chrome, with the self-test's
+    stand-in chat answering from a process of its own (RemoteChat). Takes the mouse and keyboard."""
+    import tempfile
+    import tkinter as tk
+
+    from snipper import core, plat
+    from snipper.app import App
+    from snipper.selftest import answer_on_page
+    names = core.instance_names("probe")
+    if not plat.claim_instance(names["mutex"]):
+        say("another probe instance is running")
+        return
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    import logging
+
+    from snipper.plat import mac
+    log_file = logging.FileHandler(out_path("answerchrome").with_suffix(".log"), mode="w", encoding="utf-8")
+    log_file.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    logging.getLogger("snipper").addHandler(log_file)  # the run's own lines: numbers and kinds, no page words
+    logging.getLogger("snipper").setLevel(logging.INFO)
+    CHAT_REPLY.write_text("[]", encoding="utf-8")
+    standin = subprocess.Popen(_second_process("chatstandin", "300"))
+    root = tk.Tk()
+    root.withdraw()
+    root.tk.call("tk", "scaling", plat.system_dpi() / 72)
+    core.set_mac_words(plat.ui["mac_words"])
+    app = App(root, Path(tempfile.mkdtemp(prefix="snipprobe-")), names, testing=True)
+    try:
+        end, chat = time.monotonic() + 20, None
+        while chat is None and time.monotonic() < end:
+            time.sleep(0.5)
+            chat = next((w for w in mac._windows() if w.get("pid") == standin.pid), None)
+        if chat is None:
+            say("the stand-in chat's window didn't show")
+            return
+        say(f"{answer_on_page(root, app, window, say, chat=RemoteChat(chat))} of 5 right")
+    finally:
+        root.destroy()
+        standin.kill()
+        subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def probe_clickkinds(say, seconds):
+    """Is it the click or the read (_tree_held)? Takes the mouse, and brings Finder forward twice."""
+    from snipper.plat import mac
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    try:
+        _tree_held(say, mac, window)
+    finally:
+        subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def _tree_held(say, mac, window):
+    """Is it the click or the read? The four check boxes, each clicked once, the truth taken from
+    the screen's pixels; the tree read with AXEnhancedUserInterface held on (two boxes: Chrome in
+    front all along, then after Finder had the front), then put back off (the same two ways, read
+    at once and 3 s later). Each read's time says whether it found the tree or had to wait."""
+    import ApplicationServices as AX
+    from PIL import ImageChops
+    app_element, element = mac._ax_window(window["pid"], window["id"])
+    AX.AXUIElementSetAttributeValue(app_element, "AXEnhancedUserInterface", True)
+    time.sleep(3)
+    boxes = [c for c in mac.page_controls(window)[0] if c["kind"] == "many"]
+
+    def read(box):
+        start = time.monotonic()
+        now = next((c for c in mac.page_controls(window)[0] if c["kind"] == "many" and c["rect"] == box["rect"]), None)
+        return f"{now and now['state']} (read in {time.monotonic() - start:.1f} s)"
+
+    def one(box, finder, held):
+        if finder:
+            subprocess.run(["open", "-a", "Finder"], capture_output=True, timeout=30, check=False)
+            time.sleep(1.0)
+        mac.activate(window)
+        time.sleep(0.5)
+        left, top, right, bottom = box["rect"]
+        area = (left - 3, top - 3, right + 3, bottom + 3)
+        before = mac.grab(area).convert("RGB")
+        posted = mac.click((left + right) // 2, (top + bottom) // 2, expect=window["id"])
+        time.sleep(0.6)
+        changed = ImageChops.difference(before, mac.grab(area).convert("RGB")).getbbox() is not None
+        line = (f"RESULT box '{box['label']}', setting {'held on' if held else 'put back off'}, "
+                f"{'Finder first' if finder else 'Chrome in front all along'}: click posted {posted}, "
+                f"pixels changed {changed}, tree says {read(box)}")
+        if not held:
+            time.sleep(3)
+            line += f", 3 s later {read(box)}"
+        say(line)
+    try:
+        one(boxes[0], finder=False, held=True)
+        one(boxes[1], finder=True, held=True)
+    finally:
+        AX.AXUIElementSetAttributeValue(app_element, "AXEnhancedUserInterface", False)
+    time.sleep(1)
+    one(boxes[2], finder=False, held=False)
+    one(boxes[3], finder=True, held=False)
+
+
+CHAT_REPLY = Path(tempfile.gettempdir()) / "snipjack-probe-chat-reply.json"
+
+
+class RemoteChat:
+    """answer_on_page's chat when it's probe chatstandin's window, in another process: macOS 27 lets
+    no app bring its own window in front of another app's from a timer (measured: every send to a
+    stand-in chat in this process, after Chrome had the front, "wouldn't come to the front"), and a
+    real chat is another app's window anyway. Its replies go through CHAT_REPLY, "{code}" standing
+    in for the code."""
+
+    def __init__(self, window):
+        self.window, self.win = window, self
+
+    @property
+    def reply(self):
+        return None
+
+    @reply.setter
+    def reply(self, make):
+        CHAT_REPLY.write_text(json.dumps(make("{code}") if make is not None else []), encoding="utf-8")
+
+    def clear(self):
+        pass
+
+    def spot(self):
+        from snipper import plat
+        live = plat.window_info(self.window["id"]) or self.window
+        return live["rect"][0] + 200, live["rect"][1] + 70
+
+    def destroy(self):
+        pass
+
+
+def probe_chatstandin(seconds):
+    """The stand-in chat (selftest.Chat) as a process of its own: on Enter it answers with the
+    chunks CHAT_REPLY holds, the message's code in place of "{code}"; it closes after seconds."""
+    import tkinter as tk
+
+    from snipper import plat
+    from snipper.selftest import Chat
+    root = tk.Tk()
+    root.withdraw()
+    chat = Chat(root, f"640x520+{max(0, plat.primary_size()[0] - 660)}+120")
+
+    def reply(code):
+        try:
+            chunks = json.loads(CHAT_REPLY.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [chunk.replace("{code}", code) for chunk in chunks]
+    chat.reply = reply
+    root.after(int(seconds * 1000), root.destroy)
+    root.mainloop()
+
+
+def _vision_words(img):
+    """[(word, left, top, right, bottom)] in picture pixels, from Vision's per-word boxes."""
+    import re
+
+    import objc
+    import Vision
+    from Foundation import NSDictionary
+
+    from snipper.plat import mac
+    png = mac._png_bytes(img.convert("RGB"))
+    out = []
+    with objc.autorelease_pool():
+        handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(mac._nsdata(png), NSDictionary.dictionary())
+        request = Vision.VNRecognizeTextRequest.alloc().init()
+        request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+        ok, _error = handler.performRequests_error_([request], None)
+        for found in (request.results() or []) if ok else []:
+            best = found.topCandidates_(1)
+            if not best:
+                continue
+            text = str(best[0].string())
+            for match in re.finditer(r"\S+", text):
+                got = best[0].boundingBoxForRange_error_((match.start(), match.end() - match.start()), None)
+                box = got[0] if isinstance(got, tuple) else got
+                if box is None:
+                    continue
+                b = box.boundingBox()
+                out.append((match.group(), b.origin.x * img.width, (1 - b.origin.y - b.size.height) * img.height,
+                            (b.origin.x + b.size.width) * img.width, (1 - b.origin.y) * img.height))
+    return out
+
+
+def probe_ocrboxes(say, seconds):
+    """E3 of the answer loop on a Mac: Vision's word boxes in the survey page, mapped to screen points,
+    against the text's own position as Chrome's Accessibility gives it."""
+    import ApplicationServices as AX
+
+    from snipper.plat import mac
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    app, element = mac._ax_window(window["pid"], window["id"])
+    was = _ax(app, "AXEnhancedUserInterface")
+    AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
+    try:
+        for waited in range(1, 11):  # the tree comes on a second or a few after the setting
+            time.sleep(1)
+            _seen, rows = _ax_walk(element)
+            texts = [r for r in rows if r["page"] and r["role"] == "AXStaticText" and r["rect"]
+                     and str(r["value"] or "").strip()]
+            if texts:
+                say(f"page texts there after {waited} s")
+                break
+        mac.activate(window)
+        time.sleep(0.5)
+        img = mac.grab_window(window)
+        left, top, right, bottom = window["rect"]
+        scale = img.width / (right - left)
+        say(f"picture {img.size} of a {right - left} x {bottom - top} point window: scale {scale:g}; "
+            f"{len(texts)} page texts from Accessibility")
+        words = _vision_words(img)
+        say(f"{len(words)} words read")
+        worst, compared = 0.0, 0
+        for row in texts:
+            l, t, r, b = row["rect"]
+            if b - t > 30:  # text that wraps: its middle isn't its first line's
+                continue
+            first = str(row["value"]).split()[0]
+            same = [w for w in words if w[0] == first]
+            if not same:
+                continue
+            # the read word nearest where Accessibility puts the text: a tab title or another row can
+            # hold the same word
+            hit = min(same, key=lambda w: abs(left + w[1] / scale - l) + abs(top + (w[2] + w[4]) / 2 / scale - (t + b) / 2))
+            word_left = left + hit[1] / scale
+            word_middle = top + (hit[2] + hit[4]) / 2 / scale
+            miss_x = word_left - l
+            miss_y = word_middle - (t + b) / 2
+            compared += 1
+            worst = max(worst, abs(miss_x), abs(miss_y))
+            say(f"  {first!r}: off by x {miss_x:+.1f}, y {miss_y:+.1f} points")
+        say(f"RESULT compared {compared} words, worst miss {worst:.1f} points, within 3: {compared > 0 and worst <= 3}")
+    finally:
+        AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", bool(was))
+        subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
 
 
 PASTE_NAMES = ("ALPHA", "BRAVO", "CHARLIE")
@@ -853,6 +1291,9 @@ def main(argv, folder=None):
     if name == "hotkey-second":
         probe_hotkey(print, seconds, second=True)
         return 0
+    if name == "chatstandin":
+        probe_chatstandin(seconds)
+        return 0
     path = out_path(name, folder)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as out:
@@ -868,7 +1309,9 @@ def main(argv, folder=None):
              "pastekinds2": lambda s, n: probe_pastekinds(s, n, parts=("pages", "notes", "docs")),
              "pastekinds3": lambda s, n: probe_pastekinds(s, n, parts=("textedit", "word", "notes", "docs")),
              "pasteclean": probe_pasteclean, "notesclean": probe_notesclean,
-             "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs}[name](say, seconds)
+             "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs,
+             "survey": probe_survey, "ocrboxes": probe_ocrboxes, "pagecontrols": probe_pagecontrols,
+             "answerchrome": probe_answerchrome, "clickkinds": probe_clickkinds}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

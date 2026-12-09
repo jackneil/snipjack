@@ -241,7 +241,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "open_folder",
+    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1186,13 +1186,36 @@ def ocr(img):
     >>> ocr(Image.new("RGB", (200, 60), "white"))
     ''
     """
-    # the reader's blocking wait refuses to run on a thread in a single-threaded COM apartment,
-    # which the Tk thread is once the shell has been called, so it runs on a thread of its own
+    return _on_reader_thread(_ocr_here, img)
+
+
+def ocr_words(img):
+    """The words in a PIL image and where each is: (line, text, left, top, right, bottom) in the
+    picture's own pixels, through the same reader as ocr. Raises core.OcrUnavailable as ocr does.
+
+    >>> from PIL import ImageDraw, ImageFont
+    >>> img = Image.new("RGB", (540, 150), "white")
+    >>> draw = ImageDraw.Draw(img)
+    >>> font = ImageFont.truetype("segoeui.ttf", 40)
+    >>> draw.text((20, 10), "Magic Snipper 123", fill="black", font=font)
+    >>> draw.text((20, 80), "second line", fill="black", font=font)
+    >>> words = ocr_words(img)
+    >>> [(w[0], w[1]) for w in words]
+    [(0, 'Magic'), (0, 'Snipper'), (0, '123'), (1, 'second'), (1, 'line')]
+    >>> 15 <= words[0][2] <= 30, 80 <= words[3][3] <= 100
+    (True, True)
+    """
+    return _on_reader_thread(_ocr_words_here, img)
+
+
+def _on_reader_thread(read, img):
+    """read(img) on a thread of its own: the reader's blocking wait refuses to run on a thread in a
+    single-threaded COM apartment, which the Tk thread is once the shell has been called."""
     done = {}
 
     def work():
         try:
-            done["text"] = _ocr_here(img)
+            done["value"] = read(img)
         except BaseException as error:
             done["error"] = error
     worker = threading.Thread(target=work, name="snipper-ocr", daemon=True)
@@ -1202,10 +1225,34 @@ def ocr(img):
         raise core.OcrUnavailable("the Windows text reader didn't answer.")
     if "error" in done:
         raise done["error"]
-    return done["text"]
+    return done["value"]
 
 
 def _ocr_here(img):
+    result, _factor = _recognize(img)
+    lines = []
+    for line in result.lines:
+        words = list(line.words)
+        top = min((w.bounding_rect.y for w in words), default=0)
+        left = min((w.bounding_rect.x for w in words), default=0)
+        lines.append((top, left, line.text))
+    return core.join_lines(lines)
+
+
+def _ocr_words_here(img):
+    result, factor = _recognize(img)
+    found = []
+    for number, line in enumerate(result.lines):
+        for word in line.words:
+            box = word.bounding_rect
+            found.append((number, word.text, box.x, box.y, box.x + box.width, box.y + box.height))
+    # the reader levels text it thinks is slanted and gives boxes in that turned picture
+    level = core.unrotate(found, result.text_angle, img.width * factor, img.height * factor)
+    return core.word_boxes(level, factor)
+
+
+def _recognize(img):
+    """(the reader's result for img, the factor img was scaled by before it read it)."""
     try:
         from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
         from winrt.windows.media.ocr import OcrEngine
@@ -1225,14 +1272,155 @@ def _ocr_here(img):
     writer.write_bytes(Image.merge("RGBA", (blue, green, red, alpha)).tobytes())
     bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8, img.width,
                                                     img.height, BitmapAlphaMode.PREMULTIPLIED)
-    result = engine.recognize_async(bitmap).get()
-    lines = []
-    for line in result.lines:
-        words = list(line.words)
-        top = min((w.bounding_rect.y for w in words), default=0)
-        left = min((w.bounding_rect.x for w in words), default=0)
-        lines.append((top, left, line.text))
-    return core.join_lines(lines)
+    return engine.recognize_async(bitmap).get(), factor
+
+
+_UIA_KINDS = {50013: "one", 50002: "many", 50004: "text", 50000: "button"}  # RadioButton, CheckBox, Edit, Button
+_UIA_DOCUMENT, _UIA_GROUP = 50030, 50026
+
+
+def release_pages():
+    """The Mac puts back a browser setting page_controls(hold=True) held; Windows holds nothing."""
+
+
+def page_controls(window, hold=False):
+    """(controls, captcha) of the web page window shows, read through Windows UI Automation: its
+    radio buttons ("one"), check boxes ("many"), text boxes ("text") and buttons ("button"), each a
+    dict of kind, label, rect (screen pixels, as click takes), group (for a radio, the name of the
+    nearest named group around it, None when there's none) and state (selected or checked as a
+    bool, a text box's text). captcha lists the rects of what on the page names a CAPTCHA
+    (core.names_captcha), so the caller can tell whether one is in its area. Only controls that
+    are enabled, on screen, with their middle in the page's own box (a control scrolled half out
+    of view can lie over the browser's toolbar), count; password boxes never do. A choice or box
+    scrolled out of view comes as kind "hidden", which nothing numbers or clicks but which keeps
+    Submit from being pressed with it unanswered. ([], []) when the
+    window shows no page or the tree can't be read (logged). hold is for the Mac (see its
+    page_controls): UI Automation keeps a browser's tree live by itself. A browser switches its tree on when something first asks and fills
+    it in a second or two later (measured on Chrome and Edge), so a page with nothing on it is asked
+    again for up to 5 seconds. Bring the window to the front first: Chrome builds no page tree for a
+    window that has been covered since it opened (measured: none in 5 seconds behind another window,
+    all of it at once in front; once built, the tree stays while covered).
+
+    >>> import tkinter as tk
+    >>> root = tk.Tk()
+    >>> root.update()
+    >>> page_controls({"id": int(root.wm_frame(), 16)})
+    ([], [])
+    >>> root.destroy()
+    """
+    done = {}
+
+    def work():  # UI Automation is COM: on a thread of its own, in the multithreaded apartment
+        try:
+            done["value"] = _uia_page(window["id"])
+        except Exception:
+            log.warning("the page's controls couldn't be read:\n" + traceback.format_exc())
+    worker = threading.Thread(target=work, name="snipper-uia", daemon=True)
+    worker.start()
+    worker.join(20)
+    if worker.is_alive():
+        log.warning("the page's controls weren't read in 20 seconds")
+    return done.get("value", ([], []))
+
+
+def uia_ready():
+    """For the build's smoke check: comtypes makes (or finds) and loads UI Automation's module,
+    which Answer it reads pages through. A frozen app has no comtypes.gen of its own, so this is
+    the one place a build shows it can."""
+    import comtypes.client
+    comtypes.client.GetModule("UIAutomationCore.dll")
+    from comtypes.gen import UIAutomationClient  # noqa: F401
+
+
+def _uia_page(hwnd):
+    import comtypes
+    import comtypes.client
+    try:
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        started = True
+    except OSError:  # this thread has its apartment already: comtypes gives one to the thread that imports it
+        started = False
+    try:
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as UIA
+        auto = comtypes.client.CreateObject(UIA.CUIAutomation, interface=UIA.IUIAutomation)
+        root = auto.ElementFromHandle(hwnd)
+        is_document = auto.CreatePropertyCondition(UIA.UIA_ControlTypePropertyId, _UIA_DOCUMENT)
+        end = time.monotonic() + 5  # the first question switches the browser's tree on; it fills in after
+        while True:
+            document = root.FindFirst(UIA.TreeScope_Descendants, is_document)
+            controls, captcha = _uia_controls(UIA, auto, document) if document else ([], [])
+            if controls or captcha or time.monotonic() > end:
+                return controls, captcha
+            time.sleep(0.5)
+    finally:
+        if started:
+            comtypes.CoUninitialize()
+
+
+def _uia_controls(UIA, auto, document):
+    every = document.FindAll(UIA.TreeScope_Descendants, auto.CreateTrueCondition())
+    walker = auto.ControlViewWalker
+    page = document.CurrentBoundingRectangle
+    page_box = (page.left, page.top, page.right, page.bottom)
+    controls, captcha = [], []
+    if every.Length > 5000:
+        log.warning(f"the page has {every.Length} elements: only the first 5000 were read")
+    for index in range(min(every.Length, 5000)):
+        element = every.GetElement(index)
+        name = element.CurrentName or ""
+        kind = _UIA_KINDS.get(element.CurrentControlType)
+        named_captcha = core.names_captcha(name)
+        if kind is None and not named_captcha:
+            continue
+        box = element.CurrentBoundingRectangle
+        rect = (box.left, box.top, box.right, box.bottom)
+        if named_captcha:
+            captcha.append(rect)
+        if kind is None or not element.CurrentIsEnabled or (kind == "text" and element.CurrentIsPassword):
+            continue
+        middle = ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
+        if element.CurrentIsOffscreen or not core.on_monitors(middle, [page_box]):
+            if kind != "button":  # scrolled out of view: Submit would send it unanswered
+                controls.append({"kind": "hidden", "label": "", "rect": rect, "group": None, "state": None})
+            continue
+        if box.right <= box.left or box.bottom <= box.top:
+            continue
+        controls.append({"kind": kind, "label": name, "rect": rect,
+                         "group": _uia_group(walker, element) if kind == "one" else None,
+                         "state": _uia_state(UIA, element, kind)})
+    return controls, captcha
+
+
+def _uia_group(walker, element):
+    """The name of the nearest named group around a radio (a fieldset's legend, a radiogroup's label)."""
+    node = element
+    for _ in range(8):
+        try:
+            node = walker.GetParentElement(node)
+        except Exception:
+            return None
+        if not node or node.CurrentControlType == _UIA_DOCUMENT:
+            return None
+        if node.CurrentControlType == _UIA_GROUP and node.CurrentName:
+            return node.CurrentName
+    return None
+
+
+def _uia_state(UIA, element, kind):
+    try:
+        if kind == "one":
+            pattern = element.GetCurrentPattern(UIA.UIA_SelectionItemPatternId)
+            return bool(pattern.QueryInterface(UIA.IUIAutomationSelectionItemPattern).CurrentIsSelected)
+        if kind == "many":
+            pattern = element.GetCurrentPattern(UIA.UIA_TogglePatternId)
+            return pattern.QueryInterface(UIA.IUIAutomationTogglePattern).CurrentToggleState == 1
+        if kind == "text":
+            pattern = element.GetCurrentPattern(UIA.UIA_ValuePatternId)
+            return pattern.QueryInterface(UIA.IUIAutomationValuePattern).CurrentValue
+    except Exception:
+        return None
+    return None
 
 
 def alert(text, title):
