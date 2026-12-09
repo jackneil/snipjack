@@ -143,13 +143,17 @@ def parse_reply(lines, code, boxes=()):
     boxes: the numbers of the boxes to type in. The last answer line wins. After a box's number, a
     colon starts a typed answer, which runs to the code written again, over as many lines as it
     wraps to, taking only lines that start in its own column. After any other number a colon is
-    read as the bar (chats write it either way), and OCR often reads | as l, I, ! or /, so those
-    count too.
+    read as the bar (chats write it either way), and OCR often reads | as l, I, 1, ! or /, so those
+    count too. OCR also drops the space after the code now and then (measured: 4 of 40 random
+    codes, each time with the bar read as 1), and the code's four letters are known, so a number
+    may follow it directly.
 
     >>> parse_reply([(10, 5, "Thinking it over."), (30, 5, "k7qx 3 | Strongly agree")], "k7qx")
     {'numbers': [3], 'words': 'Strongly agree', 'text': None}
     >>> parse_reply([(10, 5, "K7QX 1, 4 l Red, Blue")], "k7qx")
     {'numbers': [1, 4], 'words': 'Red, Blue', 'text': None}
+    >>> parse_reply([(10, 5, "t76k2 1 Blue")], "t76k")  # as read: no space, and the bar as 1
+    {'numbers': [2], 'words': 'Blue', 'text': None}
     >>> parse_reply([(10, 5, "k7qx 3: Strongly agree")], "k7qx", boxes=(5,))
     {'numbers': [3], 'words': 'Strongly agree', 'text': None}
     >>> parse_reply([(10, 5, "k7qx 2 | Old"), (30, 5, "k7qx 3 | New")], "k7qx")["numbers"]
@@ -168,7 +172,7 @@ def parse_reply(lines, code, boxes=()):
     True
     """
     lines = sorted(lines)
-    start = re.compile(rf"(?<![a-z0-9]){re.escape(code)}\s+(\d+(?:\s*,\s*\d+)*)\s*(?:(:)|[|!/]|[lI](?=\s))?\s*(.*?)\s*$",
+    start = re.compile(rf"(?<![a-z0-9]){re.escape(code)}\s*(\d+(?:\s*,\s*\d+)*)\s*(?:(:)|[|!/]|[lI1](?=\s))?\s*(.*?)\s*$",
                        re.IGNORECASE)
     end = re.compile(rf"(?<![a-z0-9]){re.escape(code)}(?![a-z0-9])", re.IGNORECASE)
     found = None
@@ -421,11 +425,11 @@ def nearest_line(lines, label):
     """The line that best reads as label, for a fresh look just before a click in the fallback,
     or None when none reads close to it.
 
-    >>> lines = [(40, 30, 90, 46, "Never"), (40, 60, 160, 76, "Every day")]
+    >>> lines = [(40, 30, 90, 46, "Never"), (40, 60, 160, 76, "O Every day")]
     >>> nearest_line(lines, "Every day")[1], nearest_line(lines, "Blue")
     (60, None)
     """
-    scored = [(_fit(label, line[4]), line) for line in lines]
+    scored = [(_fit(label, clean_label(line[4])), line) for line in lines]
     best = max(scored, default=(0.0, None), key=lambda pair: pair[0])
     return best[1] if best[0] >= 1.4 else None
 
@@ -516,6 +520,19 @@ class ReplyWait:
         agreed = parsed is not None and parsed == self.parsed
         self.read_at, self.parsed = pic, parsed
         return parsed if agreed else None
+
+
+def read_scale(width, height, units_wide, longest=8000):
+    """How much to enlarge a picture of the chat (width by height pixels, of a window units_wide
+    across) before reading its words: twice when it has about one pixel per unit (not a Retina
+    screen) and stays within longest, else as it is. Small print reads far better doubled:
+    measured, "Green" at 15 points in a 700 by 560 window came back "Greed".
+
+    >>> read_scale(700, 560, 700), read_scale(1400, 1120, 700), read_scale(5000, 900, 5000)
+    (2, 1, 1)
+    """
+    sharp = width / max(1, units_wide) >= 1.5
+    return 1 if sharp or max(width, height) * 2 > longest else 2
 
 
 def gave_up(texts, code, seconds):

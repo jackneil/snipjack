@@ -7,6 +7,7 @@ instance names, and the box and spot math the app layer needs.
 import functools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1558,6 +1559,33 @@ def names_captcha(text):
     """
     low = str(text or "").lower()
     return "captcha" in low or "not a robot" in low
+
+
+def unrotate(words, angle, width, height):
+    """Word boxes (line, text, left, top, right, bottom) from a reader that turned a width by
+    height picture by angle degrees (clockwise, round its middle) to level its text, put back in
+    the picture's own frame: each box keeps its size and its middle goes back where it was.
+    Windows' reader does this by itself, and with sparse text it guesses an angle: measured, 7.5
+    degrees for three short words in a column, which put a word's box 25 pixels below its ink.
+
+    >>> unrotate([(0, "a", 90, 40, 110, 60)], 90, 200, 100)  # the picture's middle stays put
+    [(0, 'a', 90.0, 40.0, 110.0, 60.0)]
+    >>> [tuple(round(v) for v in w[2:]) for w in unrotate([(0, "a", 140, 40, 160, 60)], 90, 200, 100)]
+    [(90, 90, 110, 110)]
+    >>> unrotate([(0, "a", 1, 2, 3, 4)], None, 10, 10)
+    [(0, 'a', 1, 2, 3, 4)]
+    """
+    if not angle:
+        return list(words)
+    turn = math.radians(angle)
+    cos, sin, cx, cy = math.cos(turn), math.sin(turn), width / 2, height / 2
+    out = []
+    for line, text, left, top, right, bottom in words:
+        dx, dy = (left + right) / 2 - cx, (top + bottom) / 2 - cy
+        mx, my = cx + dx * cos - dy * sin, cy + dx * sin + dy * cos
+        half_w, half_h = (right - left) / 2, (bottom - top) / 2
+        out.append((line, text, mx - half_w, my - half_h, mx + half_w, my + half_h))
+    return out
 
 
 def word_boxes(words, factor):

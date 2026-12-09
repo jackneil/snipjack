@@ -1246,7 +1246,9 @@ def _ocr_words_here(img):
         for word in line.words:
             box = word.bounding_rect
             found.append((number, word.text, box.x, box.y, box.x + box.width, box.y + box.height))
-    return core.word_boxes(found, factor)
+    # the reader levels text it thinks is slanted and gives boxes in that turned picture
+    level = core.unrotate(found, result.text_angle, img.width * factor, img.height * factor)
+    return core.word_boxes(level, factor)
 
 
 def _recognize(img):

@@ -15,6 +15,7 @@ comes from macOS's own answer when the run starts, never from the check failing.
 asks macOS for a permission.
 """
 import os
+import re
 import threading
 import time
 import tkinter as tk
@@ -25,7 +26,7 @@ from webbrowser import open as webbrowser_open
 from . import core, plat, ui
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "pastekinds", "watch",
-            "history", "settings", "updates", "autostart", "panel")
+            "answer", "history", "settings", "updates", "autostart", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 SMALL_MAC = (1280, 800)  # the smallest screen macOS 12 runs on, in points
@@ -34,7 +35,7 @@ TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "past
                 "answer": "ctrl+alt+shift+f2"}
 HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
 OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
-TIME_LIMIT_S = 300
+TIME_LIMIT_S = 600  # the answer section alone takes about 150 seconds
 
 
 def long_idle():
@@ -144,6 +145,131 @@ class Source:
 
     def show(self, text, bg="white", fg="black"):
         self.label.config(text=text, bg=bg, fg=fg)
+
+
+class Chat(Target):
+    """A stand-in chat for Answer it: on Enter it takes the code from the message just pasted and
+    a second later types what reply(code) gives, one chunk every 0.7 s, as a chat streams its
+    answer. reply None: it never answers."""
+
+    def __init__(self, root, geometry):
+        super().__init__(root, "SnipJack self-test chat", geometry)
+        # no caret: a chat's is in its message box, not after its reply, where OCR read "Green|" as "Greed"
+        self.text.configure(font=(plat.ui["font"], 15), wrap="word", insertwidth=0)
+        self.reply = None
+        self.pending = []
+
+    def _enter(self, event):
+        super()._enter(event)
+        said = " ".join(words for _when, words in self.pastes if words)
+        codes = re.findall(r"the code ((?:[a-z0-9]-){3}[a-z0-9])", said)
+        if codes and self.reply is not None:
+            for index, chunk in enumerate(self.reply(codes[-1].replace("-", ""))):
+                chunk = "\n" + chunk if index == 0 else chunk  # the reply starts a line of its own
+                self.pending.append(self.win.after(1000 + 700 * index, lambda c=chunk: self.say(c)))
+        return "break"
+
+    def say(self, chunk):
+        self.text.insert("end", chunk)
+        self.text.see("end")
+
+    def clear(self):
+        for pending in self.pending:
+            self.win.after_cancel(pending)
+        self.pending.clear()
+        super().clear()
+
+
+class Survey:
+    """A question for Answer it, in one of two forms. "drawn": three choices drawn as a circle and
+    a word, which no accessibility tree shows (Tk has none on either OS), so Answer it reads them
+    by OCR; a click on a row's words chooses it. "form": real Tk radio buttons, check boxes, a box
+    to type in and a Submit button, which controls() reports as a page's tree would."""
+
+    CHOICES = ("Red", "Blue", "Green")
+    BOXES = ("Red", "Yes, sometimes", "Green")
+
+    def __init__(self, root, geometry):
+        self.win = tk.Toplevel(root)
+        self.win.title("SnipJack self-test survey")
+        keep_on_top(self.win)
+        self.win.geometry(geometry)
+        self.win.configure(bg="white")
+        big, small = (plat.ui["font"], 20), (plat.ui["font"], 14)
+        self.drawn = tk.Frame(self.win, bg="white", padx=24, pady=16)
+        self.rows, self.chosen, self.clicks = {}, None, []
+        for name in self.CHOICES:
+            row = tk.Frame(self.drawn, bg="white")
+            row.pack(anchor="w", pady=6)
+            dot = tk.Canvas(row, width=24, height=24, bg="white", highlightthickness=0)
+            dot.create_oval(3, 3, 21, 21, outline="#333333", width=2)
+            dot.pack(side="left", padx=(0, 12))
+            words = tk.Label(row, text=name, font=big, bg="white", fg="black")
+            words.pack(side="left")
+            for part in (dot, words):
+                part.bind("<Button-1>", lambda _e, n=name: self.choose(n))
+            self.rows[name] = (dot, words)
+        self.form = tk.Frame(self.win, bg="white", padx=24, pady=10)
+        self.color = tk.StringVar(master=root, value="")
+        self.radio_part = tk.Frame(self.form, bg="white")
+        self.radio_part.pack(anchor="w", pady=(0, 10))
+        self.radios = [tk.Radiobutton(self.radio_part, text=name, value=name, variable=self.color, font=small,
+                                      bg="white") for name in self.CHOICES]
+        self.check_part = tk.Frame(self.form, bg="white")
+        self.check_part.pack(anchor="w", pady=(0, 10))
+        self.ticks = {name: tk.BooleanVar(master=root, value=False) for name in self.BOXES}
+        self.boxes = [tk.Checkbutton(self.check_part, text=name, variable=self.ticks[name], font=small, bg="white")
+                      for name in self.BOXES]
+        self.entry_part = tk.Frame(self.form, bg="white")
+        self.entry_part.pack(anchor="w", pady=(0, 10))
+        tk.Label(self.entry_part, text="Your answer", font=small, bg="white").pack(anchor="w")
+        self.entry = tk.Entry(self.entry_part, font=small, width=26)
+        self.entry.pack(anchor="w")
+        self.submits = []
+        self.submit = tk.Button(self.form, text="Submit", font=small, command=lambda: self.submits.append(time.time()))
+        self.submit.pack(anchor="w")
+        for widget in (*self.radios, *self.boxes):
+            widget.pack(anchor="w")
+
+    def show(self, form):
+        """Show "drawn" or "form", each choice clear, the box empty and no click counted."""
+        (self.form if form == "drawn" else self.drawn).pack_forget()
+        (self.drawn if form == "drawn" else self.form).pack(fill="both", expand=True)
+        self.chosen = None
+        self.clicks.clear()
+        self.submits.clear()
+        for name, (dot, words) in self.rows.items():
+            dot.delete("chosen")
+            words.configure(text=name)
+        self.color.set("")
+        for tick in self.ticks.values():
+            tick.set(False)
+        self.entry.delete(0, "end")
+
+    def choose(self, name):
+        self.clicks.append(name)
+        self.chosen = name
+        for other, (dot, _words) in self.rows.items():
+            dot.delete("chosen")
+            if other == name:
+                dot.create_oval(8, 8, 16, 16, fill="#333333", outline="", tags="chosen")
+
+    @staticmethod
+    def rect(widget, pad=0):
+        x, y = widget.winfo_rootx(), widget.winfo_rooty()
+        return x - pad, y - pad, x + widget.winfo_width() + pad, y + widget.winfo_height() + pad
+
+    def controls(self, _window):
+        """What a page's tree would give for the form: every control, its state read from it."""
+        made = [{"kind": "one", "label": r.cget("text"), "rect": self.rect(r), "group": "color",
+                 "state": self.color.get() == r.cget("text")} for r in self.radios]
+        made += [{"kind": "many", "label": b.cget("text"), "rect": self.rect(b), "group": None,
+                  "state": self.ticks[b.cget("text")].get()} for b in self.boxes]
+        made.append({"kind": "text", "label": "Your answer", "rect": self.rect(self.entry), "group": None,
+                     "state": self.entry.get()})
+        made.append({"kind": "button", "label": "Submit", "rect": self.rect(self.submit), "group": None,
+                     "state": None})
+        return made, False
 
 
 class SelfTest:
@@ -1301,6 +1427,139 @@ class SelfTest:
         check("the wait between sends can't be set under 5 seconds, nor the time between looks under 1",
               saved["cooldown"] == 5.0 and saved["interval"] == 1.0
               and (app.watch_vars["cooldown"].get(), app.watch_vars["interval"].get()) == ("5", "1"), saved)
+
+    def section_answer(self):
+        """Answer it end to end, with a stand-in chat that answers from the code in the message.
+        First drawn choices, which only OCR can read (the fallback); then real Tk controls the
+        self-test reports as a page's tree would (app.controls_hook), for all three kinds and
+        Submit."""
+        from .answering import WAIT_S
+        app, check, pump = self.app, self.check, self.pump
+        both = ("screen", "access")
+        x = self.right_x(700)
+        survey = Survey(self.root, "520x430+120+160")
+        chat = Chat(self.root, f"700x560+{x}+160")
+        self.helpers.append(survey.win)
+        pump(0.6)
+
+        def ask(form, reply, area_of, before_reply=None, submit=False, hook=False):
+            """One press of Answer it on the survey in form, the chat replying with reply(code)
+            (chunks; None: no reply); the copy area is area_of() and the paste spot the chat."""
+            survey.show(form)
+            chat.clear()
+            chat.reply = reply
+            app.controls_hook = survey.controls if hook else None
+            app.save(answer={"submit": submit})
+            self.to_front(survey.win)
+            pump(0.4)
+            app.save(source={"kind": "area"}, box=list(area_of()))
+            self.to_front(chat.win)
+            pump(0.2)
+            app.remember_spot(chat.spot())
+            app.hotkeys.fake("answer")
+            pump(3, until=lambda: app.answering is not None)
+            seen = {"button": app.answer_button.get()}
+            if before_reply is not None:
+                pump(20, until=lambda: "waiting for the chat" in app.status.get())
+                before_reply()
+            pump(45, until=lambda: app.answering is None)
+            if app.answering is not None:  # still waiting: stopped here, so the next press starts one
+                seen["left_running"] = app.status.get()
+                app.answering.stop()
+                pump(1)
+            return seen
+
+        def drawn_area():
+            return Survey.rect(survey.drawn, pad=-4)
+
+        try:
+            # the fallback: no tree, so each line OCR reads is a choice; Red 1, Blue 2, Green 3
+            seen = ask("drawn", lambda code: ["Good question. ", "I'd go with blue.\n", f"{code} 2 | Blue"],
+                       drawn_area)
+            check("Answer it clicks the choice the chat names, read by OCR where there's no tree",
+                  survey.clicks == ["Blue"] and app.status.get() == "Picked 2, Blue.",
+                  (survey.clicks, app.status.get()), needs=both)
+            check("...its button reads Stop answering while it runs, and Answer it after",
+                  seen["button"] == "Stop answering" and app.answer_button.get() == "Answer it",
+                  (seen, app.answer_button.get()))
+            sent = [words for _when, words in chat.pastes]
+            check("...the chat got the numbered picture and the message, and was sent",
+                  len(sent) == 2 and sent[0] is None and "blue number" in (sent[1] or "") and len(chat.enters) == 1,
+                  (sent, chat.enters), needs=both)
+            check("...the clipboard holds the picture again, not the message",
+                  "blue number" not in (plat.clipboard_text() or ""), plat.clipboard_text(), needs=both)
+            ask("drawn", lambda code: [f"{code} 2 | Red"], drawn_area)
+            check("words that don't fit the number click nothing, and say why",
+                  survey.clicks == [] and "2 is 'Blue'" in app.status.get()
+                  and "Nothing was clicked" in app.status.get(), (survey.clicks, app.status.get()), needs=both)
+
+            refused = {}
+
+            def press_again():
+                app.run("paste")
+                refused["paste"] = app.status.get()
+                app.hotkeys.fake("answer")
+            ask("drawn", None, drawn_area, before_reply=press_again)
+            check("while it waits, Copy and paste now refuses and says how to stop it",
+                  refused.get("paste", "").startswith("Answer it is running"), refused, needs=both)
+            check("...and its shortcut pressed again stops it",
+                  app.status.get() == "Stopped answering." and survey.clicks == [], app.status.get(), needs=both)
+            app.answer_wait_s = 4
+            ask("drawn", None, drawn_area)
+            check("no answer from the chat: it gives up and says so",
+                  app.status.get() == "The chat hasn't answered in 4 seconds. Nothing was clicked or typed.",
+                  app.status.get(), needs=both)
+            app.answer_wait_s = WAIT_S
+            ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area,
+                before_reply=lambda: survey.rows["Green"][1].configure(text="Purple"))
+            check("the question changing while the chat answers stops it before any click",
+                  survey.clicks == [] and "question changed" in app.status.get(),
+                  (survey.clicks, app.status.get()), needs=both)
+
+            # the tree's path, through the hook: radios 1-3, check boxes 4-6, the box to type in 7
+            def radio_area():
+                return Survey.rect(survey.radio_part, pad=6)
+
+            ask("form", lambda code: ["Sure.\n", f"{code} 2 | Blue"], radio_area, hook=True)
+            check("pick one: the named radio button is set, and Submit isn't pressed with the setting off",
+                  survey.color.get() == "Blue" and not survey.submits, (survey.color.get(), survey.submits,
+                                                                          app.status.get()), needs=both)
+            ask("form", lambda code: [f"{code} 3: Green"], radio_area, hook=True, submit=True)
+            check("a colon after a radio's number still picks it, and with the setting on Submit is pressed once",
+                  survey.color.get() == "Green" and len(survey.submits) == 1
+                  and app.status.get() == "Picked 3, Green. Pressed Submit.",
+                  (survey.color.get(), survey.submits, app.status.get()), needs=both)
+
+            def box_area():
+                return Survey.rect(survey.check_part, pad=6)
+
+            ask("form", lambda code: [f"{code} 2, 3 | Yes, sometimes, Green"], box_area, hook=True)
+            check("pick several, one label holding a comma: exactly the named boxes are checked",
+                  {name: tick.get() for name, tick in survey.ticks.items()}
+                  == {"Red": False, "Yes, sometimes": True, "Green": True},
+                  ({name: tick.get() for name, tick in survey.ticks.items()}, app.status.get()), needs=both)
+
+            def entry_area():
+                return Survey.rect(survey.entry_part, pad=6)
+
+            ask("form", lambda code: [f"{code} 1: twice a week, ", f"more in summer {code}"], entry_area,
+                hook=True, submit=True)
+            check("typed: the box holds the chat's text, and Submit isn't pressed after a typed answer",
+                  survey.entry.get() == "twice a week, more in summer" and not survey.submits
+                  and app.status.get().startswith("Typed the answer into 1."),
+                  (survey.entry.get(), survey.submits, app.status.get()), needs=both)
+            check("...and the clipboard doesn't keep the typed text",
+                  plat.clipboard_text() != "twice a week, more in summer", plat.clipboard_text(), needs=both)
+        finally:
+            if app.answering is not None:
+                app.answering.stop()
+            app.controls_hook = None
+            app.answer_wait_s = WAIT_S
+            app.save(answer={"submit": False})
+            chat.clear()
+            chat.win.destroy()
+            survey.win.destroy()
+            self.helpers.remove(survey.win)
 
     def section_history(self):
         """Every copy is kept, only the newest N stay, and the history window copies, pastes,

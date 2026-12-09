@@ -17,6 +17,8 @@ import threading
 import time
 import traceback
 
+from PIL import Image
+
 from . import answer, core, plat
 
 log = logging.getLogger("snipper")
@@ -33,8 +35,10 @@ KEYS_UP_S = 3.0  # how long the shortcut's own keys get to come up
 CLICK_GAP_MS = 150  # between clicks, and between a click and keys
 PASTE_SETTLE_MS = 400  # after a paste keystroke, before the clipboard is changed again
 CONFIRM_MS = 400  # after the last click, before it's read again to confirm
-SAME_PICTURE = 0.01  # how much of the question may change while the chat answers
+SAME_PICTURE = 0.003  # how much of the question may change while the chat answers, at SAME_THUMB wide
+SAME_THUMB = 320  # measured: one word changed in a 512 by 422 window is 0.7% of it at this width
 NEAR = 20  # rect units around a fallback click whose picture must change
+MARGIN = 16  # picture pixels of margin round a small part before it's read
 
 
 class AnswerRun:
@@ -207,12 +211,18 @@ class AnswerRun:
         img = plat.grab(self.area)
         self.scale = img.width / max(1, self.area[2] - self.area[0])
         self.sent = img
-        self.work(lambda: self.look(img), self.looked)
+        read = self.reader()
+        self.work(lambda: self.look(img, read), self.looked)
 
-    def controls(self):
-        """(controls, captcha) of the question's page: the self-test's stand-in when it has one."""
-        read = self.app.controls_hook or plat.page_controls
-        return read(self.question)
+    def reader(self):
+        """What the worker calls for (controls, captcha) of the question's page: plat.page_controls,
+        or the self-test's stand-in, whose answer is taken now, on the Tk thread, since it reads Tk
+        widgets."""
+        question = self.question
+        if self.app.controls_hook is None:
+            return lambda: plat.page_controls(question)
+        found = self.app.controls_hook(question)
+        return lambda: found
 
     def crop(self, img, rect):
         """The part of img (a picture of self.area) that shows rect (rect units)."""
@@ -221,13 +231,18 @@ class AnswerRun:
         return img.crop(box)
 
     def lines_in(self, img, rect):
-        """OCR's lines in the part of img that shows rect, in rect units."""
-        part = self.crop(img, rect)
-        return answer.to_screen(core.ocr_line_boxes(plat.ocr_words(part)), rect[:2], self.scale)
+        """OCR's lines in the part of img that shows rect, in rect units. The part gets a margin of
+        its own corner's color first: measured, Windows' reader finds no word at all in a 512 by 65
+        band with a word in it, and every word with 10 pixels or more round it."""
+        part = self.crop(img, rect).convert("RGB")
+        framed = Image.new("RGB", (part.width + 2 * MARGIN, part.height + 2 * MARGIN), part.getpixel((0, 0)))
+        framed.paste(part, (MARGIN, MARGIN))
+        words = [(w[0], w[1], *(v - MARGIN for v in w[2:])) for w in plat.ocr_words(framed)]
+        return answer.to_screen(core.ocr_line_boxes(words), rect[:2], self.scale)
 
-    def look(self, img):
+    def look(self, img, read):
         """On the worker: the question's marks, from the tree, or from OCR lines when there's none."""
-        controls, captcha = self.controls()
+        controls, captcha = read()
         if controls:
             marks = answer.in_area(controls, self.area)
             for index, mark in enumerate(marks):
@@ -309,9 +324,13 @@ class AnswerRun:
         if not self.wait.see(pic):
             return self.later(GRAB_EVERY_MS, self.tick)
         boxes = tuple(m["number"] for m in self.marks if m["kind"] == "text")
+        rect = self.chat.get("rect") or (0, 0, img.width, img.height)
 
         def read():
-            lines = core.ocr_lines(plat.ocr_words(img))
+            times = answer.read_scale(img.width, img.height, rect[2] - rect[0])
+            big = img if times == 1 else img.resize((img.width * times, img.height * times), Image.Resampling.LANCZOS)
+            words = [(w[0], w[1], *(v / times for v in w[2:])) for w in plat.ocr_words(big)]
+            lines = core.ocr_lines(words)
             return lines, answer.parse_reply(lines, self.code, boxes)
         self.work(read, lambda found: self.replied(pic, *found))
 
@@ -344,12 +363,12 @@ class AnswerRun:
     def recheck_picture(self):
         self.area = self.where()
         now = plat.grab(self.area)
-        if core.changed_fraction(core.thumbnail(self.sent, 160), core.thumbnail(now, 160)) > SAME_PICTURE:
+        if core.changed_fraction(core.thumbnail(self.sent, SAME_THUMB), core.thumbnail(now, SAME_THUMB)) > SAME_PICTURE:
             return self.end("The question changed while the chat answered, so nothing was clicked.", alert=True)
         if not self.tree:
             self.fresh = self.marks
             return self.when_quiet(time.monotonic() + QUIET_WAIT_S)
-        self.work(self.controls, self.reread)
+        self.work(self.reader(), self.reread)
 
     def reread(self, found):
         controls, _captcha = found
@@ -397,6 +416,7 @@ class AnswerRun:
 
             def found(line):
                 if line is None:
+                    log.info(f"answer: {mark['label']!r} not found again near {band}")
                     return self.end(f"Couldn't find {mark['number']} ('{mark['label']}') again on the screen. "
                                     "Nothing was clicked.", alert=True)
                 again = dict(mark, rect=line[:4])
@@ -456,7 +476,7 @@ class AnswerRun:
             if core.changed_fraction(core.thumbnail(before, 32), core.thumbnail(after, 32)) == 0:
                 return self.end(f"Clicked {mark['number']}, but nothing changed there. Check it.", alert=True)
             return self.done()
-        self.work(self.controls, self.confirmed)
+        self.work(self.reader(), self.confirmed)
 
     def confirmed(self, found):
         controls, _captcha = found
