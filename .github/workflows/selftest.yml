@@ -53,9 +53,12 @@ jobs:
             Write-Output "::warning::Couldn't check or add the English OCR capability: $_"
           }
 
+      # The image's desktop is 1024 x 768, where the self-test's stand-in chat lands over its survey;
+      # the self-test is laid out for an ordinary screen.
       - name: The desktop it runs on
         shell: pwsh
         run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Output "::warning::Couldn't set the display to 1920 x 1080: $_" }
           Add-Type -AssemblyName System.Windows.Forms
           [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName) $($_.Bounds)" }
           "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId), user interactive: $([Environment]::UserInteractive)"
