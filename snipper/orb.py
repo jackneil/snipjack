@@ -320,7 +320,7 @@ class AreaFrame:
 
     def __init__(self, root, px):
         self.root, self.px = root, px
-        self.top = self.canvas = self.at = self.restoring = None
+        self.top = self.canvas = self.handle = self.at = None
         self.see_through = False
 
     def show(self, area):
@@ -330,6 +330,11 @@ class AreaFrame:
         monitors = plat.monitors() or [plat.virtual_screen()]
         fx0, fy0, fx1, fy1 = frame_rect(tuple(area), screen_of(area, monitors), outset)
         fw, fh = max(4, fx1 - fx0), max(4, fy1 - fy0)
+        self.at = (fx0, fy0, fx1, fy1)
+        handle = plat.frame_open(self.at, ui.BLUE, width)
+        if handle is not None:
+            self.handle = handle
+            return
         top = self.top = tk.Toplevel(self.root)
         top.withdraw()
         top.title("SnipJack target")
@@ -338,46 +343,38 @@ class AreaFrame:
         canvas.pack(fill="both", expand=True)
         inset = width // 2
         canvas.create_rectangle(inset, inset, fw - 1 - inset, fh - 1 - inset, outline=ui.BLUE, width=width)
-        self.at = (fx0, fy0, fx1, fy1)
         top.geometry(f"{fw}x{fh}+{fx0}+{fy0}")
-        front = plat.remember_front()
         top.deiconify()
         plat.overlay_shown(top, (fx0, fy0, fw, fh), "frame")
-        if front is not None:
-            plat.return_front(front)
-
-            def give_back(token=front):
-                self.restoring = None
-                if self.top is not None:
-                    plat.return_front(token)
-            self.restoring = self.root.after(50, give_back)
 
     def visible(self):
-        return self.top is not None and not self.see_through
+        return self.at is not None and not self.see_through
 
     @contextlib.contextmanager
     def hidden(self, rect=None):
         """See-through while the screen is copied, when up and overlapping rect."""
-        if self.top is None or self.at is None or self.see_through or (rect is not None and not overlaps(self.at, rect)):
+        if self.at is None or self.see_through or (rect is not None and not overlaps(self.at, rect)):
             yield
             return
         self.see_through = True
         try:
-            plat.overlay_visible(self.top, False)
+            if self.handle is not None:
+                plat.frame_visible(self.handle, False)
+            elif self.top is not None:
+                plat.overlay_visible(self.top, False)
             time.sleep(HIDE_S)
             yield
         finally:
             self.see_through = False
-            if self.top is not None:
+            if self.handle is not None:
+                plat.frame_visible(self.handle, True)
+            elif self.top is not None:
                 plat.overlay_visible(self.top, True)
 
     def close(self):
-        if self.restoring is not None:
-            try:
-                self.root.after_cancel(self.restoring)
-            except tk.TclError:
-                pass
-            self.restoring = None
+        handle, self.handle = self.handle, None
         top, self.top, self.canvas, self.at = self.top, None, None, None
+        if handle is not None:
+            plat.frame_close(handle)
         if top is not None and top.winfo_exists():
             top.destroy()

@@ -1667,7 +1667,7 @@ class SelfTest:
             app.hotkeys.fake("answer")
             pump(3, until=lambda: app.answering is not None)
             seen = {"button": app.answer_button.get(), "box": False}
-            pump(3, until=lambda: app.answering is None or app.frame.top is not None)
+            pump(3, until=lambda: app.answering is None or app.frame.at is not None)
             seen["framed"] = app.frame.visible()
             if backend != "chat" and ask_first:
                 pump(5, until=lambda: app.answering is None or (
@@ -1689,7 +1689,7 @@ class SelfTest:
                 seen["left_running"] = app.status.get()
                 app.answering.stop()
                 pump(1)
-            seen["frame_closed"] = app.frame.top is None
+            seen["frame_closed"] = app.frame.at is None
             return seen
 
         def drawn_area():

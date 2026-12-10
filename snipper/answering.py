@@ -359,7 +359,7 @@ class AnswerRun:
         True if any window or card was actually taken down."""
         app = self.app
         hid = bool(app._clear_cards())
-        if orb and (app.orb.top is not None or app.frame.top is not None):
+        if orb and (app.orb.top is not None or app.frame.at is not None):
             app.orb.close()
             app.frame.close()
             hid = True

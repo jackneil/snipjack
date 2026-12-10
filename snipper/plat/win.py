@@ -202,6 +202,10 @@ monitors, no permissions to ask for, nothing to hand back)
                                   color its canvas must use (None for "pick").
     overlay_shown(top, screen, kind)
                                   After building it: put the overlay exactly over that screen.
+    frame_open(rect, color, width) -> handle or None
+                                  Open a native non-activating target outline when the OS needs one.
+    frame_visible(handle, show)   Hide or show that native target outline.
+    frame_close(handle)           Close that native target outline.
     event_keysym(event) -> str    The keysym a key press in the Change window stands for.
     remember_front() -> token     The app in front now, to hand the front back to after an overlay.
     return_front(token)           Hand it back, when this app still holds the front.
@@ -241,7 +245,8 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
+    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "frame_open", "frame_visible", "frame_close",
+    "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1112,6 +1117,20 @@ def unflash(handle):
         font = _flash_fonts.pop(handle, None)
         if font:
             gdi32.DeleteObject(font)
+
+
+def frame_open(rect, color, width):
+    """Windows draws the target frame as a layered Tk Toplevel (see overlay_window); returning
+    None tells AreaFrame to use that path."""
+    return None
+
+
+def frame_visible(handle, show):
+    """See frame_open."""
+
+
+def frame_close(handle):
+    """See frame_open."""
 
 
 def _text_height(dc, font, text, width, flags):
