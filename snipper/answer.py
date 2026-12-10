@@ -12,7 +12,7 @@ import random
 import re
 import unicodedata
 
-ALPHABET = "acdefhkmnprtwxy34679"  # no 0/o, 1/l/i, 2/z, 5/s, 8/b, g/9 pairs: letters OCR mixes up
+ALPHABET = "acdehkmnprtwxy34679"  # no 0/o, 1/l/i, 2/z, 5/s, 8/b, g/9, f/t pairs: letters OCR mixes up
 MAX_MARKS = 30
 COLUMN = 40  # picture pixels: how far a wrapped line of a typed answer may start from its first line
 CLEAR_LEAD = 0.15  # how much better the best label must fit the chat's words than the next one
@@ -277,6 +277,26 @@ def submit_button(controls):
     return found[0] if len(found) == 1 else None
 
 
+_CODE_HOMOGLYPHS = str.maketrans({
+    "\u0430": "a", "\u0410": "A", "\u03b1": "a", "\u0391": "A",
+    "\u0441": "c", "\u0421": "C", "\u03f2": "c",
+    "\u0435": "e", "\u0415": "E", "\u03b5": "e", "\u0395": "E",
+    "\u2020": "f",
+    "\u04bb": "h", "\u041d": "H", "\u0397": "H",
+    "\u043a": "k", "\u041a": "K", "\u03ba": "k", "\u039a": "K",
+    "\u043c": "m", "\u041c": "M", "\u039c": "M",
+    "\u043f": "n", "\u03b7": "n",
+    "\u0440": "p", "\u0420": "P", "\u03c1": "p", "\u03a1": "P",
+    "\u0433": "r",
+    "\u0442": "t", "\u0422": "T", "\u03c4": "t", "\u03a4": "T",
+    "\u0445": "x", "\u0425": "X", "\u03c7": "x", "\u03a7": "X", "\u00d7": "x",
+    "\u0443": "y", "\u0423": "Y", "\u03c5": "y", "\u03a5": "Y",
+    "\u0437": "3", "\u0417": "3",
+    "\u0447": "4",
+    "\u0431": "6",
+})
+
+
 def parse_reply(lines, code, boxes=(), count=None):
     """The chat's answer, read from the lines OCR found in its window, or None while there's no
     whole one. lines: (top, left, text), built from word boxes so a line never spans two columns;
@@ -316,27 +336,32 @@ def parse_reply(lines, code, boxes=(), count=None):
     {'numbers': [5], 'words': '', 'text': 'about twice a week, more in summer'}
     >>> parse_reply(wrapped[:2], "k7qx", boxes=(5,)) is None  # still coming in
     True
+    >>> parse_reply([(10, 5, "49\u04306 2 _ Blue")], "49a6", count=3)
+    {'numbers': [2], 'words': 'Blue', 'text': None}
+    >>> parse_reply([(10, 5, "w4\u00d76 5: caf\u00e9 w4\u00d76")], "w4x6", boxes=(5,))
+    {'numbers': [5], 'words': '', 'text': 'caf\u00e9'}
     """
     lines = sorted(lines)
-    start = re.compile(rf"(?<![a-z0-9]){re.escape(code)}\s*(\d+(?:\s*,\s*\d+)*)\s*(?:(:)|([|!/]|[lI1](?=\s)))?\s*(.*?)\s*$",
+    start = re.compile(rf"(?<![a-z0-9]){re.escape(code)}\s*(\d+(?:\s*,\s*\d+)*)\s*(?:(:)|([|!/_]|[lI1](?=\s)))?\s*(.*?)\s*$",
                        re.IGNORECASE)
     end = re.compile(rf"(?<![a-z0-9]){re.escape(code)}(?![a-z0-9])", re.IGNORECASE)
     found = None
     for index, (_top, left, text) in enumerate(lines):
-        match = start.search(text)
+        match = start.search(text.translate(_CODE_HOMOGLYPHS))
         if not match:
             continue
+        tail = text[match.start(4):match.end(4)]
         numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
         glued = numbers[-1] % 10 == 1 and 1 <= numbers[-1] // 10 <= (count or 0) < numbers[-1]
         if glued and not match.group(2) and not match.group(3):
             numbers[-1] //= 10
         if not (match.group(2) and len(numbers) == 1 and numbers[0] in boxes):
-            found = {"numbers": numbers, "words": match.group(4), "text": None}
+            found = {"numbers": numbers, "words": tail, "text": None}
             continue
         found, pieces = None, []
-        column = [match.group(4)] + [more for _t, other, more in lines[index + 1:] if abs(other - left) <= COLUMN]
+        column = [tail] + [more for _t, other, more in lines[index + 1:] if abs(other - left) <= COLUMN]
         for piece in column:
-            closing = end.search(piece)
+            closing = end.search(piece.translate(_CODE_HOMOGLYPHS))
             if closing:
                 pieces.append(piece[:closing.start()])
                 found = {"numbers": numbers, "words": "", "text": " ".join(p.strip() for p in pieces if p.strip())}

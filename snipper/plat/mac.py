@@ -1664,7 +1664,7 @@ def _set_languages(request):
         log.info("the text reader keeps its default language: " + traceback.format_exc().strip().splitlines()[-1])
 
 
-def _vision(png, each):
+def _vision(png, each, language_correction=True):
     """Run Vision's text reader on png and call each(line, its best reading) for every line it
     found, inside the autorelease pool the results live in."""
     import objc
@@ -1675,7 +1675,7 @@ def _vision(png, each):
         handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(_nsdata(png), NSDictionary.dictionary())
         request = Vision.VNRecognizeTextRequest.alloc().init()
         request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
-        request.setUsesLanguageCorrection_(True)
+        request.setUsesLanguageCorrection_(language_correction)
         _set_languages(request)
         ok, error = handler.performRequests_error_([request], None)
         if not ok:
@@ -1714,7 +1714,7 @@ def _read_words_png(png, width, height):
             box = piece.boundingBox() if piece is not None else line
             left = line.origin.x if index == 0 else box.origin.x
             words.append((number, match.group(), left * width, top, (box.origin.x + box.size.width) * width, bottom))
-    _vision(png, each)
+    _vision(png, each, language_correction=False)
     return words
 
 
