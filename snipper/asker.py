@@ -52,6 +52,7 @@ CODEX_QUIET_ITEMS = ("agent_message", "reasoning", "error")  # the only items a 
 TOOL_USED = "tried to use a tool, so it was stopped"
 KEY_SIGN_IN = "is signed in with an API key, not a plan"
 SIGNED_OUT = "isn't signed in"
+NOT_LOCKED = "couldn't be set to only answer, so it wasn't asked"
 ASK_LIMIT_S = 30  # the slowest reply measured took 10.6 s
 KILL_WAIT_S = 2.0  # after a kill, how long it waits for the process to be gone
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: no console flashes up on Windows
@@ -264,22 +265,25 @@ def state_words(state, signed):
     return "Found" if signed else "Found (its sign-in could not be checked)"
 
 
-_signed = {}  # kind -> signed_in's last answer this session (the options window's, or a run's)
+_signed = {}  # kind -> signed_in's last answer this session; a run's failure may only lower it
 
 
 def look_up(kind):
     """(Found, signed in or None) for this machine's kind CLI, looked for afresh (it may have just
     been installed), and remembered for pick_backend. Slow: call it off the Tk thread."""
-    forget(kind)
-    found = locate(kind)
+    found = find_cli(kind, login_shell=shell_lookup if sys.platform == "darwin" else None)
+    _found[kind] = (found, time.monotonic())  # replaced, never emptied: a press meanwhile needn't wait
     signed = signed_in(kind, found.path) if found.state == "found" else None
     _signed[kind] = signed
     return found, signed
 
 
 def note_signed(kind, signed):
-    """What a run learned of kind's sign-in, for pick_backend."""
-    _signed[kind] = signed
+    """What a run learned of kind's sign-in, for pick_backend: signed out or on a key. A run that
+    answered says nothing about how (a provider set in the CLI's own settings answers too), so
+    only signed_in ever records True."""
+    if signed in (False, "key"):
+        _signed[kind] = signed
 
 
 def pick_backend(setting, found, signed):
@@ -312,11 +316,49 @@ def pick_backend(setting, found, signed):
     return "chat", None
 
 
+_rechecking = set()  # kinds whose sign-in is being checked again in the background
+
+
 def backend_for(setting):
-    """pick_backend for this machine, from what's remembered (locate; looked for again in the
-    background when stale, never waited on except the first time)."""
+    """(kind, path, skipped): pick_backend for this machine, from what's remembered (locate; looked
+    for again in the background when stale, never waited on except the first time). skipped: the
+    CLIs auto passed over for a sign-out or a key, each checked again in the background, so one
+    signed in since is asked on the next press.
+
+    >>> import snipper.asker as me
+    >>> kept, real = (dict(me._found), dict(me._signed)), me.signed_in
+    >>> now = time.monotonic()
+    >>> me._found.update(claude=(Found("claude", "/c", "found"), now), codex=(Found("codex", "/x", "found"), now))
+    >>> me._signed.update(claude=False, codex=True)
+    >>> me.signed_in = lambda kind, exe: True  # Claude was signed in meanwhile
+    >>> me.backend_for("auto")
+    ('codex', '/x', ['claude'])
+    >>> for _ in range(50):
+    ...     if me._signed["claude"] is True:
+    ...         break
+    ...     time.sleep(0.02)
+    >>> me.backend_for("auto")
+    ('claude', '/c', [])
+    >>> me.signed_in = real; me._found.clear(); me._found.update(kept[0]); me._signed.clear(); me._signed.update(kept[1])
+    """
     kinds = [setting] if setting in KINDS else list(KINDS) if setting == "auto" else []
-    return pick_backend(setting, {kind: locate(kind, wait=False) for kind in kinds}, dict(_signed))
+    found = {kind: locate(kind, wait=False) for kind in kinds}
+    signed = dict(_signed)
+    kind, path = pick_backend(setting, found, signed)
+    skipped = [] if setting != "auto" else [
+        k for k in KINDS[:KINDS.index(kind) if kind in KINDS else len(KINDS)]
+        if found[k].state == "found" and signed.get(k) in (False, "key")]
+    for k in skipped:
+        if k not in _rechecking:
+            _rechecking.add(k)
+
+            def again(k=k, exe=found[k].path):
+                try:
+                    _signed[k] = signed_in(k, exe)
+                finally:
+                    _rechecking.discard(k)
+            threading.Thread(target=again, name="snipjack-sign-in", daemon=True).start()
+    return kind, path, skipped
 
 
 def bad_event(kind, event):
@@ -338,13 +380,15 @@ def bad_event(kind, event):
     [None, None, None]
     >>> bad_event("codex", item("mcp_tool_call")), bad_event("codex", {"type": "turn.started"})
     ('tried to use a tool, so it was stopped', None)
+    >>> bad_event("codex", {"type": "item.started", "item": "?"}), bad_event("claude", dict(init, served_by_anthropic=False))
+    ('tried to use a tool, so it was stopped', 'is signed in with an API key, not a plan')
     """
     if not isinstance(event, dict):
         return None
     if kind == "claude":
         if event.get("type") == "system" and event.get("subtype") == "init":
-            if event.get("apiKeySource") not in (None, "none"):
-                return KEY_SIGN_IN
+            if event.get("apiKeySource") not in (None, "none") or event.get("served_by_anthropic") is False:
+                return KEY_SIGN_IN  # a key, or a per-token provider (Bedrock, Vertex) set in its settings
             if any(tool != "StructuredOutput" for tool in event.get("tools") or []) or event.get("mcp_servers"):
                 return TOOL_USED
         if event.get("type") == "assistant":
@@ -355,9 +399,9 @@ def bad_event(kind, event):
                     return TOOL_USED
         return None
     item = event.get("item")
-    if str(event.get("type", "")).startswith("item.") and isinstance(item, dict):
-        if item.get("type") not in CODEX_QUIET_ITEMS:
-            return TOOL_USED
+    if str(event.get("type", "")).startswith("item.") and (
+            not isinstance(item, dict) or item.get("type") not in CODEX_QUIET_ITEMS):
+        return TOOL_USED
     return None
 
 
@@ -366,12 +410,17 @@ _features = {}  # codex exe -> the feature names it knows
 
 def codex_features(exe, run=subprocess.run):
     """The feature names `codex features list` shows for the Codex at exe (cached), or () when it
-    can't say, so only those of CODEX_TOOLS it knows are switched off.
+    can't say (a list without shell_tool is one it can't read), and then Codex isn't asked: only
+    those of CODEX_TOOLS it knows can be switched off.
 
     >>> class Done:
-    ...     returncode, stdout = 0, "apps    stable  true\\nhooks   stable  true\\nmemories  stable  false\\n"
+    ...     returncode, stdout = 0, "apps  stable  true\\nshell_tool  stable  true\\nmemories  stable  false\\n"
     >>> sorted(codex_features("/x/codex", run=lambda *a, **k: Done()))
-    ['apps', 'hooks', 'memories']
+    ['apps', 'memories', 'shell_tool']
+    >>> class Odd:
+    ...     returncode, stdout = 0, "| Feature | State |\\n"
+    >>> codex_features("/y/codex", run=lambda *a, **k: Odd())
+    ()
     """
     if exe in _features:
         return _features[exe]
@@ -382,9 +431,10 @@ def codex_features(exe, run=subprocess.run):
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return ()
     names = frozenset(line.split()[0] for line in (done.stdout or "").splitlines() if line.split())
-    if done.returncode == 0 and names:
-        _features[exe] = names
-    return names if done.returncode == 0 else ()
+    if done.returncode != 0 or "shell_tool" not in names:
+        return ()
+    _features[exe] = names
+    return names
 
 
 def sweep(folder=None, now=None, older_s=3600):
@@ -695,11 +745,16 @@ class Ask:
         self.retried = False  # Codex refused the model and was asked again on its default
 
     def run(self):
-        if self.kind == "codex" and self.argv is None:
-            signed = signed_in("codex", self.exe) if _signed.get("codex") is not True else True
-            note_signed("codex", signed)
+        if self.argv is None:  # how it's signed in, checked before anything goes out
+            signed = _signed.get(self.kind)
+            if signed is not True:
+                signed = _signed[self.kind] = signed_in(self.kind, self.exe)
             if signed == "key":  # billed per token: never
                 return None, KEY_SIGN_IN
+            if signed is False:
+                return None, SIGNED_OUT
+            if self.kind == "codex" and not codex_features(self.exe):
+                return None, NOT_LOCKED
         work = Path(tempfile.mkdtemp(prefix="snipjack-ask-"))
         try:
             data, why = self._once(work, self.model)
@@ -708,8 +763,6 @@ class Ask:
                 data, why = self._once(work, None)  # the person's default model, once
             if why in (SIGNED_OUT, KEY_SIGN_IN):
                 note_signed(self.kind, False if why == SIGNED_OUT else "key")
-            elif data is not None:
-                note_signed(self.kind, True)
             return data, why
         finally:
             shutil.rmtree(work, ignore_errors=True)

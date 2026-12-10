@@ -496,7 +496,7 @@ class AnswerRun:
         self.asked_at = time.monotonic()
         self.say(f"Answer it: asking {name}..." + self.stop_words(), short=f"Asking {name}")
         tries = 2 if self.backend == "codex" else 1  # Codex may be asked again on its default model
-        self.work(self.asking.run, self.asked, limit=tries * asker.ASK_LIMIT_S + 10,
+        self.work(self.asking.run, self.asked, limit=tries * asker.ASK_LIMIT_S + 2 * asker.SIGN_IN_LIMIT_S + 10,
                   slow=f"{name} took too long to answer")
 
     def asked(self, result):
@@ -527,7 +527,7 @@ class AnswerRun:
             log.info(f"answer: {self.backend} ({model}) asked a question back in {seconds:.1f} s "
                      f"(round {len(self.exchange) + 1})")
             if self.exchange:  # it had its one question: a second ends the run, the question shown
-                return self.end(f"{name} asked again: {got['question']} Nothing was clicked.", alert=True,
+                return self.end(f"{name} asked again: {got['question'][:ASK_BACK_MAX]} Nothing was clicked.", alert=True,
                                 note=f"{self.backend} asked a second question")
             return self.ask_back(got["question"])
         log.info(f"answer: {self.backend} ({model}) answered in {seconds:.1f} s")

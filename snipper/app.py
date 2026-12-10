@@ -1511,7 +1511,7 @@ class App:
         self.answer_button.set("Stop answering")
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
-        self.answering.start()
+        self.answering.guarded(self.answering.start)
 
     def answer_backend(self):
         """(kind, path): the CLI Answer it asks, from the setting (asker.pick_backend: "auto" is
@@ -1521,7 +1521,10 @@ class App:
         chosen = self.settings()["answer"]["backend"]
         if self.asker_hook is not None:  # the self-test's stand-in plays the chosen CLI
             return (chosen, None) if chosen in asker.KINDS else ("chat", None)
-        return asker.backend_for(chosen)
+        kind, path, skipped = asker.backend_for(chosen)
+        for passed in skipped:
+            log.info(f"answer: auto passed over {passed} (not signed in with a plan); checking it again")
+        return kind, path
 
     def save_answer_options(self):
         """Save the options window's "Press Submit after a choice"."""
