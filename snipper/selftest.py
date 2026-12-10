@@ -1848,8 +1848,8 @@ class SelfTest:
             calls = {}
 
             def ink_share(img):
-                """How much of a picture is the orb's pill: its exact color (text and title bars under it,
-                dark as they may be, are never that close to it)."""
+                """How much of a picture is the orb's pill color (compared against the bare background
+                after the orb closes, since dark-mode windows behind it can be close to ui.INK)."""
                 ink = tuple(int(ui.INK[i:i + 2], 16) for i in (1, 3, 5))
                 data = img.convert("RGB").tobytes()
                 pixels = [data[i:i + 3] for i in range(0, len(data), 3)]
@@ -1860,6 +1860,7 @@ class SelfTest:
                 calls["orb"] = (orb.visible(), orb.text, orb.at and not overlaps(orb.at, area))
                 calls["front"] = plat.foreground_window() == plat.tk_window_id(survey.win)
                 if orb.at is not None and self.granted["screen"]:
+                    calls["orb_rect"] = orb.at
                     shown = plat.grab(orb.at)
                     with orb.hidden(orb.at):
                         hidden = plat.grab(orb.at)
@@ -1895,14 +1896,16 @@ class SelfTest:
                   "question's window in front",
                   calls.get("orb") == (True, "Asking Claude", True) and calls.get("front"),
                   (calls.get("orb"), calls.get("front")), needs=both)
-            ink = calls.get("ink", (0, 1))
-            check("...and a copy of the screen made while it's see-through holds none of it",
-                  ink[0] > 0.3 and ink[1] < 0.01, ink, needs=("screen",))
             stopped_words = (app.orb.visible(), app.orb.text, app.orb.state)
             pump(STOPPED_MS / 1000 + 0.5, until=lambda: app.orb.top is None)
             check("...after the stop it says Stopped, then goes",
                   stopped_words == (True, "Stopped", "stopped") and app.orb.top is None,
                   (stopped_words, app.orb.top))
+            ink = calls.get("ink", (0, 1))
+            base = (round(ink_share(plat.grab(calls["orb_rect"])), 3)
+                    if calls.get("orb_rect") is not None and self.granted["screen"] and app.orb.top is None else 0.0)
+            check("...and a copy of the screen made while it's see-through holds none of it",
+                  ink[0] - base > 0.3 and ink[1] <= base + 0.01, (ink, base), needs=("screen",))
 
             def click_orb():
                 calls["clicked"] = app.orb.canvas is not None

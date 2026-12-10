@@ -678,7 +678,7 @@ class AnswerRun:
         self.area = self.where()
         now = self.grab(self.area)
         before, after = (answer.without_boxes(img, self.marks, self.area[:2], self.scale) for img in (self.sent, now))
-        moved = core.changed_fraction(core.thumbnail(before, SAME_THUMB), core.thumbnail(after, SAME_THUMB))
+        moved = core.picture_change(before, after, SAME_THUMB)
         log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE})")
         if moved > SAME_PICTURE:
             return self.end(CHANGED, alert=True, note="the question's picture changed")
