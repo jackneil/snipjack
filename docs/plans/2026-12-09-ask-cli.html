@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Answer it, through the Claude or Codex CLI: design and plan</title>
+<meta name="jacked:type" content="plan">
+<meta name="jacked:status" content="draft">
+<meta name="jacked:branch" content="jack_20261209_4">
+<meta name="jacked:date" content="2026-12-09">
+<meta name="jacked:project" content="snipjack">
+<style>
+  :root { --fg:#1a1a1a; --fg-muted:#555; --bg:#fafaf7; --bg-card:#fff; --accent:#2266aa; --accent-bg:#e7f0fa;
+    --warn:#b3681c; --warn-bg:#fcf3e7; --danger:#b32424; --danger-bg:#fbe9e7; --ok:#1f7a3f; --ok-bg:#e8f4ec;
+    --border:#d8d4cc; --code-bg:#f3efe8; --shadow:0 1px 3px rgba(0,0,0,.06); --radius:6px;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e8e6e1; --fg-muted:#a8a5a0; --bg:#161616; --bg-card:#1f1f1f;
+    --accent:#6aa8e8; --accent-bg:#1a2935; --warn:#e0a85b; --warn-bg:#3a2d18; --danger:#ea7670; --danger-bg:#3a1f1c;
+    --ok:#6acd8e; --ok-bg:#1c3327; --border:#2e2e2e; --code-bg:#232323; --shadow:0 1px 3px rgba(0,0,0,.3); } }
+  * { box-sizing:border-box; }
+  body { font-family:var(--sans); font-size:16px; line-height:1.6; color:var(--fg); background:var(--bg); margin:0; padding:2rem 1rem; }
+  .wrap { max-width:880px; margin:0 auto; }
+  h1 { font-size:2rem; margin:0 0 .25rem; line-height:1.2; }
+  h2 { font-size:1.4rem; margin:2.5rem 0 .75rem; padding-bottom:.35rem; border-bottom:1px solid var(--border); }
+  h3 { font-size:1.1rem; margin:1.5rem 0 .5rem; color:var(--fg-muted); }
+  p { margin:.5rem 0 1rem; }
+  a { color:var(--accent); }
+  .meta { display:flex; flex-wrap:wrap; gap:.5rem 1rem; margin:.5rem 0 2rem; padding:.75rem 1rem; background:var(--bg-card);
+    border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); font-size:.9rem; }
+  .meta .kv { display:flex; gap:.35rem; } .meta .k { color:var(--fg-muted); } .meta .v { font-family:var(--mono); }
+  .badge { display:inline-block; padding:.15rem .6rem; border-radius:99px; font-size:.8rem; font-weight:500; line-height:1.4; }
+  .badge.info { background:var(--accent-bg); color:var(--accent); }
+  nav.toc { background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius); padding:1rem 1.25rem; margin-bottom:2rem; box-shadow:var(--shadow); }
+  nav.toc h2 { margin:0 0 .5rem; font-size:.9rem; text-transform:uppercase; letter-spacing:.05em; color:var(--fg-muted); border:none; padding:0; }
+  nav.toc ol { margin:0; padding-left:1.5rem; }
+  aside.callout { margin:1rem 0; padding:.9rem 1.1rem; border-left:4px solid var(--accent); background:var(--accent-bg); border-radius:0 var(--radius) var(--radius) 0; }
+  aside.callout.warn { border-color:var(--warn); background:var(--warn-bg); }
+  aside.callout.ok { border-color:var(--ok); background:var(--ok-bg); }
+  aside.callout > :first-child { margin-top:0; } aside.callout > :last-child { margin-bottom:0; }
+  code { font-family:var(--mono); font-size:.92em; background:var(--code-bg); padding:.12em .35em; border-radius:3px; }
+  pre { font-family:var(--mono); font-size:.88rem; background:var(--code-bg); border:1px solid var(--border); border-radius:var(--radius); padding:.9rem 1rem; overflow-x:auto; line-height:1.45; }
+  pre code { background:transparent; padding:0; }
+  table { width:100%; border-collapse:collapse; margin:1rem 0; background:var(--bg-card); border-radius:var(--radius); overflow:hidden; box-shadow:var(--shadow); }
+  th, td { text-align:left; padding:.55rem .8rem; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { background:var(--code-bg); font-weight:600; font-size:.9rem; }
+  tr:last-child td { border-bottom:none; }
+  ul.tasks { list-style:none; padding-left:0; }
+  ul.tasks li { padding:.25rem 0; display:flex; align-items:flex-start; gap:.6rem; }
+  ul.tasks input[type="checkbox"] { margin-top:.4rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>Answer it, through the Claude or Codex CLI</h1>
+
+<div class="meta">
+  <div class="kv"><span class="k">Status:</span><span class="v"><span class="badge info">draft, design approved</span></span></div>
+  <div class="kv"><span class="k">Date:</span><span class="v">2026-12-09</span></div>
+  <div class="kv"><span class="k">Branch:</span><span class="v">jack_20261209_4</span></div>
+  <div class="kv"><span class="k">Issue:</span><span class="v">#25</span></div>
+</div>
+
+<nav class="toc">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#goal">Goal and scope</a></li>
+    <li><a href="#evidence">What was measured</a></li>
+    <li><a href="#design">Design</a></li>
+    <li><a href="#files">Files</a></li>
+    <li><a href="#milestones">Milestones</a></li>
+    <li><a href="#verify">Verify and done</a></li>
+    <li><a href="#later">Not in this version</a></li>
+  </ol>
+</nav>
+
+<h2 id="goal">Goal and scope</h2>
+<p>Answer it (1.5.0) asks a chat in a browser window: it pastes a numbered picture, presses Enter and reads the
+reply off the screen with OCR. This version asks the model through the person's own <strong>Claude Code</strong> or
+<strong>Codex</strong> CLI instead, in the background, with no chat window. Each press opens a small box for an
+instruction, and an orb shows what it is doing until the page is filled in.</p>
+<p>The scope is still one question per press: the Copy from area around one question, its choices and boxes filled
+in. Typed answers may run to a short paragraph. The browser chat stays as the fallback when neither CLI is there.</p>
+
+<aside class="callout">
+  <strong>Decided with Jack, 2026-12-09:</strong>
+  <ul>
+    <li>a fresh CLI call per press, in lean, locked-down mode;</li>
+    <li>a pop-up box with a grey suggestion that Right arrow or Tab takes;</li>
+    <li>an orb with a status line;</li>
+    <li>it reads the Copy from area;</li>
+    <li>one ask-you-back round, only when it must;</li>
+    <li>the same fill and safety rules as Answer it;</li>
+    <li>a Settings choice of Claude, Codex or the chat window, defaulting to whichever is there and signed in;</li>
+    <li>an optional About me note;</li>
+    <li>no model picker.</li>
+  </ul>
+</aside>
+
+<h2 id="evidence">What was measured</h2>
+<p>These were all run on 2026-12-09, on Jack's Windows PC and on jackmb (macOS 27).</p>
+<table>
+  <thead><tr><th>Check</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Sign-in</td><td>Claude Code: a claude.ai Max subscription. Codex: ChatGPT. Both still answer with
+      <code>OPENAI_API_KEY</code>, <code>CODEX_API_KEY</code> and <code>ANTHROPIC_API_KEY</code> removed from the
+      environment, so the subscription is what they use. Grok's CLI here runs only on <code>XAI_API_KEY</code>,
+      which bills per call, so it's left out.</td></tr>
+    <tr><td>Startup</td><td>A one-word prompt took 16 s through plain <code>claude -p</code> and 2.2 s in lean mode;
+      Codex took 11 s plain and 5.6 s lean. On the Mac, lean Claude took 1.6 to 2.3 s and lean Codex 6.4 to 6.8 s.</td></tr>
+    <tr><td>Locked down</td><td>Each was told to read a file inside and outside its working folder. Both replied
+      "NO TOOLS", and nothing leaked.</td></tr>
+    <tr><td>Real questions, Answer it's code-line format</td><td>Claude replies were read wrong by the test
+      script. Codex's small model mangled the code word (<code>mhh r?</code>, <code>tyw1</code>,
+      <code>hhn-t</code>) and passed 9 of 15. The code word exists for OCR, and a CLI doesn't need it.</td></tr>
+    <tr><td>Real questions, JSON schema</td><td>Five survey.html questions, two rounds, 40 of 40 right. The typical
+      time is the median.
+      <ul>
+        <li>Claude Sonnet: typical 3.1 s, slowest 3.8 s.</li>
+        <li>Claude Haiku: typical 3.1 s, slowest 3.4 s.</li>
+        <li>Codex gpt-6-luna: typical 5.6 s, slowest 7.5 s.</li>
+        <li>Codex gpt-6-astra: typical 6.3 s, slowest 10.6 s.</li>
+      </ul></td></tr>
+  </tbody>
+</table>
+<p>The scripts are in the session scratchpad. Milestone 1 turns the last one into
+<code>tests/debugging/answer_cli_probe.py</code>.</p>
+
+<h2 id="design">Design</h2>
+
+<h3>One press</h3>
+<ol>
+  <li><strong>The box.</strong> It opens at the Copy from area, with a grey suggestion: the last instruction used on
+    this site, else "Answer the question". Right arrow or Tab takes the suggestion, Enter sends, Esc cancels.
+    The run's first read happens while the box is open, so the box costs no extra time.</li>
+  <li><strong>The orb.</strong> A small round window sits just outside the area's top-right corner (inside the
+    window when there's no room), and never over the question. It shows a status line:
+    <ul>
+      <li>Reading the question</li>
+      <li>Asking Claude</li>
+      <li>Filling in</li>
+      <li>Done, or why it stopped</li>
+    </ul>
+    It goes away for every screen grab. Clicking it, or pressing the shortcut again, stops the run.</li>
+  <li><strong>Read.</strong> The same as today: <code>read_question</code>, <code>look</code>,
+    <code>stop_reason</code> and <code>draw_marks</code>.</li>
+  <li><strong>Ask.</strong> It sends the numbered picture, the instruction, the About me note and the JSON schema
+    through the CLI on a worker thread. The limit is <code>ASK_LIMIT_S = 30</code>; the slowest measured reply was
+    10.6 s. The Popen is held, so stopping kills it.</li>
+  <li><strong>Read the reply.</strong> The JSON becomes Answer it's answer dict and goes through
+    <code>answer.check</code>. There's no OCR and no code word.</li>
+  <li><strong>Ask back</strong>, only when it must. If the reply has a question and no numbers, the box opens again
+    with that question and a place to answer. One more call goes out with that exchange added. A second question
+    ends the run with that question as the status.</li>
+  <li><strong>Fill.</strong> This is today's path from <code>replied</code> on, unchanged:
+    <ul>
+      <li>wait until the person is quiet;</li>
+      <li>check the question hasn't changed;</li>
+      <li>click, or paste the typed text;</li>
+      <li>confirm;</li>
+      <li>press Submit only under its rule.</li>
+    </ul>
+    The question's window never left the front, so the one <code>forward</code> before the recheck is quick.</li>
+</ol>
+
+<h3>The CLI call</h3>
+<pre><code>Claude:  &lt;abs path&gt;/claude -p --model sonnet --tools "" --no-session-persistence --safe-mode
+         --strict-mcp-config --disable-slash-commands --input-format stream-json
+         --output-format stream-json --verbose --json-schema &lt;SCHEMA&gt;
+         stdin: one user message, the picture as a base64 image block plus the prompt text
+         reply: the "result" event's structured_output
+
+Codex:   &lt;abs path&gt;/codex exec --ephemeral --skip-git-repo-check -s read-only --color never
+         --ignore-user-config --ignore-rules -m gpt-6-luna -c model_reasoning_effort="low"
+         -c web_search="disabled" --disable shell_tool --disable unified_exec
+         --output-schema &lt;schema file&gt; -C &lt;empty temp dir&gt; -i &lt;picture&gt; -o &lt;reply file&gt; -
+         stdin: the prompt text
+         a "model not available" failure: run once more without -m, on the person's default model</code></pre>
+<ul>
+  <li>It uses the absolute exe path and never <code>shell=True</code>. The instruction, the About me note and the
+    page's words are data and go only on stdin or in files.</li>
+  <li>The CLI runs with an environment copied from SnipJack's, minus <code>OPENAI_API_KEY</code>,
+    <code>CODEX_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code> and
+    <code>XAI_API_KEY</code>. That way it always bills the subscription, never a key that happens to be set.</li>
+  <li>It runs in an empty temp folder that is deleted after. On Windows it uses <code>CREATE_NO_WINDOW</code>.</li>
+  <li><code>--safe-mode</code> and <code>--ignore-user-config</code> keep the person's CLAUDE.md, hooks, MCP servers
+    and AGENTS.md out. Milestone 1 checks that <code>~/.codex/AGENTS.md</code> really stays out.</li>
+</ul>
+
+<h3>The reply schema and the prompt</h3>
+<pre><code>{"numbers": [int], "words": str, "text": str|null, "question": str|null}</code></pre>
+<p>The prompt is the one measured at 40 of 40, with two additions: "the way the person would", and the About me
+note under its own heading. It also asks for the reasonable guess and allows a question only "if a wrong guess
+would really matter and you cannot know". Typed text may be up to 80 words, since a CLI reply has no OCR to
+survive.</p>
+
+<h3>Finding the CLI</h3>
+<ul>
+  <li>Look first on the app's own PATH, then in the usual install spots:
+    <ul>
+      <li>Windows: <code>%USERPROFILE%\.local\bin\claude.exe</code>,
+        <code>%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe</code> and <code>%APPDATA%\npm\*.cmd</code>;</li>
+      <li>Mac: <code>~/.local/bin</code>, <code>/opt/homebrew/bin</code>, <code>/usr/local/bin</code> and
+        <code>~/.npm-global/bin</code>.</li>
+    </ul></li>
+  <li>An app opened from the Dock gets an empty PATH (measured: <code>launchctl getenv PATH</code> is empty), so on
+    the Mac it also asks <code>$SHELL -lc 'command -v claude'</code> once.</li>
+  <li>The path found is kept until a call fails to start.</li>
+  <li>An npm <code>.cmd</code> shim can't be run without a shell. When only a shim is there, the setting says
+    "Found, but only as an npm script; install the native CLI". That is the one case left without a fix.</li>
+  <li>The setting checks sign-in with <code>claude auth status</code> or <code>codex login status</code>, off the Tk
+    thread, when the options open.</li>
+</ul>
+
+<h3>Settings</h3>
+<p><code>answer</code> gains <code>backend</code> ("auto", "claude", "codex" or "chat"), <code>about</code> (text,
+at most 1000 characters) and <code>recent</code> (site key to last instruction, the newest 20).</p>
+<p>The Snip tab gets one <strong>Answer it options...</strong> button that opens a small dialog, rather than
+more rows on the tab: 1.4.1 already had to tighten that window to fit a 1440-high screen at 200%. The dialog
+holds:</p>
+<ul>
+  <li><strong>Ask with:</strong> Claude, Codex or The chat window I picked, each marked Found, Not signed in or Not
+    installed;</li>
+  <li><strong>About me</strong>;</li>
+  <li>the Submit check box, moved in from the tab;</li>
+  <li>a privacy line: "The picture of the question, your instruction and About me go to Anthropic or OpenAI under
+    your own account. Nothing else is sent."</li>
+</ul>
+
+<h3>Logging</h3>
+<p>The log gets the backend, the model, the time taken and the outcome kind. It never gets the instruction, the
+About me note, the reply's words or the page's words.</p>
+
+<h2 id="files">Files</h2>
+<table>
+  <thead><tr><th>File</th><th>Change</th></tr></thead>
+  <tbody>
+    <tr><td><code>snipper/asker.py</code> (new)</td><td>Finds the CLIs (<code>find_cli</code>), builds the commands
+      (<code>command</code>), scrubs the environment, runs and kills a call (<code>Ask</code>), and reads the reply
+      (<code>read_reply</code>). The process work only; doctests for everything that isn't a process.</td></tr>
+    <tr><td><code>snipper/answer.py</code></td><td><code>SCHEMA</code>, <code>cli_prompt(instruction, about,
+      exchange=())</code>, <code>from_json(data)</code> (to the answer dict, or a question), and
+      <code>site_key(window)</code>.</td></tr>
+    <tr><td><code>snipper/answering.py</code></td><td>
+      <ul>
+        <li><code>start()</code> needs no chat or paste spot when the backend is a CLI.</li>
+        <li><code>send</code>, <code>sent_off</code>, <code>tick</code> and <code>replied</code> split at the
+          point where a checked answer exists: <code>picked(got)</code> is that shared step, and
+          <code>ask_cli()</code> feeds it.</li>
+        <li><code>end()</code> kills a call under way, takes the orb and the box down.</li>
+      </ul></td></tr>
+    <tr><td><code>snipper/orb.py</code> (new)</td><td>The orb window: placement, pulse, status, hide for grabs, click
+      to stop.</td></tr>
+    <tr><td><code>snipper/askbox.py</code> (new)</td><td>The instruction box (suggestion, Right and Tab, Enter, Esc)
+      and its ask-back form.</td></tr>
+    <tr><td><code>snipper/core.py</code></td><td><code>default_settings</code> and <code>normalize</code> for the new
+      <code>answer</code> keys, with doctests.</td></tr>
+    <tr><td><code>snipper/app.py</code></td><td>The Answer it options dialog, and the backend chosen per press.
+      <code>asker_hook</code> is the self-test's stand-in, as <code>controls_hook</code> is.</td></tr>
+    <tr><td><code>snipper/selftest.py</code></td><td><code>section_answer</code> runs the CLI path with a stand-in
+      that returns JSON from the stand-in page's labels. It covers the box, the orb, the ask-back and a stop
+      mid-call.</td></tr>
+    <tr><td><code>tests/debugging/answer_cli_probe.py</code> (new)</td><td>The real CLIs on survey.html, end to end
+      through the app, with timings. <code>packaging/mac/probes.py</code> gains <code>probe answercli</code>.</td></tr>
+    <tr><td><code>tests/unit/test_doctests.py</code></td><td>Registers <code>asker</code>, <code>orb</code> and
+      <code>askbox</code>.</td></tr>
+    <tr><td><code>README.md</code></td><td>The Answer it section: what is sent where, and which CLIs.</td></tr>
+  </tbody>
+</table>
+
+<h2 id="milestones">Milestones</h2>
+<p>Each milestone ships on its own, gets its targeted tests, and is committed before the next one starts. The full
+suite runs once, at the end.</p>
+
+<h3>M0: the Mac focus spike (before anything is built on it)</h3>
+<ul class="tasks">
+  <li><input type="checkbox" disabled> On macOS 27, from the signed test build: a global shortcut pressed while
+    Chrome has the front opens a small SnipJack window. Does it take the keys without a click? Measure it with
+    <code>activateWithOptions</code> and with <code>NSApp.activate</code> at the hotkey event.</li>
+  <li><input type="checkbox" disabled> If it can't, the Mac box opens with "click here to type" and the suggestion
+    pre-selected, so a click and Enter is the path. Write the result into this plan.</li>
+</ul>
+<aside class="callout ok">
+  <p><strong>Result, 2026-12-09, jackmb (macOS 27), signed test build, <code>--probe boxfocus</code>:</strong>
+  Chrome was in front before each press; the app's own hotkey (Control+Option+Shift+F19) was posted at the HID tap
+  and delivered by its Carbon hotkey; the box was brought forward one way per trial; three letters were posted
+  400 ms later.</p>
+<pre><code>activateWithOptions: focus=yes keys=yes (app in front True, the entry holds 3 letters)
+NSApp.activate: focus=yes keys=yes (app in front True, the entry holds 3 letters)
+pick style: focus=yes keys=yes (app in front True, the entry holds 3 letters)</code></pre>
+  <p>So the box uses what the picker already does: <code>activateWithOptions</code> with IgnoringOtherApps, then
+  <code>makeKeyAndOrderFront</code>. A posted hotkey may be treated more kindly than a key pressed by hand, so M3 keeps
+  its focus check: when the entry doesn't have the focus 300 ms after opening, the box says "Click here to type".</p>
+</aside>
+
+<h3>M1: the backend swap, on today's shortcut (no box or orb yet)</h3>
+<ul class="tasks">
+  <li><input type="checkbox" disabled> <code>answer.SCHEMA</code>, <code>cli_prompt</code> and
+    <code>from_json</code>, with doctests: a pick, several picks, typed text, a question, and malformed JSON
+    giving None.</li>
+  <li><input type="checkbox" disabled> <code>asker.py</code>:
+    <ul>
+      <li><code>find_cli(kind, which=shutil.which, exists=os.path.isfile, login_shell=...)</code>;</li>
+      <li><code>command(kind, exe, work, picture, schema, model)</code>;</li>
+      <li><code>child_env(env)</code>;</li>
+      <li><code>read_reply(kind, stdout, reply_file)</code>;</li>
+      <li><code>Ask</code> (Popen held, <code>kill()</code>, the limit).</li>
+    </ul>
+    Doctests for the argument lists (no <code>shell</code>, absolute exe, keys scrubbed) and for reading a recorded
+    stream-json and a Codex reply file.</li>
+  <li><input type="checkbox" disabled> <code>answering.py</code>:
+    <ul>
+      <li><code>picked(got)</code> factored out of <code>replied</code>;</li>
+      <li><code>ask_cli()</code>, run through <code>work()</code> with its own limit;</li>
+      <li><code>start()</code> skips the chat checks for a CLI backend;</li>
+      <li><code>end()</code> kills the call.</li>
+    </ul></li>
+  <li><input type="checkbox" disabled> The settings keys, with <code>normalize</code> doctests. A temporary
+    default of "auto" picks Claude when it's found.</li>
+  <li><input type="checkbox" disabled> <code>tests/debugging/answer_cli_probe.py</code>: survey.html through the
+    app's own run, real Claude and Codex, with timings. Also check that a <code>~/.codex/AGENTS.md</code> marker
+    stays out of the reply.</li>
+  <li><input type="checkbox" disabled> Self-test: the CLI path with the stand-in, and a stop during the call that
+    kills it. Commit.</li>
+</ul>
+
+<h3>M2: the orb</h3>
+<ul class="tasks">
+  <li><input type="checkbox" disabled> <code>orb.py</code>:
+    <ul>
+      <li><code>place(area, screen)</code> as a pure function with doctests: outside the top-right corner, flipped
+        at the screen's edges, never overlapping the area;</li>
+      <li>the window, with a pulse while working, the status text, <code>hidden()</code> around grabs, and a click
+        to stop.</li>
+    </ul></li>
+  <li><input type="checkbox" disabled> <code>AnswerRun.say</code> feeds the orb, and every <code>plat.grab</code>
+    in the run hides it first.</li>
+  <li><input type="checkbox" disabled> Self-test: the orb shows during the run and is gone after; the recheck
+    picture never holds it. Screenshots at 100% and 200%, and on the Mac. Commit.</li>
+</ul>
+
+<h3>M3: the box</h3>
+<ul class="tasks">
+  <li><input type="checkbox" disabled> <code>askbox.py</code>:
+    <ul>
+      <li>the entry with grey suggestion text;</li>
+      <li>Right arrow or Tab takes the suggestion, only when the caret is at the end;</li>
+      <li>Enter sends what's typed, or the suggestion when nothing is;</li>
+      <li>Esc cancels.</li>
+    </ul>
+    Doctests for <code>suggestion(recent, key)</code>; the self-test drives the keys.</li>
+  <li><input type="checkbox" disabled> The run opens the box first and reads the question while it's open. The
+    instruction goes into the prompt, and <code>recent</code> keeps it per <code>site_key</code>.</li>
+  <li><input type="checkbox" disabled> The Mac focus path, from M0's result. Commit.</li>
+</ul>
+
+<h3>M4: ask back</h3>
+<ul class="tasks">
+  <li><input type="checkbox" disabled> A reply with a question and no numbers opens the box as a question, with
+    an answer field. Its answer goes back once through <code>cli_prompt(..., exchange=[(q, a)])</code>, and a
+    second question ends the run.</li>
+  <li><input type="checkbox" disabled> Self-test: a stand-in that asks once and then answers. Commit.</li>
+</ul>
+
+<h3>M5: settings and words</h3>
+<ul class="tasks">
+  <li><input type="checkbox" disabled> The Answer it options dialog: Ask with (with Found, Not signed in or Not
+    installed, checked off the Tk thread), About me, Submit, and the privacy line. The Snip tab keeps one button,
+    and the window still fits at 200% on 2560 by 1440.</li>
+  <li><input type="checkbox" disabled> The README and the Snip tab's small print, with no em-dashes. Commit.</li>
+</ul>
+
+<h2 id="verify">Verify and done</h2>
+<ul>
+  <li><strong>Tests:</strong> the unit suite (doctests) is green, and the full self-test is green on Windows and on
+    the Mac, inside its limit.</li>
+  <li><strong>Probes:</strong> <code>answer_cli_probe.py</code> answers survey.html with real Claude and real Codex
+    and agrees with the page every time. Its timings are pasted into the PR, and a question takes under 10 s from
+    Enter to filled with Claude. <code>probe answercli</code> does the same on the Mac.</li>
+  <li><strong>Review:</strong> /dcr runs on the combined tree. The CLI runner (process, environment, input) is the
+    sensitive part.</li>
+  <li><strong>PR:</strong> closes #25, unmerged until Jack says so.</li>
+</ul>
+
+<h2 id="later">Not in this version</h2>
+<ul>
+  <li>Replying to an email: a long answer typed into a reply box outside the area. That needs the reply box found
+    on the page, and longer text. Filed as a follow-up.</li>
+  <li>Filling a whole page or survey in one press: <code>stop_reason</code> still means one question.</li>
+  <li>Grok and other CLIs: the CLI here bills an API key. Added once it has a subscription sign-in.</li>
+  <li>A model picker.</li>
+</ul>
+
+</div>
+</body>
+</html>
