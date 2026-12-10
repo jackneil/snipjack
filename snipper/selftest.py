@@ -14,8 +14,10 @@ Recording, Accessibility) prints NEEDS instead of FAIL, naming it; whether a per
 comes from macOS's own answer when the run starts, never from the check failing. The test never
 asks macOS for a permission.
 """
+import json
 import os
 import re
+import sys
 import threading
 import time
 import tkinter as tk
@@ -35,6 +37,7 @@ TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "past
                 "answer": "ctrl+alt+shift+f2"}
 HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
 OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
+WINDOWS = sys.platform == "win32"
 TIME_LIMIT_S = 900  # measured: a full Windows run took 569 s (2026-12-09), the answer section about 170 of it
 
 
@@ -277,8 +280,98 @@ class Survey:
         return [c for c in made if c["kind"] in ("one", "button")], captcha
 
 
+def cli_standin(kind, reply):
+    """app.asker_hook for a stand-in CLI: the run's own Ask (temp folder, pipes, no window, the
+    reply read the CLI's way, the kill) with a system program in the CLI's place. reply: the JSON
+    answer it gives (a dict), "unreadable" for a reply with no JSON answer, or None for one that
+    takes 30 s, to be stopped. Claude's reply comes on stdout, as a stream-json result event;
+    Codex's in the reply file, written here, as Codex writes it."""
+    system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+
+    def argv(work):
+        if reply is None:
+            return [os.path.join(system, "PING.EXE"), "-n", "31", "127.0.0.1"] if WINDOWS else ["/bin/sleep", "30"]
+        if kind == "codex":
+            path = work / "reply.json"
+            path.write_text("" if reply == "unreadable" else json.dumps(reply), encoding="utf-8")
+        else:
+            event = {"type": "result", "subtype": "success", "is_error": False}
+            if reply != "unreadable":
+                event["structured_output"] = reply
+            path = work / "standin.jsonl"
+            path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+        return [os.path.join(system, "findstr.exe"), "/R", "^", str(path)] if WINDOWS else ["/bin/cat", str(path)]
+    return argv
+
+
 SURVEY_QUESTIONS = {"radio": ("Never", "About once a week", "Every day", "Yes, sometimes several times an hour"),
                     "boxes": ("Slack", "Teams", "Word", "ChatGPT"), "typed": ("Your answer",), "unlabeled": ()}
+
+
+def _question_area(page, window, labels):
+    """An area round one survey.html question: the window's width, from just above its first
+    control (room for the question's words) to just below its last. labels () means the radios
+    with no name."""
+    rects = [c["rect"] for c in page if c["kind"] in ("one", "many", "text")
+             and (c["label"] in labels or (not labels and c["label"] == ""))]
+    return window["rect"][0] + 12, min(r[1] for r in rects) - 45, window["rect"][2] - 40, max(r[3] for r in rects) + 12
+
+
+def _pump_for(root):
+    def pump(seconds, until=lambda: False):
+        end = time.time() + seconds
+        while time.time() < end and not until():
+            root.update()
+            time.sleep(0.02)
+    return pump
+
+
+def cli_on_page(root, app, window, say, backend):
+    """Answer it end to end with the person's real CLI (backend "claude" or "codex") on
+    tests/debugging/survey.html open in window: the app's own run, no chat window. For each of the
+    five steps say gets `<backend> q<n> expected=<what the CLI chose> got=<what the page's tree
+    shows now> ok=<True|False> secs=<press to done>`. Real clicks and keys go into the browser.
+    Returns [(ok, seconds)]."""
+    from . import answer
+    pump = _pump_for(root)
+    plat.activate(window)
+    pump(0.5)
+    page, _captcha = plat.page_controls(window, hold=True)
+    say(f"page: {len(page)} controls")
+    out = []
+    steps = (("radio", SURVEY_QUESTIONS["radio"], False), ("boxes", SURVEY_QUESTIONS["boxes"], False),
+             ("typed", SURVEY_QUESTIONS["typed"], True), ("unlabeled", SURVEY_QUESTIONS["unlabeled"], False),
+             ("submit", SURVEY_QUESTIONS["radio"], True))
+    try:
+        for number, (name, labels, submit) in enumerate(steps, 1):
+            area = _question_area(page, window, labels)
+            app.trace.pop("answer_got", None)
+            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend), source={"kind": "area"},
+                     box=list(area), spot=None, target=None)
+            started = time.monotonic()
+            app.run("answer")
+            pump(60, until=lambda: app.answering is None)
+            seconds = time.monotonic() - started
+            if app.answering is not None:
+                app.answering.stop()
+                pump(1)
+            plat.activate(window)
+            pump(0.4)
+            now, _ = plat.page_controls(window, hold=True)  # the run let go of it: the tree's live only held
+            marks = answer.number_marks(answer.in_area(now, area))
+            got = app.trace.get("answer_got") or {}
+            if got.get("text") is not None:
+                expected, shown = got["text"], next((m["state"] for m in marks if m["kind"] == "text"), None)
+            else:
+                expected = sorted(got.get("numbers") or [])
+                shown = sorted(m["number"] for m in marks if m["kind"] in ("one", "many") and m["state"] is True)
+            ok = bool(got) and expected == shown and "Pressed" not in app.status.get()
+            say(f"{backend} q{number} expected={expected!r} got={shown!r} ok={ok} secs={seconds:.1f}"
+                + ("" if ok else f"  status: {app.status.get()}"))
+            out.append((ok, seconds))
+    finally:
+        plat.release_pages()
+    return out
 
 
 def answer_on_page(root, app, window, say, chat=None):
@@ -305,15 +398,13 @@ def answer_on_page(root, app, window, say, chat=None):
         right = 0
 
         def area_of(labels):
-            rects = [c["rect"] for c in page if c["kind"] in ("one", "many", "text")
-                     and (c["label"] in labels or (not labels and c["label"] == ""))]
-            return window["rect"][0] + 12, min(r[1] for r in rects) - 45, window["rect"][2] - 40, max(
-                r[3] for r in rects) + 12
+            return _question_area(page, window, labels)
 
         def ask(name, labels, reply, submit=False):
             chat.clear()
             chat.reply = reply
-            app.save(answer={"submit": submit}, source={"kind": "area"}, box=list(area_of(labels)))
+            app.save(answer=dict(app.settings()["answer"], submit=submit, backend="chat"), source={"kind": "area"},
+                     box=list(area_of(labels)))
             app.remember_spot(chat.spot())
             app.run("answer")
             pump(60, until=lambda: app.answering is None)
@@ -1535,28 +1626,37 @@ class SelfTest:
         app.confirm = yes
         app.answer_ok.clear()
 
-        def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None):
+        def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None, cli=None,
+                backend="chat"):
             """One press of Answer it on the survey in form, the chat replying with reply(code)
             (chunks; None: no reply); the copy area is area_of() and the paste spot the chat. hook:
-            the page's tree (a Survey method), None for none; prepare() runs before the press."""
+            the page's tree (a Survey method), None for none; prepare() runs before the press.
+            backend "claude" or "codex": a stand-in CLI answers instead (cli_standin's reply cli),
+            with no paste spot set at all."""
             survey.show(form)
             if prepare is not None:
                 prepare()
             chat.clear()
             chat.reply = reply
             app.controls_hook = hook
-            app.save(answer={"submit": submit})
+            app.asker_hook = cli_standin(backend, cli) if backend != "chat" else None
+            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend))
             self.to_front(survey.win)
             pump(0.4)
             app.save(source={"kind": "area"}, box=list(area_of()))
-            self.to_front(chat.win)
-            pump(0.2)
-            app.remember_spot(chat.spot())
+            if backend == "chat":
+                self.to_front(chat.win)
+                pump(0.2)
+                app.remember_spot(chat.spot())
+            else:
+                app.save(spot=None, target=None)
             app.hotkeys.fake("answer")
             pump(3, until=lambda: app.answering is not None)
             seen = {"button": app.answer_button.get()}
-            if before_reply is not None:
-                pump(20, until=lambda: "waiting for the chat" in app.status.get())
+            if before_reply is not None:  # once it waits: for the chat's reply, or on a CLI's call
+                pump(20, until=lambda: "waiting for the chat" in app.status.get() or (
+                    app.answering is not None and app.answering.asking is not None
+                    and app.answering.asking.proc is not None))
                 before_reply()
             pump(45, until=lambda: app.answering is None)
             if app.answering is not None:  # still waiting: stopped here, so the next press starts one
@@ -1675,6 +1775,56 @@ class SelfTest:
                   (survey.entry.get(), survey.submits, app.status.get()), needs=both)
             check("...and the clipboard doesn't keep the typed text",
                   plat.clipboard_text() != "twice a week, more in summer", plat.clipboard_text(), needs=both)
+
+            # a CLI instead of the chat window: a stand-in, answering from the survey's own labels
+            def cli_answer(numbers, words="", text=None):
+                return {"numbers": numbers, "words": words, "text": text, "question": None}
+
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude",
+                cli=cli_answer([2], Survey.CHOICES[1]))
+            check("through a CLI: the stand-in Claude's pick is clicked, with no chat window and no paste spot",
+                  survey.color.get() == "Blue" and chat.pastes == [] and not chat.enters
+                  and app.status.get() == "Picked 2, Blue." and app.settings()["spot"] is None,
+                  (survey.color.get(), chat.pastes, app.status.get()), needs=both)
+            ask("form", None, entry_area, hook=survey.controls, backend="codex",
+                cli=cli_answer([1], text="twice a week, more in summer, and some winters too"))
+            check("...the stand-in Codex's text, read from its reply file, is typed into the box",
+                  survey.entry.get() == "twice a week, more in summer, and some winters too"
+                  and app.status.get().startswith("Typed the answer into 1."),
+                  (survey.entry.get(), app.status.get()), needs=both)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude",
+                cli=cli_answer([2], Survey.CHOICES[0]))
+            check("...a CLI's words that don't fit its number click nothing, and the reason names it",
+                  survey.color.get() == "" and app.status.get().startswith("Claude picked 2 ('Red'), but 2 is 'Blue'"),
+                  (survey.color.get(), app.status.get()), needs=both)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli="unreadable")
+            check("...a reply without its JSON answer clicks nothing and says so",
+                  survey.color.get() == ""
+                  and app.status.get() == "Didn't answer: Claude replied without the JSON answer. Nothing was clicked.",
+                  (survey.color.get(), app.status.get()), needs=both)
+
+            calls = {}
+
+            def stop_mid_call():
+                calls["said"] = app.status.get()
+                call = calls["call"] = app.answering.asking if app.answering is not None else None
+                gone = {}
+                if call is not None:  # when the process itself ends, not when Tk is next free to look
+                    threading.Thread(target=lambda: gone.update(at=(call.proc.wait(), time.monotonic())[1]),
+                                     daemon=True).start()
+                calls["at"] = time.monotonic()
+                app.hotkeys.fake("answer")
+                pump(3, until=lambda: call is None or "at" in gone)
+                calls["took"] = gone.get("at", time.monotonic() + 99) - calls["at"]
+
+            seen = ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=None,
+                       before_reply=stop_mid_call)
+            call = calls.get("call")
+            check("...its shortcut pressed while the CLI thinks kills the call within 2 seconds, and clicks nothing",
+                  call is not None and call.proc.poll() is not None and calls["took"] <= 2.0
+                  and "asking Claude" in calls["said"] and "left_running" not in seen
+                  and app.status.get() == "Stopped answering." and survey.color.get() == "",
+                  (calls, seen, app.status.get(), survey.color.get()), needs=both)
         finally:
             if app.answering is not None:
                 app.answering.stop()
@@ -1682,8 +1832,9 @@ class SelfTest:
             app.answer_ok.clear()
             app.idle = long_idle
             app.controls_hook = None
+            app.asker_hook = None
             app.answer_wait_s = WAIT_S
-            app.save(answer={"submit": False})
+            app.save(answer=dict(app.settings()["answer"], submit=False, backend="auto"))
             chat.clear()
             chat.win.destroy()
             survey.win.destroy()

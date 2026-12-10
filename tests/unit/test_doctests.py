@@ -38,6 +38,10 @@ def test_answer_doctests():
 
 
 @pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
+def test_asker_doctests():
+    _run("snipper.asker")
+
+
 def test_app_doctests():
     _run("snipper.app")
 

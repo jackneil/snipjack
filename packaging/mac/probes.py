@@ -34,6 +34,8 @@ anything from the screen: only app names, window ids, layers, key codes and coun
     chatstandin  answerchrome's stand-in chat, run by answerchrome as a process of its own
     clickkinds   does Chrome's tree follow a click on a check box, with AXEnhancedUserInterface held on and
                  put back off, after another app had the front (takes the mouse)
+    answercli    Answer it through the real Claude Code and Codex CLIs on that page, no chat window
+                 (takes the mouse and keyboard; asks each CLI five times on the person's subscription)
     boxfocus     M0 of #25: does a box opened from the app's hotkey, with Chrome in front, take the keys
                  without a click, per way of bringing it forward (takes the keyboard for a few seconds)
 """
@@ -50,7 +52,7 @@ from snipper import core
 
 PROBES = ("idle", "hotkey", "hotkey-second", "focus", "at", "layout", "keys", "paste", "apps", "launcher", "locked",
           "covered", "pastekinds", "pastekinds2", "pastekinds3", "pasteclean", "notesclean", "pastenotes", "tabs",
-          "survey", "ocrboxes", "pagecontrols", "answerchrome", "chatstandin", "clickkinds", "boxfocus")
+          "survey", "ocrboxes", "pagecontrols", "answerchrome", "chatstandin", "clickkinds", "boxfocus", "answercli")
 PROBE_COMBO = "ctrl+alt+shift+f19"
 MAX_SECONDS = 300
 
@@ -63,7 +65,7 @@ def parse(argv):
     >>> parse(["spy"])  # doctest: +ELLIPSIS
     Traceback (most recent call last):
     ...
-    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome|chatstandin|clickkinds|boxfocus [seconds]
+    ValueError: usage: --probe idle|hotkey|...|tabs|survey|ocrboxes|pagecontrols|answerchrome|chatstandin|clickkinds|boxfocus|answercli [seconds]
     """
     if not argv or argv[0] not in PROBES or len(argv) > 2:
         raise ValueError(f"usage: --probe {'|'.join(PROBES)} [seconds]")
@@ -675,6 +677,51 @@ def probe_answerchrome(say, seconds):
     finally:
         root.destroy()
         standin.kill()
+        subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
+
+
+def probe_answercli(say, seconds):
+    """Answer it through the person's real Claude Code and Codex CLIs (selftest.cli_on_page): the
+    app's own run, in instance 'probe' with a temp data folder, on survey.html in Chrome, no chat
+    window. The CLIs are found the app's way (the login shell's PATH too, since an app opened by
+    `open` gets none). Takes the mouse and keyboard."""
+    import logging
+    import tempfile
+    import tkinter as tk
+
+    from snipper import asker, core, plat
+    from snipper.app import App
+    from snipper.selftest import cli_on_page
+    names = core.instance_names("probe")
+    if not plat.claim_instance(names["mutex"]):
+        say("another probe instance is running")
+        return
+    opened = _survey_window(say)
+    if opened is None:
+        return
+    window, _folder = opened
+    log_file = logging.FileHandler(out_path("answercli").with_suffix(".log"), mode="w", encoding="utf-8")
+    log_file.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    logging.getLogger("snipper").addHandler(log_file)  # the run's own lines: numbers and kinds, no page words
+    logging.getLogger("snipper").setLevel(logging.INFO)
+    root = tk.Tk()
+    root.withdraw()
+    root.tk.call("tk", "scaling", plat.system_dpi() / 72)
+    core.set_mac_words(plat.ui["mac_words"])
+    app = App(root, Path(tempfile.mkdtemp(prefix="snipprobe-")), names, testing=True)
+    try:
+        results = {}
+        for kind in asker.KINDS:
+            found = asker.locate(kind)
+            say(f"{kind}: {found.state} {found.path or ''}")
+            if found.state == "found":
+                results[kind] = cli_on_page(root, app, window, say, kind)
+        for kind, runs in results.items():
+            times = sorted(s for _ok, s in runs)
+            say(f"RESULT {kind}: {sum(ok for ok, _s in runs)} of {len(runs)} ok; median {times[len(times) // 2]:.1f}s, "
+                f"slowest {times[-1]:.1f}s")
+    finally:
+        root.destroy()
         subprocess.run(["kill", str(window["pid"])], capture_output=True, check=False)
 
 
@@ -1424,7 +1471,7 @@ def main(argv, folder=None):
              "pastenotes": lambda s, n: probe_pastekinds(s, n, parts=("notes",)), "tabs": probe_tabs,
              "survey": probe_survey, "ocrboxes": probe_ocrboxes, "pagecontrols": probe_pagecontrols,
              "answerchrome": probe_answerchrome, "clickkinds": probe_clickkinds,
-             "boxfocus": probe_boxfocus}[name](say, seconds)
+             "boxfocus": probe_boxfocus, "answercli": probe_answercli}[name](say, seconds)
         except Exception:
             say("FAILED: " + traceback.format_exc())
             code = 1

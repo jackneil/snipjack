@@ -638,16 +638,54 @@ def default_settings():
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
     ('ctrl+alt+a', 'send', 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"], s["answer"]
-    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False})
+    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False, 'backend': 'auto', 'about': '', 'recent': {}})
     >>> default_settings()["hotkeys"] is s["hotkeys"], default_settings()["paste"]["before"] is s["paste"]["before"]
     (False, False)
+    >>> default_settings()["answer"]["recent"] is s["answer"]["recent"]
+    False
     """
     return {"version": SETTINGS_VERSION, "box": None, "source": {"kind": "area"}, "spot": None, "target": None,
             "paste": default_paste(), "message": "", "hotkeys": dict(DEFAULT_HOTKEYS),
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
             "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
-            "tray_promoted": False, "answer": {"submit": False}}
+            "tray_promoted": False, "answer": {"submit": False, "backend": "auto", "about": "", "recent": {}}}
+
+
+ANSWER_BACKENDS = ("auto", "claude", "codex", "chat")  # auto: Claude if found, else Codex, else the chat window
+ABOUT_MAX = 1000  # characters of the About me note
+RECENT_MAX = 20  # sites whose last instruction is kept
+
+
+def recent_instructions(value):
+    """The answer settings' recent map, {site key: last instruction}, as it may be kept: text keys
+    and values only, the newest RECENT_MAX (the last ones in the map).
+
+    >>> recent_instructions({"chrome|canvas": "Answer it", "x": 5, 7: "y", "": "z"})
+    {'chrome|canvas': 'Answer it'}
+    >>> full = recent_instructions({f"site{i}": f"do {i}" for i in range(25)})
+    >>> len(full), next(iter(full)), list(full)[-1]
+    (20, 'site5', 'site24')
+    >>> recent_instructions("junk"), recent_instructions(None)
+    ({}, {})
+    """
+    if not isinstance(value, dict):
+        return {}
+    kept = [(k, v) for k, v in value.items() if isinstance(k, str) and k and isinstance(v, str)]
+    return dict(kept[-RECENT_MAX:])
+
+
+def remember_instruction(recent, key, instruction):
+    """recent with key's instruction set and moved to the newest end, cut to RECENT_MAX.
+
+    >>> remember_instruction({"a": "1", "b": "2"}, "a", "3")
+    {'b': '2', 'a': '3'}
+    >>> len(remember_instruction({f"s{i}": "x" for i in range(20)}, "new", "y")), "s0" in remember_instruction({f"s{i}": "x" for i in range(20)}, "new", "y")
+    (20, False)
+    """
+    out = {k: v for k, v in recent_instructions(recent).items() if k != key}
+    out[key] = instruction
+    return recent_instructions(out)
 
 
 def _box_list(value):
@@ -799,8 +837,16 @@ def normalize(raw):
     'ctrl+shift+q'
     >>> normalize("junk") == default_settings() == normalize({})
     True
-    >>> [normalize({"version": 3, "answer": a})["answer"] for a in ({"submit": True}, {"submit": "yes"}, "junk")]
-    [{'submit': True}, {'submit': False}, {'submit': False}]
+    >>> [normalize({"version": 3, "answer": a})["answer"]["submit"] for a in ({"submit": True}, {"submit": "yes"}, "junk")]
+    [True, False, False]
+    >>> a = normalize({"version": 3, "answer": {"backend": "codex", "about": "I teach.", "recent": {"chrome|x": "Do it"}}})["answer"]
+    >>> a["backend"], a["about"], a["recent"]
+    ('codex', 'I teach.', {'chrome|x': 'Do it'})
+    >>> a = normalize({"version": 3, "answer": {"backend": "grok", "about": "x" * 1500, "recent": [1]}})["answer"]
+    >>> a["backend"], len(a["about"]), a["recent"]
+    ('auto', 1000, {})
+    >>> normalize({"version": 3, "answer": {"about": 5}})["answer"]["about"]
+    ''
     """
     if not isinstance(raw, dict):
         return default_settings()
@@ -833,7 +879,12 @@ def normalize(raw):
                           installing=updates["installing"] if isinstance(updates.get("installing"), str) else None)
     out["autostart"] = _flag(out["autostart"], False)
     out["tray_promoted"] = _flag(out["tray_promoted"], False)
-    out["answer"] = dict(out["answer"], submit=_flag(out["answer"].get("submit"), False))
+    answer = out["answer"]
+    about = answer.get("about")
+    out["answer"] = dict(answer, submit=_flag(answer.get("submit"), False),
+                         backend=answer.get("backend") if answer.get("backend") in ANSWER_BACKENDS else "auto",
+                         about=about[:ABOUT_MAX] if isinstance(about, str) else "",
+                         recent=recent_instructions(answer.get("recent")))
     return out
 
 

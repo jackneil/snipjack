@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import certifi
 from PIL import Image, ImageTk
 
-from . import APP_NAME, REPO, __version__, core, plat, ui
+from . import APP_NAME, REPO, __version__, asker, core, plat, ui
 from . import update as updater
 from .answering import WAIT_S as ANSWER_WAIT_S, AnswerRun
 
@@ -149,6 +149,7 @@ class App:
         self.answer_button = tk.StringVar(master=root, value=core.ACTION_NAMES["answer"])
         self.answer_submit_var = tk.BooleanVar(master=root)
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
+        self.asker_hook = None  # the self-test's stand-in for a CLI: its work folder -> the command run in its place
         self.answer_wait_s = ANSWER_WAIT_S  # how long the chat gets to answer; the self-test shortens it
         self.watch_text = tk.StringVar(master=root, value="")
         self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent", "max_sends")}
@@ -1502,6 +1503,23 @@ class App:
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
         self.answering.start()
+
+    def answer_backend(self):
+        """(kind, path): the CLI Answer it asks, from the setting ("auto": Claude if it's here, else
+        Codex), or ("chat", None) for the chat window. A CLI chosen by name but not found comes back
+        with path None (the run says so); with the self-test's stand-in, the chosen kind needs none."""
+        chosen = self.settings()["answer"]["backend"]
+        if chosen in asker.KINDS:
+            if self.asker_hook is not None:
+                return chosen, None
+            found = asker.locate(chosen)
+            return chosen, found.path if found.state == "found" else None
+        if chosen == "auto" and self.asker_hook is None:
+            for kind in asker.KINDS:
+                found = asker.locate(kind)
+                if found.state == "found":
+                    return kind, found.path
+        return "chat", None
 
     def save_answer_options(self):
         """Save the Snip tab's "Answer it presses Submit after"."""

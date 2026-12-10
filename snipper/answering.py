@@ -13,8 +13,14 @@ back, check it's still what was sent, act with real clicks (and a paste for type
 checked just before it goes, read it again to confirm, and press Submit only when that's on and
 the tree found exactly one.
 
-The log gets what happened and why in numbers and kinds, never the page's words or the chat's.
+With a CLI to ask (Claude Code or Codex, asker.py), there is no chat window: the numbered picture
+and the prompt go to the CLI on a worker thread, and its JSON reply is the answer, checked and acted
+on the same way from there (chosen). Stopping the run kills the call.
+
+The log gets what happened and why in numbers and kinds, never the page's words or the chat's, nor
+the instruction, the About me note or the CLI's reply.
 """
+import io
 import logging
 import sys
 import threading
@@ -23,7 +29,7 @@ import traceback
 
 from PIL import Image
 
-from . import answer, core, plat
+from . import answer, asker, core, plat
 
 log = logging.getLogger("snipper")
 
@@ -64,6 +70,10 @@ class AnswerRun:
         self.fresh, self.picked, self.clear, self.steps, self.done_steps = [], [], [], [], []
         self.near_before = self.back = self.acting_since = self.quiet_by = self.read_at = None
         self.typed = False
+        self.backend, self.exe = "chat", None  # or a CLI kind (asker.KINDS) and its path
+        self.asking = self.asked_at = None  # the CLI call under way (asker.Ask), and when it went
+        self.instruction = answer.DEFAULT_INSTRUCTION
+        self.exchange = []  # (question, answer) pairs already asked back
         self.on_sent = lambda pasted: self.guarded(lambda: self.sent_off(pasted))
 
     # -- the plumbing: timers, workers, the end --
@@ -89,11 +99,11 @@ class AnswerRun:
             log.error(traceback.format_exc())
             self.end(self.went_wrong + self.so_far(), alert=True, note="error, traceback above")
 
-    def work(self, read, then):
+    def work(self, read, then, limit=WORK_LIMIT_S, slow="reading the screen took too long"):
         """read() on a worker thread, then then(its result) on the Tk thread; dropped if the run has
         ended by then. What read raises is raised on the Tk thread, where guarded ends the run, and
-        a read that takes past WORK_LIMIT_S ends it too."""
-        got, give_up = {}, time.monotonic() + WORK_LIMIT_S
+        a read that takes past limit seconds ends it too, saying slow."""
+        got, give_up = {}, time.monotonic() + limit
 
         def run():
             try:
@@ -106,7 +116,7 @@ class AnswerRun:
         def poll():
             if worker.is_alive():
                 if time.monotonic() > give_up:
-                    return self.end("Didn't answer: reading the screen took too long." + self.so_far(), alert=True)
+                    return self.end(f"Didn't answer: {slow}." + self.so_far(), alert=True)
                 self.later(POLL_MS, poll)
             elif "error" in got:
                 raise got["error"]
@@ -150,7 +160,8 @@ class AnswerRun:
                 pass
         self.timers.clear()
         app = self.app
-        for undo in (self.end_paste, self.put_cursor_back, self.put_picture_back, lambda _status: plat.release_pages()):
+        for undo in (self.end_ask, self.end_paste, self.put_cursor_back, self.put_picture_back,
+                     lambda _status: plat.release_pages()):
             try:
                 undo(status)
             except Exception:
@@ -176,6 +187,12 @@ class AnswerRun:
         except Exception:
             log.error(traceback.format_exc())
 
+    def end_ask(self, _status):
+        """A CLI call still under way is killed, with everything it started."""
+        ask, self.asking = self.asking, None
+        if ask is not None:
+            ask.kill()
+
     def end_paste(self, status):
         if self.paste_job is not None and not self.paste_job.ended:
             self.app._paste_end(self.paste_job, status)
@@ -199,18 +216,29 @@ class AnswerRun:
             if not granted.get(what, True):
                 return self.end(f"Didn't answer: {core.permission_off(what)}", alert=True)
         picked = app.picked_now()
-        spot, target = app.saved_spot()
         if picked.kind == "screen":
             return self.end("Answer it needs the question's window, or an area around the question, picked as "
                             "what to copy, not a whole screen.", alert=True)
         if picked.why:
             return self.end(f"Didn't answer: {picked.why}", alert=True, note="what it copies can't be copied")
-        if picked.rect is None or spot is None or not target:
-            return self.end("Pick the question as what to copy and the chat as the paste spot first.", alert=True)
+        self.backend, self.exe = app.answer_backend()
+        cli = self.backend != "chat"
+        if cli and self.exe is None and app.asker_hook is None:
+            name = asker.NAMES[self.backend]
+            return self.end(f"Answer it is set to ask {name}, but {name}'s command line tool isn't on this "
+                            "computer. Install it, or pick another in Answer it options.", alert=True,
+                            note=f"{self.backend} not found")
         mine = app.own_windows()
-        self.chat = plat.find_window(target, exclude=mine)
-        if self.chat is None:
-            return self.end(core.not_open_message(target), alert=True, note="the chat window isn't open")
+        if cli:
+            if picked.rect is None:
+                return self.end("Pick the question as what to copy first.", alert=True)
+        else:
+            spot, target = app.saved_spot()
+            if picked.rect is None or spot is None or not target:
+                return self.end("Pick the question as what to copy and the chat as the paste spot first.", alert=True)
+            self.chat = plat.find_window(target, exclude=mine)
+            if self.chat is None:
+                return self.end(core.not_open_message(target), alert=True, note="the chat window isn't open")
         if picked.kind == "window":
             self.question = picked.window
         else:
@@ -219,6 +247,11 @@ class AnswerRun:
             self.fixed = tuple(picked.rect)
         if self.question is None:
             return self.end("No window shows under what it copies.", alert=True)
+        if cli:
+            log.info(f"answer: started, a {picked.kind} pick, asking {self.backend}")
+            self.say("Answer it: reading the question...")
+            self.hide()
+            return self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
         if self.question["id"] == self.chat["id"]:
             return self.end("The chat's window is over what it copies, or holds the question in another tab. Move "
                             "the chat off the question, or put the question in a window of its own.", alert=True)
@@ -359,6 +392,8 @@ class AnswerRun:
     # -- 4: the send --
 
     def send(self):
+        if self.backend != "chat":
+            return self.ask_cli()
         app = self.app
         self.code = answer.make_code()
         self.marked = answer.draw_marks(self.sent, self.marks, self.area[:2], self.scale)
@@ -368,6 +403,46 @@ class AnswerRun:
                   message=answer.message(self.code))
         if app.job is not None and app.job.on_done is self.on_sent:
             self.paste_job = app.job
+
+    def ask_cli(self):
+        """The numbered picture and the prompt to the CLI, on a worker thread (asker.Ask); asked()
+        gets its reply. The call has its own limit (asker.ASK_LIMIT_S); the worker's is longer, so
+        the call's own reason is the one said."""
+        name = asker.NAMES[self.backend]
+        self.marked = answer.draw_marks(self.sent, self.marks, self.area[:2], self.scale)
+        png = io.BytesIO()
+        self.marked.save(png, "PNG")
+        prompt = answer.cli_prompt(self.instruction, self.app.settings()["answer"]["about"], self.exchange)
+        self.asking = asker.Ask(self.backend, self.exe, prompt, png.getvalue(), argv=self.app.asker_hook)
+        self.asked_at = time.monotonic()
+        self.say(f"Answer it: asking {name}..." + self.stop_words())
+        self.work(self.asking.run, self.asked, limit=asker.ASK_LIMIT_S + 10, slow=f"{name} took too long to answer")
+
+    def asked(self, result):
+        """The CLI's reply: an answer goes on to chosen; a failure or a question ends the run."""
+        data, why = result
+        ask, self.asking = self.asking, None
+        name = asker.NAMES[self.backend]
+        seconds = time.monotonic() - (self.asked_at or time.monotonic())
+        model = (ask.model if ask is not None else None) or "its default model"
+        if why:
+            if ask is not None and not ask.started_ok:
+                asker.forget(self.backend)
+            log.info(f"answer: {self.backend} ({model}) gave no answer in {seconds:.1f} s: {why}")
+            hint = f" Run {self.backend} in a terminal once and sign in." if why == "isn't signed in" else ""
+            return self.end(f"Didn't answer: {name} {why}.{hint} Nothing was clicked.", alert=True,
+                            note=f"{self.backend}: {why}")
+        got = answer.from_json(data)
+        if got is None:
+            log.info(f"answer: {self.backend} ({model}) replied in {seconds:.1f} s, but not with an answer it can read")
+            return self.end(f"Didn't answer: {name}'s reply couldn't be read. Nothing was clicked.", alert=True,
+                            note=f"{self.backend}: unreadable reply")
+        if not got["numbers"]:
+            log.info(f"answer: {self.backend} ({model}) asked a question back in {seconds:.1f} s")
+            return self.end(f"{name} asked: {got['question']} Nothing was clicked.", alert=True,
+                            note=f"{self.backend} asked a question back")
+        log.info(f"answer: {self.backend} ({model}) answered in {seconds:.1f} s")
+        self.chosen(got, who=name)
 
     def sent_off(self, _pasted):
         job, self.paste_job = self.paste_job, None
@@ -427,12 +502,20 @@ class AnswerRun:
         got = self.wait.read(pic, parsed)
         if got is None:
             return self.later(GRAB_EVERY_MS, self.tick)
+        self.chosen(got)
+
+    def chosen(self, got, who="The chat"):
+        """A checked answer exists from here on, whoever gave it (the chat window or a CLI): check it
+        against what was numbered, then wait for quiet and bring the question back to check it."""
         self.got = got
-        log.info(f"answer: the chat picked {got['numbers']}{' with text to type' if got['text'] is not None else ''}")
-        why = answer.check(got, self.marks)
+        self.app.trace["answer_got"] = dict(got)  # for the self-test and the probes, never logged
+        log.info(f"answer: {'the chat' if who == 'The chat' else self.backend} picked {got['numbers']}"
+                 f"{' with text to type' if got['text'] is not None else ''}")
+        why = answer.check(got, self.marks, who=who)
         if why:
-            return self.end(why, alert=True, note="the chat's pick didn't fit the numbered choices")
-        self.say(f"Answer it: the chat picked {', '.join(str(n) for n in got['numbers'])}. Checking the question...")
+            return self.end(why, alert=True, note="the pick didn't fit the numbered choices")
+        named = "the chat" if who == "The chat" else who
+        self.say(f"Answer it: {named} picked {', '.join(str(n) for n in got['numbers'])}. Checking the question...")
         self.quiet_by = time.monotonic() + QUIET_WAIT_S
         # still before the question comes forward: keys someone is typing must not land in it
         self.when_quiet(lambda: self.forward(self.recheck))
@@ -474,7 +557,8 @@ class AnswerRun:
         self.read_at = time.monotonic()
         self.area = self.where()
         now = plat.grab(self.area)
-        moved = core.changed_fraction(core.thumbnail(self.sent, SAME_THUMB), core.thumbnail(now, SAME_THUMB))
+        before, after = (answer.without_boxes(img, self.marks, self.area[:2], self.scale) for img in (self.sent, now))
+        moved = core.changed_fraction(core.thumbnail(before, SAME_THUMB), core.thumbnail(after, SAME_THUMB))
         log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE})")
         if moved > SAME_PICTURE:
             return self.end(CHANGED, alert=True, note="the question's picture changed")
