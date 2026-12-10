@@ -53,17 +53,22 @@ jobs:
             Write-Output "::warning::Couldn't check or add the English OCR capability: $_"
           }
 
-      # The image's desktop is 1024 x 768, where the self-test's stand-in chat lands over its survey.
-      # The panel section's 200 percent pictures need the 2560 x 1440 screen its fit check assumes:
-      # on a shorter one the taskbar covers the window's bottom rows.
+      # The image's desktop is 1024 x 768, where the self-test's stand-in chat lands over its survey:
+      # the largest size that takes, checked, not trusted (2560 x 1440 can fail without a word). The
+      # taskbar is hidden, since at 200 percent the window is taller than 1080 and the taskbar would
+      # cover its bottom rows, which then read as blank.
       - name: The desktop it runs on
         shell: pwsh
         run: |
-          try { Set-DisplayResolution -Width 2560 -Height 1440 -Force } catch {
-            Write-Output "::warning::Couldn't set the display to 2560 x 1440: $_"
-            try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Output "::warning::Nor to 1920 x 1080: $_" }
-          }
           Add-Type -AssemblyName System.Windows.Forms
+          foreach ($size in @(@(2560, 1440), @(1920, 1080))) {
+            try { Set-DisplayResolution -Width $size[0] -Height $size[1] -Force -ErrorAction Stop } catch { }
+            Start-Sleep -Seconds 2
+            if ([System.Windows.Forms.SystemInformation]::PrimaryMonitorSize.Width -ge $size[0]) { break }
+            Write-Output "::warning::The display didn't take $($size[0]) x $($size[1])"
+          }
+          Add-Type -Name Tray -Namespace SelfTest -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr FindWindow(string c, string w); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);'
+          [SelfTest.Tray]::ShowWindow([SelfTest.Tray]::FindWindow("Shell_TrayWnd", $null), 0) | Out-Null
           [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName) $($_.Bounds)" }
           "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId), user interactive: $([Environment]::UserInteractive)"
 
