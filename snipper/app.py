@@ -23,6 +23,7 @@ from PIL import Image, ImageTk
 from . import APP_NAME, REPO, __version__, asker, core, plat, ui
 from . import update as updater
 from .answering import WAIT_S as ANSWER_WAIT_S, AnswerRun
+from .orb import Orb
 
 log = logging.getLogger("snipper")
 
@@ -150,6 +151,7 @@ class App:
         self.answer_submit_var = tk.BooleanVar(master=root)
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
         self.asker_hook = None  # the self-test's stand-in for a CLI: its work folder -> the command run in its place
+        self.orb = Orb(root, self.px, lambda: self.answering.stop() if self.answering is not None else None)
         self.answer_wait_s = ANSWER_WAIT_S  # how long the chat gets to answer; the self-test shortens it
         self.watch_text = tk.StringVar(master=root, value="")
         self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent", "max_sends")}
@@ -2215,7 +2217,8 @@ class App:
 
     def own_windows(self):
         """Ids of this app's own windows, which a paste never goes to."""
-        mine = [self.panel, self.capture, self.history_win, self.advanced_win, *self.overlay_tops, *self.shown_tops]
+        mine = [self.panel, self.capture, self.history_win, self.advanced_win, *self.overlay_tops, *self.shown_tops,
+                self.orb.top]
         return {plat.tk_window_id(w) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):

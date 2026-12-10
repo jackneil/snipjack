@@ -124,8 +124,16 @@ class AnswerRun:
                 then(got["value"])
         self.later(POLL_MS, poll)
 
-    def say(self, status):
+    def say(self, status, short=None):
+        """The status line; with a CLI, short (a few words) goes on the orb too."""
         self.app.status.set(status)
+        if short and self.backend != "chat":
+            self.app.orb.say(short)
+
+    def grab(self, rect):
+        """A picture of rect off the screen, with the orb see-through first when it's over rect."""
+        with self.app.orb.hidden(rect):
+            return plat.grab(rect)
 
     def stop_words(self, words="to stop"):
         """" Press Ctrl+Alt+Shift+Q to stop." for the status, or nothing when the shortcut is off."""
@@ -167,6 +175,16 @@ class AnswerRun:
             except Exception:
                 log.error(traceback.format_exc())
         app.answering = None
+        if self.backend != "chat":
+            try:
+                if self.stopped:
+                    app.orb.finish("Stopped", ok=False)
+                elif alert:
+                    app.orb.finish(answer.first_sentence(status), ok=False)
+                else:
+                    app.orb.finish("Done", ok=True)
+            except Exception:
+                log.error(traceback.format_exc())
         try:
             app.answer_button.set(core.ACTION_NAMES["answer"])
             if app.tray is not None:
@@ -249,6 +267,7 @@ class AnswerRun:
             return self.end("No window shows under what it copies.", alert=True)
         if cli:
             log.info(f"answer: started, a {picked.kind} pick, asking {self.backend}")
+            app.orb.show(picked.rect, "Reading the question")
             self.say("Answer it: reading the question...")
             self.hide()
             return self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
@@ -324,7 +343,7 @@ class AnswerRun:
 
     def read_question(self):
         self.area = self.where()
-        img = plat.grab(self.area)
+        img = self.grab(self.area)
         self.scale = img.width / max(1, self.area[2] - self.area[0])
         self.sent = img
         read = self.reader()
@@ -415,7 +434,7 @@ class AnswerRun:
         prompt = answer.cli_prompt(self.instruction, self.app.settings()["answer"]["about"], self.exchange)
         self.asking = asker.Ask(self.backend, self.exe, prompt, png.getvalue(), argv=self.app.asker_hook)
         self.asked_at = time.monotonic()
-        self.say(f"Answer it: asking {name}..." + self.stop_words())
+        self.say(f"Answer it: asking {name}..." + self.stop_words(), short=f"Asking {name}")
         self.work(self.asking.run, self.asked, limit=asker.ASK_LIMIT_S + 10, slow=f"{name} took too long to answer")
 
     def asked(self, result):
@@ -515,7 +534,8 @@ class AnswerRun:
         if why:
             return self.end(why, alert=True, note="the pick didn't fit the numbered choices")
         named = "the chat" if who == "The chat" else who
-        self.say(f"Answer it: {named} picked {', '.join(str(n) for n in got['numbers'])}. Checking the question...")
+        self.say(f"Answer it: {named} picked {', '.join(str(n) for n in got['numbers'])}. Checking the question...",
+                 short="Checking the question")
         self.quiet_by = time.monotonic() + QUIET_WAIT_S
         # still before the question comes forward: keys someone is typing must not land in it
         self.when_quiet(lambda: self.forward(self.recheck))
@@ -556,7 +576,7 @@ class AnswerRun:
     def recheck_picture(self):
         self.read_at = time.monotonic()
         self.area = self.where()
-        now = plat.grab(self.area)
+        now = self.grab(self.area)
         before, after = (answer.without_boxes(img, self.marks, self.area[:2], self.scale) for img in (self.sent, now))
         moved = core.changed_fraction(core.thumbnail(before, SAME_THUMB), core.thumbnail(after, SAME_THUMB))
         log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE})")
@@ -586,6 +606,7 @@ class AnswerRun:
         if plat.foreground_window() != self.question["id"] and not plat.activate(self.question):
             return self.end(f"{core.window_words(self.question)} wouldn't come to the front, so nothing was clicked.",
                             alert=True, note="the question's window wouldn't come to the front")
+        self.say("Answer it: filling in the answer...", short="Filling in")
         by_number = {m["number"]: m for m in self.fresh}
         self.picked = [by_number[n] for n in self.got["numbers"]]
         if any(m["kind"] == "many" for m in self.picked):  # the question's other boxes: clear the checked ones
@@ -618,7 +639,7 @@ class AnswerRun:
         if mark.get("read"):
             near = (mark["rect"][0] - NEAR, mark["rect"][1] - NEAR, mark["rect"][2] + NEAR, mark["rect"][3] + NEAR)
             band = (self.area[0], max(self.area[1], near[1]), self.area[2], min(self.area[3], near[3]))
-            img = plat.grab(self.area)
+            img = self.grab(self.area)
 
             def look_again():
                 return answer.nearest_line(self.lines_in(img, band), mark["label"])
@@ -692,7 +713,7 @@ class AnswerRun:
             log.error(traceback.format_exc())
         if not self.tree:
             before, mark = self.near_before
-            after = self.crop(plat.grab(self.area), self.around(mark))
+            after = self.crop(self.grab(self.area), self.around(mark))
             if core.changed_fraction(core.thumbnail(before, 32), core.thumbnail(after, 32)) == 0:
                 return self.end(f"Clicked {mark['number']}, but nothing changed there. Check it.", alert=True)
             return self.done()

@@ -26,6 +26,7 @@ from datetime import datetime
 from webbrowser import open as webbrowser_open
 
 from . import core, plat, ui
+from .orb import DONE_MS, STOPPED_MS, Orb, overlaps
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "pastekinds", "watch",
             "answer", "history", "settings", "updates", "autostart", "panel")
@@ -1786,6 +1787,10 @@ class SelfTest:
                   survey.color.get() == "Blue" and chat.pastes == [] and not chat.enters
                   and app.status.get() == "Picked 2, Blue." and app.settings()["spot"] is None,
                   (survey.color.get(), chat.pastes, app.status.get()), needs=both)
+            last_words = (app.orb.visible(), app.orb.text, app.orb.state)
+            pump(DONE_MS / 1000 + 0.5, until=lambda: app.orb.top is None)
+            check("...the orb says Done when it's filled in, and is gone a moment later",
+                  last_words == (True, "Done", "done") and app.orb.top is None, (last_words, app.orb.top))
             ask("form", None, entry_area, hook=survey.controls, backend="codex",
                 cli=cli_answer([1], text="twice a week, more in summer, and some winters too"))
             check("...the stand-in Codex's text, read from its reply file, is typed into the box",
@@ -1805,8 +1810,32 @@ class SelfTest:
 
             calls = {}
 
+            def ink_share(img):
+                """How much of a picture is the orb's pill: its exact color (text and title bars under it,
+                dark as they may be, are never that close to it)."""
+                ink = tuple(int(ui.INK[i:i + 2], 16) for i in (1, 3, 5))
+                data = img.convert("RGB").tobytes()
+                pixels = [data[i:i + 3] for i in range(0, len(data), 3)]
+                return sum(1 for p in pixels if max(abs(a - b) for a, b in zip(p, ink)) <= 6) / max(1, len(pixels))
+
+            def look_at_orb():
+                orb, area = app.orb, radio_area()
+                calls["orb"] = (orb.visible(), orb.text, orb.at and not overlaps(orb.at, area))
+                calls["front"] = plat.foreground_window() == plat.tk_window_id(survey.win)
+                if orb.at is not None and self.granted["screen"]:
+                    shown = plat.grab(orb.at)
+                    with orb.hidden(orb.at):
+                        hidden = plat.grab(orb.at)
+                    calls["ink"] = (round(ink_share(shown), 2), round(ink_share(hidden), 3))
+                    if self.shot_path:
+                        hidden.save(self.shot_path.replace(".png", "-orb-hidden.png"))
+                    pad = self.app.px(16)
+                    self.shot("-orb-100", (min(area[0], orb.at[0]) - pad, min(area[1], orb.at[1]) - pad,
+                                           max(area[2], orb.at[2]) + pad, max(area[3], orb.at[3]) + pad))
+
             def stop_mid_call():
                 calls["said"] = app.status.get()
+                look_at_orb()
                 call = calls["call"] = app.answering.asking if app.answering is not None else None
                 gone = {}
                 if call is not None:  # when the process itself ends, not when Tk is next free to look
@@ -1825,6 +1854,41 @@ class SelfTest:
                   and "asking Claude" in calls["said"] and "left_running" not in seen
                   and app.status.get() == "Stopped answering." and survey.color.get() == "",
                   (calls, seen, app.status.get(), survey.color.get()), needs=both)
+            check("...meanwhile the orb says Asking Claude beside the question, off the area, and leaves the "
+                  "question's window in front",
+                  calls.get("orb") == (True, "Asking Claude", True) and calls.get("front"),
+                  (calls.get("orb"), calls.get("front")), needs=both)
+            ink = calls.get("ink", (0, 1))
+            check("...and a copy of the screen made while it's see-through holds none of it",
+                  ink[0] > 0.3 and ink[1] < 0.01, ink, needs=("screen",))
+            stopped_words = (app.orb.visible(), app.orb.text, app.orb.state)
+            pump(STOPPED_MS / 1000 + 0.5, until=lambda: app.orb.top is None)
+            check("...after the stop it says Stopped, then goes",
+                  stopped_words == (True, "Stopped", "stopped") and app.orb.top is None,
+                  (stopped_words, app.orb.top))
+
+            def click_orb():
+                calls["clicked"] = app.orb.canvas is not None
+                if app.orb.canvas is not None:
+                    app.orb.canvas.event_generate("<Button-1>", x=app.orb.px(8), y=app.orb.px(8))
+                pump(2, until=lambda: app.answering is None)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=None,
+                before_reply=click_orb)
+            check("...and a click on the orb stops the run too",
+                  calls.get("clicked") and app.status.get() == "Stopped answering." and survey.color.get() == "",
+                  (calls.get("clicked"), app.status.get(), survey.color.get()), needs=both)
+            if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
+                base = float(self.root.tk.call("tk", "scaling"))
+                self.root.tk.call("tk", "scaling", base * 2)
+                big = Orb(self.root, lambda n: 2 * app.px(n), lambda: None)
+                try:
+                    big.show(radio_area(), "Asking Claude")
+                    pump(0.4)
+                    if big.at is not None:
+                        self.shot("-orb-200", (big.at[0] - 24, big.at[1] - 24, big.at[2] + 24, big.at[3] + 24))
+                finally:
+                    big.close()
+                    self.root.tk.call("tk", "scaling", base)
         finally:
             if app.answering is not None:
                 app.answering.stop()

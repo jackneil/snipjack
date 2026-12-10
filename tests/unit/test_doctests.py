@@ -42,6 +42,10 @@ def test_asker_doctests():
     _run("snipper.asker")
 
 
+def test_orb_doctests():
+    _run("snipper.orb")
+
+
 def test_app_doctests():
     _run("snipper.app")
 
