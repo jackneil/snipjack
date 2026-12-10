@@ -285,11 +285,16 @@ def cli_standin(kind, reply):
     """app.asker_hook for a stand-in CLI: the run's own Ask (temp folder, pipes, no window, the
     reply read the CLI's way, the kill) with a system program in the CLI's place. reply: the JSON
     answer it gives (a dict), "unreadable" for a reply with no JSON answer, or None for one that
-    takes 30 s, to be stopped. Claude's reply comes on stdout, as a stream-json result event;
-    Codex's in the reply file, written here, as Codex writes it."""
+    takes 30 s, to be stopped; a list gives its replies one call at a time (the last one again
+    after that). Claude's reply comes on stdout, as a stream-json result event; Codex's in the
+    reply file, written here, as Codex writes it."""
     system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    replies = list(reply) if isinstance(reply, list) else None
 
     def argv(work):
+        nonlocal reply
+        if replies:
+            reply = replies.pop(0) if len(replies) > 1 else replies[0]
         if reply is None:
             return [os.path.join(system, "PING.EXE"), "-n", "31", "127.0.0.1"] if WINDOWS else ["/bin/sleep", "30"]
         if kind == "codex":
@@ -1972,6 +1977,48 @@ class SelfTest:
                   opened.get("hint") == askbox.CLICK_TO_TYPE and opened.get("entry") == "pick the blue one"
                   and opened.get("selected") and app.trace.get("answer_instruction") == "pick the blue one"
                   and survey.color.get() == "Blue", (opened, app.trace.get("answer_instruction")), needs=both)
+
+            # asking back: one question for the person, then the answer
+            which = {"numbers": [], "words": "", "text": None, "question": "Which color is your favorite?"}
+            back = {}
+
+            def answer_back(box):
+                keys(box, "Return")  # the instruction
+                pump(5, until=lambda: app.answering is None or (
+                    app.answering.box is not None and app.answering.box.top is not None))
+                asking = app.answering.box if app.answering is not None else None
+                back["asked"] = asking is not None
+                if asking is not None:
+                    pump(0.4)
+                    back["question"] = (asking.canvas.itemcget(asking.question_item, "text")
+                                        if asking.question_item is not None else None)
+                    if self.shot_path and self.granted["screen"]:
+                        pad = app.px(16)
+                        self.shot("-askback", (asking.at[0] - pad, asking.at[1] - pad, asking.at[2] + pad,
+                                               asking.at[3] + pad))
+                    keys(asking, *back.get("keys", (("type", "Blue"), "Return")))
+
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=[which, blue],
+                box=answer_back)
+            check("asking back: its one question comes up in the box, and the answer goes back with it, then the "
+                  "page is filled in",
+                  back.get("asked") and back.get("question") == "Which color is your favorite?"
+                  and app.trace.get("answer_exchange") == [("Which color is your favorite?", "Blue")]
+                  and survey.color.get() == "Blue" and app.status.get() == "Picked 2, Blue.",
+                  (back, app.trace.get("answer_exchange"), survey.color.get(), app.status.get()), needs=both)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=[which, which],
+                box=answer_back)
+            check("...a second question ends the run with that question shown, and nothing clicked",
+                  app.status.get() == "Claude asked again: Which color is your favorite? Nothing was clicked."
+                  and survey.color.get() == "" and app.orb.text == "Claude asked again: Which color is your favorite?",
+                  (app.status.get(), survey.color.get(), app.orb.text), needs=both)
+            back["keys"] = ("Escape",)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=[which, blue],
+                box=answer_back)
+            check("...Esc at its question ends the run cleanly, nothing clicked",
+                  app.status.get() == "Didn't answer: stopped at its question. Nothing was clicked."
+                  and survey.color.get() == "" and app.answering is None,
+                  (app.status.get(), survey.color.get()), needs=both)
 
             if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
                 base = float(self.root.tk.call("tk", "scaling"))
