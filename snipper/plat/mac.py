@@ -78,7 +78,7 @@ __all__ = [
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
     "update_target", "prepare_update", "start_update", "withdraw_now",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
-    "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
+    "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "overlay_visible", "event_keysym",
     "remember_front", "return_front",
     "watch_clicks", "front_app", "press_combo",
 ]
@@ -2483,16 +2483,38 @@ def request_permission(what):
 
 
 def overlay_window(top, kind):
-    """Before the first map. "pick": a borderless window that can still take keys (Escape), which
-    an overrideredirect one can't on a Mac; "show": a see-through borderless one. Returns the
-    canvas background color to use (None for "pick")."""
-    if kind == "pick":
+    """Before the first map. "pick" and "card": a borderless window that can still take keys,
+    which an overrideredirect one can't on a Mac; "orb": borderless without activating; "show": a
+    see-through borderless one. Returns the canvas background color to use (None unless "show")."""
+    if kind in ("pick", "card"):
         top.tk.call("::tk::unsupported::MacWindowStyle", "style", top._w, "plain", "none")
         return None
     top.overrideredirect(True)
+    if kind == "orb":
+        return None
     top.attributes("-transparent", True)
     top.configure(bg="systemTransparent")
     return "systemTransparent"
+
+
+def _round_layer(window, radius, border_hex, shadow=False):
+    from AppKit import NSColor
+    from Quartz import CGColorCreateGenericRGB
+    window.setOpaque_(False)
+    window.setBackgroundColor_(NSColor.clearColor())
+    window.setHasShadow_(shadow)
+    view = window.contentView()
+    if view is not None:
+        view.setWantsLayer_(True)
+        layer = view.layer()
+        if layer is not None:
+            layer.setCornerRadius_(float(radius))
+            layer.setMasksToBounds_(True)
+            layer.setBorderWidth_(1.0)
+            r, g, b = (int(border_hex[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+            layer.setBorderColor_(CGColorCreateGenericRGB(r, g, b, 1.0))
+    if shadow:
+        window.invalidateShadow()
 
 
 def overlay_shown(top, screen, kind):
@@ -2510,16 +2532,17 @@ def overlay_shown(top, screen, kind):
                             NSWindowCollectionBehaviorFullScreenAuxiliary)
         window.setLevel_(FLASH_LEVEL)
         window.setHidesOnDeactivate_(False)
-        window.setHasShadow_(False)
         window.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
                                       | NSWindowCollectionBehaviorFullScreenAuxiliary)
         window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
+        _round_layer(window, screen[3] / 2.0, "#555b65", shadow=False)
         window.orderFrontRegardless()
         return
     if kind == "card":
         from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
         window.setLevel_(FLASH_LEVEL)
         window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
+        _round_layer(window, 12.0, "#807d75", shadow=True)
         NSRunningApplication.currentApplication().activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         window.makeKeyAndOrderFront_(None)
         return
@@ -2531,6 +2554,29 @@ def overlay_shown(top, screen, kind):
         from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
         NSRunningApplication.currentApplication().activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         window.makeKeyAndOrderFront_(None)
+
+
+def overlay_visible(top, show):
+    """Take an overlay off screen or put it back without activating the app, ticking the run loop
+    once so screencapture never catches a stale frame."""
+    window = _nswindow(top)
+    if window is None:
+        top.attributes("-alpha", 1.0 if show else 0.0)
+        top.update()
+        return
+    if show:
+        window.setAlphaValue_(1.0)
+        if getattr(top, "_was_key_before_hide", False):
+            top._was_key_before_hide = False
+            window.makeKeyAndOrderFront_(None)
+        else:
+            window.orderFrontRegardless()
+    else:
+        top._was_key_before_hide = bool(window.isKeyWindow())
+        window.setAlphaValue_(0.0)
+        window.orderOut_(None)
+    from Foundation import NSDate, NSRunLoop
+    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.02))
 
 
 def event_keysym(event):

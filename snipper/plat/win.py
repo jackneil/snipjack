@@ -247,7 +247,7 @@ __all__ = [
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
     "update_target", "prepare_update", "start_update", "withdraw_now",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
-    "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
+    "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "overlay_visible", "event_keysym",
     "remember_front", "return_front",
     "watch_clicks",
 ]
@@ -2168,11 +2168,11 @@ def pixel_size(rect):
 
 
 def overlay_window(top, kind):
-    """Make top a borderless window over everything, before it shows; "show" ones are see-through
-    where they're painted the color this returns (and click-through there)."""
+    """Make top a borderless window over everything, before it shows; "show", "orb" and "card" ones
+    are see-through where they're painted the color this returns (and click-through for "show")."""
     top.overrideredirect(True)
     top.attributes("-topmost", True)
-    if kind == "show":
+    if kind in ("show", "orb", "card"):
         key = "#010203"
         top.attributes("-transparentcolor", key)
         return key
@@ -2188,6 +2188,12 @@ def overlay_shown(top, screen, kind):
         own = tk_window_id(top)
         if own is not None:
             activate({"id": own, "pid": os.getpid()}, timeout=0.5)
+
+
+def overlay_visible(top, show):
+    """Hide or show an overlay (the orb, the instruction box) without moving focus."""
+    top.attributes("-alpha", 1.0 if show else 0.0)
+    top.update_idletasks()
 
 
 def event_keysym(event):

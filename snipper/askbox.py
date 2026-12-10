@@ -11,7 +11,6 @@ suggestion, selected, so a click and Enter are all it takes.
 
 The same card asks back (ask()): the CLI's question over an empty field for the person's answer.
 """
-import sys
 import time
 import tkinter as tk
 from contextlib import contextmanager
@@ -88,19 +87,15 @@ class AskBox:
         top = self.top = tk.Toplevel(self.root)
         top.withdraw()
         top.title("SnipJack: what to do")
-        plat.overlay_window(top, "pick")  # borderless, and still able to take the keys on a Mac
-        if sys.platform == "darwin":  # see-through round the card's corners
-            key = "systemTransparent"
-            top.attributes("-transparent", True)
-            top.configure(bg=key)
-        else:
-            key = "#010203"
-            top.attributes("-transparentcolor", key)
+        key = plat.overlay_window(top, "card")
+        bg = key or ui.FACE
+        if key is None:
+            top.configure(bg=bg)
         words = tkfont.Font(root=self.root, family=plat.ui["font"], size=plat.ui["text_size"] + 1)
         small = tkfont.Font(root=self.root, family=plat.ui["font"], size=plat.ui["small_size"])
         pad, radius = px(12), px(12)
         width = px(WIDTH)
-        canvas = tk.Canvas(top, bg=key, highlightthickness=0, bd=0)
+        canvas = tk.Canvas(top, bg=bg, highlightthickness=0, bd=0)
         canvas.pack(fill="both", expand=True)
         y = pad
         self.question_item = None
@@ -118,15 +113,18 @@ class AskBox:
                                   anchor="nw", fill=ui.MUTED, font=small, width=width - 2 * pad)
         height = canvas.bbox(hint)[3] + pad
         self.hint, self.canvas, self.entry = hint, canvas, entry
-        card = Image.new("RGBA", (width * 4, height * 4), (0, 0, 0, 0))
-        ImageDraw.Draw(card).rounded_rectangle((0, 0, width * 4 - 1, height * 4 - 1), radius=radius * 4,
-                                               fill=ui.FACE, outline=ui.EDGE, width=4)
-        card = card.resize((width, height), Image.LANCZOS)
-        if key.startswith("#"):
-            card = Image.alpha_composite(Image.new("RGBA", card.size, key), card)
-        self.images = [ImageTk.PhotoImage(card, master=self.root)]
-        canvas.create_image(0, 0, image=self.images[0], anchor="nw")
-        canvas.tag_lower(canvas.find_all()[-1])
+        if key is not None:
+            card = Image.new("RGBA", (width * 4, height * 4), (0, 0, 0, 0))
+            ImageDraw.Draw(card).rounded_rectangle((0, 0, width * 4 - 1, height * 4 - 1), radius=radius * 4,
+                                                   fill=ui.FACE, outline=ui.EDGE, width=4)
+            card = card.resize((width, height), Image.LANCZOS)
+            if key.startswith("#"):
+                card = Image.alpha_composite(Image.new("RGBA", card.size, key), card)
+            self.images = [ImageTk.PhotoImage(card, master=self.root)]
+            canvas.create_image(0, 0, image=self.images[0], anchor="nw")
+            canvas.tag_lower(canvas.find_all()[-1])
+        else:
+            self.images = []
         canvas.configure(width=width, height=height)
         # the grey suggestion: a label over the entry, just after what's typed
         self.ghost_label = tk.Label(entry, text="", bg=ui.FIELD, fg=ui.MUTED, font=words, bd=0, padx=0, pady=0)
@@ -163,13 +161,12 @@ class AskBox:
             yield
             return
         try:
-            top.attributes("-alpha", 0.0)
-            top.update_idletasks()
+            plat.overlay_visible(top, False)
             time.sleep(HIDE_S)
             yield
         finally:
             if self.top is top and top.winfo_exists():
-                top.attributes("-alpha", 1.0)
+                plat.overlay_visible(top, True)
 
     def has_keys(self):
         try:

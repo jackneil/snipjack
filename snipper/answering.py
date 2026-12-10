@@ -296,7 +296,7 @@ class AnswerRun:
         if cli:  # keys up, question in front and captured active, then the box opens while controls are read
             log.info(f"answer: started, a {picked.kind} pick, asking {self.backend}")
             self.site = answer.site_key(self.question)
-            if self.hide():
+            if self.hide(orb=True):
                 return self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
             return self.keys_up(time.monotonic() + KEYS_UP_S)
         if self.question["id"] == self.chat["id"]:
@@ -315,7 +315,7 @@ class AnswerRun:
             return
         log.info(f"answer: started, a {picked.kind} pick, the chat {'known' if known else 'confirmed'}")
         self.say("Answer it: reading the question...")
-        self.hide()
+        self.hide(orb=True)
         self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
 
     def ask_what(self):
@@ -345,11 +345,14 @@ class AnswerRun:
             if not was_open and app.panel.winfo_exists() and not self.ended:
                 plat.withdraw_now(app.panel)
 
-    def hide(self):
+    def hide(self, orb=False):
         """This app's windows out of the way of the question (they come back at the end).
         True if any window or card was actually taken down."""
         app = self.app
         hid = bool(app._clear_cards())
+        if orb and app.orb.top is not None:
+            app.orb.close()
+            hid = True
         for win in (app.panel, *app.side_windows()):
             if win is not None and win.winfo_exists() and win.state() == "normal":
                 plat.withdraw_now(win)
