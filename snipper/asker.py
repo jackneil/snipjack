@@ -59,6 +59,9 @@ NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: no console flashes up on Windows
 SHIMS = (".cmd", ".bat", ".ps1")  # npm's Windows launchers: they need a shell, so they're never run
 REFUSED_MODEL = "refused the model"
 WINDOWS = sys.platform == "win32"
+MAC_EXTRA_PATH = ("/opt/homebrew/bin", "/usr/local/bin")
+_shell_path_cache = None
+_shell_path_lock = threading.Lock()
 
 
 class Found(NamedTuple):
@@ -229,10 +232,23 @@ def read_sign_in(kind, code, out):
 
 def signed_in(kind, exe, run=subprocess.run):
     """read_sign_in for the CLI at exe, run here with the scrubbed environment and no window; None
-    when it can't be run or doesn't answer in time. Slow: call it off the Tk thread."""
+    when it can't be run or doesn't answer in time. Slow: call it off the Tk thread.
+
+    >>> seen = {}
+    >>> class FakeDone:
+    ...     returncode, stdout, stderr = 0, '{"loggedIn": true, "authMethod": "claude.ai"}', ""
+    >>> def fake_run(*a, **k):
+    ...     seen.update(k["env"])
+    ...     return FakeDone()
+    >>> signed_in("claude", "/opt/cli/claude", run=fake_run)
+    True
+    >>> any(k.upper() == "PATH" and "/opt/cli" in v for k, v in seen.items())
+    True
+    """
     try:
         done = run(sign_in_command(kind, exe), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                   timeout=SIGN_IN_LIMIT_S, check=False, stdin=subprocess.DEVNULL, env=child_env(os.environ),
+                   timeout=SIGN_IN_LIMIT_S, check=False, stdin=subprocess.DEVNULL,
+                   env=_env_for(exe, live=(run is subprocess.run)),
                    cwd=tempfile.gettempdir(), creationflags=NO_WINDOW if WINDOWS else 0)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
@@ -413,10 +429,16 @@ def codex_features(exe, run=subprocess.run):
     can't say (a list without shell_tool is one it can't read), and then Codex isn't asked: only
     those of CODEX_TOOLS it knows can be switched off.
 
+    >>> seen = {}
     >>> class Done:
     ...     returncode, stdout = 0, "apps  stable  true\\nshell_tool  stable  true\\nmemories  stable  false\\n"
-    >>> sorted(codex_features("/x/codex", run=lambda *a, **k: Done()))
+    >>> def fake_run(*a, **k):
+    ...     seen.update(k["env"])
+    ...     return Done()
+    >>> sorted(codex_features("/opt/cx/codex", run=fake_run))
     ['apps', 'memories', 'shell_tool']
+    >>> any(k.upper() == "PATH" and "/opt/cx" in v for k, v in seen.items())
+    True
     >>> class Odd:
     ...     returncode, stdout = 0, "| Feature | State |\\n"
     >>> codex_features("/y/codex", run=lambda *a, **k: Odd())
@@ -426,7 +448,8 @@ def codex_features(exe, run=subprocess.run):
         return _features[exe]
     try:
         done = run([exe, "features", "list"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                   timeout=SIGN_IN_LIMIT_S, check=False, stdin=subprocess.DEVNULL, env=child_env(os.environ),
+                   timeout=SIGN_IN_LIMIT_S, check=False, stdin=subprocess.DEVNULL,
+                   env=_env_for(exe, live=(run is subprocess.run)),
                    cwd=tempfile.gettempdir(), creationflags=NO_WINDOW if WINDOWS else 0)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return ()
@@ -472,6 +495,88 @@ def child_env(env):
     {'PATH': '/bin', 'HOME': '/h', 'OPENAI_ORG': 'o'}
     """
     return {key: value for key, value in env.items() if key.upper() not in SCRUBBED}
+
+
+def _parse_shell_path(stdout):
+    """The colon-separated entries of PATH= printed by /usr/bin/env after SNIPJACK_PATH_START,
+    ignoring shell banners before it and relative entries such as '.'.
+
+    >>> _parse_shell_path("welcome!\\nPATH=/ignored\\nSNIPJACK_PATH_START\\nHOME=/u\\nPATH=/opt/homebrew/bin:/usr/bin:.:/opt/homebrew/bin\\n")
+    ('/opt/homebrew/bin', '/usr/bin')
+    >>> _parse_shell_path("nothing here")
+    ()
+    """
+    lines = (stdout or "").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == "SNIPJACK_PATH_START"]
+    if not starts:
+        return ()
+    path_lines = [line for line in lines[starts[-1] + 1:] if line.startswith("PATH=")]
+    if not path_lines:
+        return ()
+    seen, out = set(), []
+    for entry in path_lines[-1][len("PATH="):].split(":"):
+        if entry.startswith("/") and entry not in seen:
+            seen.add(entry)
+            out.append(entry)
+    return tuple(out)
+
+
+def _mac_shell_path(run=subprocess.run):
+    """The user's login-shell PATH on macOS, cached for the session (GUI apps get only system bins)."""
+    global _shell_path_cache
+    with _shell_path_lock:
+        if _shell_path_cache is not None:
+            return _shell_path_cache
+    shell = os.environ.get("SHELL") or "/bin/zsh"
+    try:
+        done = run([shell, "-lc", "echo SNIPJACK_PATH_START; /usr/bin/env"], capture_output=True, text=True,
+                   timeout=5, check=False, stdin=subprocess.DEVNULL, env=child_env(os.environ))
+        found = _parse_shell_path(done.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        found = ()
+    with _shell_path_lock:
+        if _shell_path_cache is None:
+            _shell_path_cache = found
+        return _shell_path_cache
+
+
+def cli_env(env, exe=None, platform=sys.platform, extra_path=()):
+    """child_env(env) with exe's folder (and on a Mac, extra_path and MAC_EXTRA_PATH) on PATH,
+    preserving Windows' case-insensitive Path key without adding a duplicate PATH.
+
+    >>> out = cli_env({"Path": "C:\\\\Windows\\\\System32", "OPENAI_API_KEY": "k"},
+    ...               exe="C:\\\\Users\\\\a\\\\.local\\\\bin\\\\claude.exe", platform="win32")
+    >>> "OPENAI_API_KEY" not in out and "PATH" not in out, out["Path"].split(";")
+    (True, ['C:\\\\Users\\\\a\\\\.local\\\\bin', 'C:\\\\Windows\\\\System32'])
+    >>> mac = cli_env({"PATH": "/usr/bin:/bin", "ANTHROPIC_API_KEY": "k"},
+    ...               exe="/Users/a/.npm-global/bin/codex", platform="darwin",
+    ...               extra_path=("/Users/a/.nvm/versions/node/v22/bin", "/usr/bin"))
+    >>> "ANTHROPIC_API_KEY" not in mac, mac["PATH"].split(":")
+    (True, ['/Users/a/.npm-global/bin', '/usr/bin', '/bin', '/Users/a/.nvm/versions/node/v22/bin', '/opt/homebrew/bin', '/usr/local/bin'])
+    """
+    out = child_env(env)
+    path_key = next((key for key in out if key.upper() == "PATH"), "PATH")
+    sep = ";" if platform == "win32" else ":"
+    parent = (ntpath if platform == "win32" else posixpath).dirname(str(exe)) if exe else ""
+    candidates = ([parent] if parent else []) + out.get(path_key, "").split(sep) + list(extra_path)
+    if platform == "darwin":
+        candidates += list(MAC_EXTRA_PATH)
+    seen, merged = set(), []
+    for entry in candidates:
+        if not entry:
+            continue
+        key = entry.lower() if platform == "win32" else entry
+        if key not in seen:
+            seen.add(key)
+            merged.append(entry)
+    if merged:
+        out[path_key] = sep.join(merged)
+    return out
+
+
+def _env_for(exe, live=True):
+    extra = _mac_shell_path() if (sys.platform == "darwin" and live) else ()
+    return cli_env(os.environ, exe, extra_path=extra)
 
 
 def command(kind, exe, work, picture, schema, model, features=()):
@@ -736,7 +841,6 @@ class Ask:
         self.kind, self.exe, self.prompt, self.png = kind, exe, prompt, png
         self.model = MODELS.get(kind)
         self.limit, self.argv = limit, argv
-        self.env = child_env(os.environ)
         self.proc = None
         self.job = None  # Windows: the job object the CLI runs in
         self.killed = False
@@ -778,9 +882,7 @@ class Ask:
         argv = self.argv(work) if self.argv is not None else command(
             self.kind, self.exe, work, picture, answer.SCHEMA, model,
             codex_features(self.exe) if self.kind == "codex" else ())
-        env = dict(self.env)
-        if self.exe:  # an npm CLI is a node script: let it find the node beside it
-            env["PATH"] = str(Path(self.exe).parent) + os.pathsep + env.get("PATH", "")
+        env = _env_for(self.exe, live=(self.argv is None))
         if self.killed:
             return None, "stopped"
         try:

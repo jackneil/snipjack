@@ -182,7 +182,9 @@ class AnswerRun:
                 pass
         self.timers.clear()
         app = self.app
-        for undo in (self.end_ask, self.end_paste, self.put_cursor_back, self.put_picture_back,
+        showing_panel = alert or (app.panel in self.hidden and self.stopped)
+        for undo in (lambda s: self.end_ask(s, restore_front=not showing_panel),
+                     self.end_paste, self.put_cursor_back, self.put_picture_back,
                      lambda _status: plat.release_pages()):
             try:
                 undo(status)
@@ -219,11 +221,11 @@ class AnswerRun:
         except Exception:
             log.error(traceback.format_exc())
 
-    def end_ask(self, _status):
+    def end_ask(self, _status, restore_front=False):
         """A CLI call still under way is killed, with everything it started; an open box goes."""
         box, self.box = self.box, None
         if box is not None:
-            box.close()
+            box.close(restore_front=restore_front)
         ask, self.asking = self.asking, None
         if ask is not None:
             ask.kill()
@@ -291,11 +293,12 @@ class AnswerRun:
             self.fixed = tuple(picked.rect)
         if self.question is None:
             return self.end("No window shows under what it copies.", alert=True, note="no window under what it copies")
-        if cli:  # the question in front, then the box asks what to do while the question is read
+        if cli:  # keys up, question in front and captured active, then the box opens while controls are read
             log.info(f"answer: started, a {picked.kind} pick, asking {self.backend}")
             self.site = answer.site_key(self.question)
-            self.hide()
-            return self.forward(self.ask_what)
+            if self.hide():
+                return self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
+            return self.keys_up(time.monotonic() + KEYS_UP_S)
         if self.question["id"] == self.chat["id"]:
             return self.end("The chat's window is over what it copies, or holds the question in another tab. Move "
                             "the chat off the question, or put the question in a window of its own.", alert=True, note="the chat is over the question")
@@ -316,15 +319,14 @@ class AnswerRun:
         self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
 
     def ask_what(self):
-        """The instruction box by the question, the grey words this site's last; the question is
-        read meanwhile (with the box see-through, so it isn't in the picture)."""
+        """The instruction box by the question, the grey words this site's last; the question was
+        grabbed while in front and is read meanwhile."""
         app = self.app
         offered = askbox.suggestion(app.settings()["answer"]["recent"], self.site)
         self.box = askbox.AskBox(app.root, app.px, lambda text: self.guarded(lambda: self.instructed(text)),
                                  lambda: self.guarded(self.cancelled))
-        self.box.open(self.where(), offered)
+        self.box.open(self.area, offered)
         self.say("Answer it: what should it do? Enter asks." + self.stop_words("to stop"))
-        self.later(HIDE_MS, self.read_question)
 
     def ask_to_send(self):
         """Ask before sending to a paste spot that isn't a chat SnipJack knows. The press came from
@@ -344,14 +346,17 @@ class AnswerRun:
                 plat.withdraw_now(app.panel)
 
     def hide(self):
-        """This app's windows out of the way of the question (they come back at the end)."""
+        """This app's windows out of the way of the question (they come back at the end).
+        True if any window or card was actually taken down."""
         app = self.app
-        app._clear_cards()
+        hid = bool(app._clear_cards())
         for win in (app.panel, *app.side_windows()):
             if win is not None and win.winfo_exists() and win.state() == "normal":
                 plat.withdraw_now(win)
+                hid = True
                 if win not in self.hidden:
                     self.hidden.append(win)
+        return hid
 
     def keys_up(self, give_up):
         if plat.modifiers_down() or plat.buttons_down():  # the shortcut's own keys are probably still held
@@ -363,10 +368,11 @@ class AnswerRun:
     def forward(self, then):
         """The question's window to the front, then(), once it has drawn. A browser builds its
         page's tree only for a window that has been in front (measured on Chrome)."""
+        already = plat.foreground_window() == self.question["id"]
         if not plat.activate(self.question):
             return self.end(f"Didn't answer: {core.window_words(self.question)} wouldn't come to the front.",
                             alert=True, note="the question's window wouldn't come to the front")
-        self.later(DRAW_MS, then)
+        self.later(0 if already else DRAW_MS, then)
 
     # -- 2, 3: the question's controls, and the stops --
 
@@ -384,6 +390,8 @@ class AnswerRun:
         self.sent = img
         read = self.reader()
         self.work(lambda: self.look(img, read), self.looked)
+        if self.backend != "chat":
+            self.ask_what()
 
     def reader(self):
         """What the worker calls for (controls, captcha) of the question's page: plat.page_controls,
@@ -391,7 +399,7 @@ class AnswerRun:
         widgets."""
         question = self.question
         if self.app.controls_hook is None:  # held live for the run's reads; end() lets go
-            return lambda: plat.page_controls(question, hold=True)
+            return lambda: plat.page_controls(question, hold=True, cancel=lambda: self.ended)
         found = self.app.controls_hook(question)
         return lambda: found
 
@@ -457,6 +465,7 @@ class AnswerRun:
         settings = self.app.settings()["answer"]
         self.app.save(answer=dict(settings, recent=core.remember_instruction(settings["recent"], self.site, text)))
         self.app.orb.show(self.where(), "Reading the question")
+        plat.activate(self.question, timeout=0.5)
         if self.read_done:
             self.ask_cli()
         else:
@@ -548,6 +557,7 @@ class AnswerRun:
         self.box = None
         self.exchange.append((question, reply))
         self.app.orb.show(self.where(), f"Asking {asker.NAMES[self.backend]}")
+        plat.activate(self.question, timeout=0.5)
         self.ask_cli()
 
     def cancelled_back(self):
@@ -661,8 +671,7 @@ class AnswerRun:
             return self.end("The question's window changed while it was being answered (another page or tab). "
                             "Nothing was clicked.", alert=True, note="the question's window changed")
         self.question = live
-        self.hide()
-        self.later(HIDE_MS, self.recheck_picture)
+        self.later(HIDE_MS if self.hide() else 0, self.recheck_picture)
 
     def recheck_picture(self):
         self.read_at = time.monotonic()
@@ -699,7 +708,7 @@ class AnswerRun:
                             alert=True, note="the question's window wouldn't come to the front")
         self.say("Answer it: filling in the answer...", short="Filling in")
         by_number = {m["number"]: m for m in self.fresh}
-        self.picked = [by_number[n] for n in self.got["numbers"]]
+        self.picked = [by_number[n] for n in dict.fromkeys(self.got["numbers"])]
         if any(m["kind"] == "many" for m in self.picked):  # the question's other boxes: clear the checked ones
             self.clear = [m for m in self.fresh if m["kind"] == "many" and m.get("state") is True
                           and m["number"] not in self.got["numbers"]]

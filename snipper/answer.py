@@ -10,6 +10,7 @@ import difflib
 import json
 import random
 import re
+import unicodedata
 
 ALPHABET = "acdefhkmnprtwxy34679"  # no 0/o, 1/l/i, 2/z, 5/s, 8/b, g/9 pairs: letters OCR mixes up
 MAX_MARKS = 30
@@ -344,8 +345,14 @@ def parse_reply(lines, code, boxes=(), count=None):
     return found
 
 
+def _exact(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def _norm(text):
-    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+    clean = _exact(text)
+    words = " ".join(re.findall(r"[^\W_]+", clean))
+    return words or clean
 
 
 def _fit(words, label):
@@ -371,9 +378,40 @@ def best_match(words, marks):
     ('Somewhat disagree', 'Very satisfied')
     >>> best_match("Somewhat", likert), best_match("Maybe", likert), best_match("very disatisfied", likert)
     (None, None, None)
+    >>> mk = lambda *ls: number_marks([{"kind": "one", "label": l, "rect": (0, 20 * i, 9, 20 * i + 9)}
+    ...                                for i, l in enumerate(ls)])
+    >>> dates = mk("Monday, December 14, 2026 at 9:00 AM", "Monday, December 21, 2026 at 9:00 AM")
+    >>> best_match("Monday, December 14, 2026 at 9:00 AM", dates)["number"]
+    1
+    >>> long_opts = mk("Always send a confirmation receipt to the billing email address first",
+    ...                "Always send a confirmation receipt to the primary admin email address first")
+    >>> best_match("Always send a confirmation receipt to the billing email", long_opts)["number"]
+    1
+    >>> best_match("いいえ", mk("はい", "いいえ"))["number"], best_match("Sí", mk("Sí", "No"))["number"]
+    (2, 1)
+    >>> signs = mk("+1", "-1")
+    >>> best_match("+1", signs)["number"], best_match("-1", signs)["number"], best_match("1", signs)
+    (1, 2, None)
+    >>> best_match("$$", mk("$", "$$", "$$$"))["number"], best_match("C++", mk("C++", "C#"))["number"]
+    (2, 1)
+    >>> best_match("Yes", mk("Yes", "Yes"))
     """
+    raw, said = _exact(words), _norm(words)
+    if not marks or not raw:
+        return None
+    exact = [m for m in marks if _exact(m["label"]) == raw]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+    norm_exact = [m for m in marks if _norm(m["label"]) == said]
+    if norm_exact:
+        return norm_exact[0] if len(norm_exact) == 1 else None
+    if len(said.split()) >= 4:
+        normed = [(m, _norm(m["label"])) for m in marks]
+        starts = [m for m, label in normed if label.startswith(said + " ")]
+        other = [m for m, label in normed if label.startswith(said) and not label.startswith(said + " ")]
+        if len(starts) == 1 and not other:
+            return starts[0]
     scored = sorted(((_fit(words, m["label"]), m["number"]) for m in marks), reverse=True)
-    said = _norm(words)
     if not scored or not said:
         return None
     top, number = scored[0]
@@ -438,6 +476,8 @@ def check(answer, marks, who="The chat"):
     True
     >>> check({"numbers": [1, 3], "words": "Red", "text": None}, boxes)
     'The chat picked 1 and 3 but named 1 choice. Nothing was clicked.'
+    >>> check({"numbers": [3, 3], "words": "Blue, Blue", "text": None}, boxes)
+    'The chat picked 3 and 3, naming a number more than once. Nothing was clicked.'
     >>> often = number_marks([{"kind": "many", "label": c, "rect": (0, 20 * i, 9, 20 * i + 9)}
     ...                       for i, c in enumerate(("Yes, sometimes", "No", "Never"))])
     >>> check({"numbers": [1, 2], "words": "Yes, sometimes, No", "text": None}, often) is None
@@ -453,6 +493,8 @@ def check(answer, marks, who="The chat"):
     missing = [n for n in answer["numbers"] if n not in by_number]
     if missing:
         return f"{who} picked {_numbers(missing)}, but there are only {len(marks)} numbers."
+    if len(set(answer["numbers"])) != len(answer["numbers"]):
+        return f"{who} picked {_numbers(answer['numbers'])}, naming a number more than once. Nothing was clicked."
     picked = [by_number[n] for n in answer["numbers"]]
     if answer["text"] is not None:
         if len(picked) != 1 or picked[0]["kind"] != "text":
@@ -598,7 +640,7 @@ def ocr_marks(lines):
     return number_marks([{"kind": "one", "label": clean_label(text), "rect": (left, top, right, bottom),
                           "group": None, "state": None, "read": True}
                          for left, top, right, bottom, text in lines
-                         if re.search(r"[A-Za-z0-9]", text) and _norm(clean_label(text)) not in ACTION_WORDS])
+                         if re.search(r"[^\W_]", text) and _norm(clean_label(text)) not in ACTION_WORDS])
 
 
 def captcha_in(captcha, area):

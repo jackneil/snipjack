@@ -11,7 +11,6 @@ suggestion, selected, so a click and Enter are all it takes.
 
 The same card asks back (ask()): the CLI's question over an empty field for the person's answer.
 """
-import os
 import sys
 import time
 import tkinter as tk
@@ -80,6 +79,7 @@ class AskBox:
         self.click_to_type = False
         self.checking = None
         self.at = None
+        self.front = None
 
     def open(self, area, offered, question=None):
         """Up by area, offering offered (grey); question: the CLI's question, for an ask-back."""
@@ -89,7 +89,6 @@ class AskBox:
         top.withdraw()
         top.title("SnipJack: what to do")
         plat.overlay_window(top, "pick")  # borderless, and still able to take the keys on a Mac
-        top.attributes("-topmost", True)
         if sys.platform == "darwin":  # see-through round the card's corners
             key = "systemTransparent"
             top.attributes("-transparent", True)
@@ -143,12 +142,10 @@ class AskBox:
         x, y0 = place(area, screen_of(area, monitors), (width, height))
         self.at = (x, y0, x + width, y0 + height)
         top.geometry(f"{width}x{height}+{x}+{y0}")
+        self.front = plat.remember_front()
         top.deiconify()
         top.lift()
-        top.update_idletasks()
-        own = plat.tk_window_id(top)
-        if own is not None:
-            plat.activate({"id": own, "pid": os.getpid()}, timeout=0.5)
+        plat.overlay_shown(top, (x, y0, width, height), "card")
         entry.focus_force()
         self.update_ghost()
         self.checking = self.root.after(FOCUS_CHECK_MS, self.check_focus)
@@ -243,15 +240,15 @@ class AskBox:
     def cancel(self, _event=None):
         if self.done:
             return "break"
-        self._finish()
+        self._finish(restore_front=True)
         self.on_cancel()
         return "break"
 
-    def close(self):
+    def close(self, restore_front=False):
         """Gone without a word to the run (the run ended on its own)."""
-        self._finish()
+        self._finish(restore_front=restore_front)
 
-    def _finish(self):
+    def _finish(self, restore_front=False):
         self.done = True
         if self.checking is not None:
             try:
@@ -259,6 +256,9 @@ class AskBox:
             except tk.TclError:
                 pass
             self.checking = None
+        front, self.front = self.front, None
         top, self.top = self.top, None
         if top is not None and top.winfo_exists():
             top.destroy()
+        if restore_front:
+            plat.return_front(front)

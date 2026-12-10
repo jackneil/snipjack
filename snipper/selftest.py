@@ -249,6 +249,7 @@ class Survey:
         for tick in self.ticks.values():
             tick.set(False)
         self.entry.delete(0, "end")
+        self.win.focus_set()
 
     def choose(self, name):
         self.clicks.append(name)
@@ -1636,7 +1637,7 @@ class SelfTest:
         app.answer_ok.clear()
 
         def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None, cli=None,
-                backend="chat", box=None):
+                backend="chat", box=None, window_pick=False):
             """One press of Answer it on the survey in form, the chat replying with reply(code)
             (chunks; None: no reply); the copy area is area_of() and the paste spot the chat. hook:
             the page's tree (a Survey method), None for none; prepare() runs before the press.
@@ -1653,7 +1654,10 @@ class SelfTest:
             app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend))
             self.to_front(survey.win)
             pump(0.4)
-            app.save(source={"kind": "area"}, box=list(area_of()))
+            if window_pick:
+                app.save(source={"kind": "window", "window": plat.window_info(plat.tk_window_id(survey.win))})
+            else:
+                app.save(source={"kind": "area"}, box=list(area_of()))
             if backend == "chat":
                 self.to_front(chat.win)
                 pump(0.2)
@@ -1740,12 +1744,14 @@ class SelfTest:
             refused = {}
 
             def press_again():
-                app.run("paste")
-                refused["paste"] = app.status.get()
+                for action in ("paste", "again", "text", "pick"):
+                    app.run(action)
+                    refused[action] = app.status.get()
                 app.hotkeys.fake("answer")
             seen = ask("drawn", None, drawn_area, before_reply=press_again)
-            check("while it waits, Copy and paste now refuses and says how to stop it",
-                  refused.get("paste", "").startswith("Answer it is running"), refused, needs=both)
+            check("while it waits, Copy and paste now, Copy again, Copy as text and Pick refuse and say how to stop it",
+                  all(refused.get(a, "").startswith("Answer it is running") for a in ("paste", "again", "text", "pick"))
+                  and not app.picking and not app.busy, refused, needs=both)
             check("...and its shortcut pressed again stops it",
                   "left_running" not in seen and app.status.get() == "Stopped answering." and survey.clicks == [],
                   (seen, app.status.get()), needs=both)
@@ -2001,6 +2007,10 @@ class SelfTest:
                   inside.get("at") is not None and overlaps(inside["at"], inside["area"])
                   and survey.color.get() == "Blue" and app.status.get() == "Picked 2, Blue.",
                   (inside, survey.color.get(), app.status.get()), needs=both)
+            ask("form", None, None, hook=survey.one_question, backend="claude", cli=blue, window_pick=True)
+            check("a window pick through a CLI: captured while active before the box opens, so recheck matches and clicks",
+                  survey.color.get() == "Blue" and app.status.get() == "Picked 2, Blue.",
+                  (survey.color.get(), app.status.get()), needs=both)
 
             # asking back: one question for the person, then the answer
             which = {"numbers": [], "words": "", "text": None, "question": "Which color is your favorite?"}

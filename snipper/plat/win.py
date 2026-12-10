@@ -1292,7 +1292,7 @@ def release_pages():
     """The Mac puts back a browser setting page_controls(hold=True) held; Windows holds nothing."""
 
 
-def page_controls(window, hold=False):
+def page_controls(window, hold=False, cancel=None):
     """(controls, captcha) of the web page window shows, read through Windows UI Automation: its
     radio buttons ("one"), check boxes ("many"), text boxes ("text") and buttons ("button"), each a
     dict of kind, label, rect (screen pixels, as click takes), group (for a radio, the name of the
@@ -1317,11 +1317,13 @@ def page_controls(window, hold=False):
     ([], [])
     >>> root.destroy()
     """
+    if cancel and cancel():
+        return [], []
     done = {}
 
     def work():  # UI Automation is COM: on a thread of its own, in the multithreaded apartment
         try:
-            done["value"] = _uia_page(window["id"])
+            done["value"] = _uia_page(window["id"], cancel=cancel)
         except Exception:
             log.warning("the page's controls couldn't be read:\n" + traceback.format_exc())
     worker = threading.Thread(target=work, name="snipper-uia", daemon=True)
@@ -1341,7 +1343,7 @@ def uia_ready():
     from comtypes.gen import UIAutomationClient  # noqa: F401
 
 
-def _uia_page(hwnd):
+def _uia_page(hwnd, cancel=None):
     import comtypes
     import comtypes.client
     try:
@@ -1357,9 +1359,11 @@ def _uia_page(hwnd):
         is_document = auto.CreatePropertyCondition(UIA.UIA_ControlTypePropertyId, _UIA_DOCUMENT)
         end = time.monotonic() + 5  # the first question switches the browser's tree on; it fills in after
         while True:
+            if cancel and cancel():
+                return [], []
             document = root.FindFirst(UIA.TreeScope_Descendants, is_document)
             controls, captcha = _uia_controls(UIA, auto, document) if document else ([], [])
-            if controls or captcha or time.monotonic() > end:
+            if controls or captcha or time.monotonic() > end or (cancel and cancel()):
                 return controls, captcha
             time.sleep(0.5)
     finally:
@@ -2176,7 +2180,14 @@ def overlay_window(top, kind):
 
 
 def overlay_shown(top, screen, kind):
-    """Nothing to fix after the fact on Windows: the geometry and -topmost already hold."""
+    """Finish showing an overlay: lift an orb; activate a card so it takes the keyboard."""
+    if kind == "orb":
+        top.lift()
+    elif kind == "card":
+        top.update_idletasks()
+        own = tk_window_id(top)
+        if own is not None:
+            activate({"id": own, "pid": os.getpid()}, timeout=0.5)
 
 
 def event_keysym(event):

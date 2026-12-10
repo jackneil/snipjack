@@ -1000,7 +1000,7 @@ _held_pages = {}  # pid -> (its app element, its AXEnhancedUserInterface before)
 _held_lock = threading.Lock()
 
 
-def _hold_page(pid, app):
+def _hold_page(pid, app, cancel=None):
     """AXEnhancedUserInterface on for pid's app until release_pages, and the page given time to
     come live the first time. Measured (probe clickkinds): with it held on, the tree follows every
     click, even after another app had the front; put back off, the tree Chrome leaves behind
@@ -1009,11 +1009,18 @@ def _hold_page(pid, app):
     the tree was live."""
     import ApplicationServices as AX
     with _held_lock:
+        if cancel and cancel():
+            return False
         if pid in _held_pages:
-            return
+            return True
         _held_pages[pid] = (app, bool(_ax_get(app, "AXEnhancedUserInterface")))
         AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
-    time.sleep(3)
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        if cancel and cancel():
+            return False
+        time.sleep(0.1)
+    return True
 
 
 def release_pages():
@@ -1029,7 +1036,7 @@ def release_pages():
             log.warning("AXEnhancedUserInterface couldn't be put back:\n" + traceback.format_exc())
 
 
-def page_controls(window, hold=False):
+def page_controls(window, hold=False, cancel=None):
     """(controls, captcha) of the web page window shows, read through Accessibility, with the same
     contract as on Windows: radio buttons ("one"), check boxes ("many"), text boxes ("text") and
     buttons ("button"), each a dict of kind, label, rect (top-left points, as click takes), group
@@ -1044,17 +1051,18 @@ def page_controls(window, hold=False):
     release_pages, which a run that reads a page more than once needs: see _hold_page. Never asked
     of this app itself, whose own main thread would have to answer."""
     import ApplicationServices as AX
-    if window.get("pid") in (None, os.getpid()):
+    if window.get("pid") in (None, os.getpid()) or (cancel and cancel()):
         return [], []
     try:
         app, element = _ax_window(window["pid"], window["id"])
-        if element is None:
+        if element is None or (cancel and cancel()):
             return [], []
         if hold:
-            _hold_page(window["pid"], app)
+            if not _hold_page(window["pid"], app, cancel=cancel):
+                return [], []
             end = time.monotonic() + 8
             found = _ax_page(element)
-            while found is None and time.monotonic() < end:
+            while found is None and time.monotonic() < end and not (cancel and cancel()):
                 time.sleep(0.5)
                 found = _ax_page(element)
             return found if found is not None else ([], [])
@@ -1065,7 +1073,7 @@ def page_controls(window, hold=False):
         AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
         try:
             end = time.monotonic() + 8
-            while time.monotonic() < end:
+            while time.monotonic() < end and not (cancel and cancel()):
                 time.sleep(0.5)
                 found = _ax_page(element)
                 if found is not None:
@@ -1101,6 +1109,8 @@ def activate(window, timeout=1.0):
             NSApplicationActivateIgnoringOtherApps | NSApplicationActivateAllWindows)
         nswindow.makeKeyAndOrderFront_(None)
         nswindow.orderFrontRegardless()
+        if not NSApplication.sharedApplication().isActive():
+            return True
 
         def ready():
             if not nswindow.isKeyWindow():
@@ -2489,10 +2499,29 @@ def overlay_shown(top, screen, kind):
     """Map the overlay, then raise its level and only then set its frame: macOS pushes a borderless
     window below the menu bar unless its level is above the bar's when the frame is set. (Tk's
     -topmost would put the level back to 19.) A "pick" window takes the keys; a "show" window lets
-    every click through."""
+    every click through; an "orb" stays visible at FLASH_LEVEL without activating; a "card" comes
+    front at FLASH_LEVEL and takes the keyboard."""
     top.update_idletasks()
     window = _nswindow(top)
     if window is None:
+        return
+    if kind == "orb":
+        from AppKit import (NSWindowCollectionBehaviorCanJoinAllSpaces,
+                            NSWindowCollectionBehaviorFullScreenAuxiliary)
+        window.setLevel_(FLASH_LEVEL)
+        window.setHidesOnDeactivate_(False)
+        window.setHasShadow_(False)
+        window.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
+                                      | NSWindowCollectionBehaviorFullScreenAuxiliary)
+        window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
+        window.orderFrontRegardless()
+        return
+    if kind == "card":
+        from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
+        window.setLevel_(FLASH_LEVEL)
+        window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
+        NSRunningApplication.currentApplication().activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+        window.makeKeyAndOrderFront_(None)
         return
     window.setLevel_(OVERLAY_LEVEL)
     window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)

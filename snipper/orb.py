@@ -118,7 +118,7 @@ class Orb:
         self.top = self.canvas = None
         self.images = []  # PhotoImages the canvas shows, kept alive
         self.dots = []
-        self.pulse = self.closing = None
+        self.pulse = self.closing = self.restoring = None
         self.step = 0
         self.state = "working"
         self.text = ""
@@ -176,7 +176,8 @@ class Orb:
     def close(self):
         self._cancel(self.pulse)
         self._cancel(self.closing)
-        self.pulse = self.closing = None
+        self._cancel(self.restoring)
+        self.pulse = self.closing = self.restoring = None
         top, self.top, self.canvas, self.at = self.top, None, None, None
         self.images.clear()
         self.dots.clear()
@@ -198,7 +199,6 @@ class Orb:
         top.withdraw()
         top.title("SnipJack answering")
         key = plat.overlay_window(top, "show")
-        top.attributes("-topmost", True)
         self.bg = key or "systemTransparent"
         if key is None:
             top.configure(bg=self.bg)
@@ -262,9 +262,20 @@ class Orb:
         x, y = place(self.area, screen_of(self.area, monitors), (width, height))
         self.at = (x, y, x + width, y + height)
         self.top.geometry(f"{width}x{height}+{x}+{y}")
-        if self.top.state() == "withdrawn":
+        was_withdrawn = self.top.state() == "withdrawn"
+        front = plat.remember_front() if was_withdrawn else None
+        if was_withdrawn:
             self.top.deiconify()
-        self.top.lift()
+        plat.overlay_shown(self.top, (x, y, width, height), "orb")
+        if front is not None:
+            plat.return_front(front)
+            self._cancel(self.restoring)
+
+            def give_back(token=front):
+                self.restoring = None
+                if self.top is not None:
+                    plat.return_front(token)
+            self.restoring = self.root.after(50, give_back)
 
     def _breathe(self):
         self._cancel(self.pulse)
