@@ -159,11 +159,18 @@ class AnswerRun:
     def end(self, status, alert=False, flash=None, note=None):
         """The one way out, however it ends: no more steps, a send under way stopped, the picture
         back on the clipboard after a typed answer, this app's windows back, the status said. The
-        log gets note when the status holds the page's or the chat's words."""
+        log gets note when the status holds the page's or the chat's words; asking a CLI, it gets
+        note or only how it ended, since any status there can hold the question's or the reply's."""
         if self.ended:
             return
         self.ended = True
-        log.info(f"answer: ended: {note or status}")
+        if note:
+            told = note
+        elif self.backend != "chat":
+            told = "stopped, with an alert" if alert else "ended"
+        else:
+            told = status
+        log.info(f"answer: ended: {told}")
         for timer in self.timers:
             try:
                 self.app.root.after_cancel(timer)

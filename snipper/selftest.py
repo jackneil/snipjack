@@ -25,7 +25,7 @@ import traceback
 from datetime import datetime
 from webbrowser import open as webbrowser_open
 
-from . import answer, askbox, core, plat, ui
+from . import answer, answeropts, askbox, asker, core, plat, ui
 from .orb import DONE_MS, STOPPED_MS, Orb, overlaps
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "pastekinds", "watch",
@@ -2020,6 +2020,49 @@ class SelfTest:
                   and survey.color.get() == "" and app.answering is None,
                   (app.status.get(), survey.color.get()), needs=both)
 
+            # the options window: each CLI marked with what's here, About me held to 1000 characters
+            states = {"claude": (asker.Found("claude", "C:/x/claude.exe", "found"), True),
+                      "codex": (asker.Found("codex", "C:/x/codex.exe", "found"), False)}
+            app.cli_states_hook = lambda kind: states[kind]
+            app.answer_options = None
+            app.save(answer=dict(app.settings()["answer"], backend="auto", about="", submit=False))
+            app.open_answer_options()
+            options = app.answer_options
+            pump(5, until=lambda: options.states)
+            first = {kind: mark.get() for kind, mark in options.marks.items()}
+            picked = options.backend_var.get()
+            if self.shot_path and self.granted["screen"]:
+                self.window_shot("-options-states-1", options.win)
+            states.update(claude=(asker.Found("claude", "C:/x/claude.cmd", "shim"), None),
+                          codex=(asker.Found("codex", None, "missing"), None))
+            options.states = {}
+            options.refresh()
+            pump(5, until=lambda: options.states)
+            second = {kind: mark.get() for kind, mark in options.marks.items()}
+            if self.shot_path and self.granted["screen"]:
+                self.window_shot("-options-states-2", options.win)
+            check("the Answer it options window marks each CLI, learned off the Tk thread: Found, Not signed in, "
+                  "then Found but only as an npm script, and Not installed; set to auto it shows Claude picked",
+                  first == {"claude": "Found", "codex": "Not signed in", "chat": answeropts.CHAT_NOTE}
+                  and picked == "claude"
+                  and second["claude"] == "Found, but only as an npm script; install the native CLI"
+                  and second["codex"] == "Not installed" and app.settings()["answer"]["backend"] == "auto",
+                  (first, picked, second))
+            options.about.insert("end", "x" * (core.ABOUT_MAX + 100))
+            pump(0.3)
+            held, counted = len(options.text()), options.count.get()
+            options.backend_var.set("codex")
+            options.save_backend()
+            app.answer_submit_var.set(True)
+            app.save_answer_options()
+            options.close()
+            saved = app.settings()["answer"]
+            check("...About me holds at most 1000 characters, counted under it, and is saved when the window "
+                  "closes; picking Codex and Submit there save too",
+                  held == core.ABOUT_MAX and counted == "1000 of 1000" and len(saved["about"]) == core.ABOUT_MAX
+                  and saved["backend"] == "codex" and saved["submit"] is True,
+                  (held, counted, len(saved["about"]), saved["backend"], saved["submit"]))
+
             if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
                 base = float(self.root.tk.call("tk", "scaling"))
                 self.root.tk.call("tk", "scaling", base * 2)
@@ -2040,8 +2083,12 @@ class SelfTest:
             app.idle = long_idle
             app.controls_hook = None
             app.asker_hook = None
+            app.cli_states_hook = None
+            if app.answer_options is not None:
+                app.answer_options.close()
+            app.answer_options = None
             app.answer_wait_s = WAIT_S
-            app.save(answer=dict(app.settings()["answer"], submit=False, backend="auto"))
+            app.save(answer=dict(app.settings()["answer"], submit=False, backend="auto", about=""))
             chat.clear()
             chat.win.destroy()
             survey.win.destroy()
@@ -2592,7 +2639,19 @@ class SelfTest:
                 seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names) + 1,
                                "size": (app.panel.winfo_width(), app.panel.winfo_height()),
                                "line": tkfont.Font(root=self.root, font=app.look.text).metrics("linespace")}
+                app.open_answer_options()  # the Answer it options window, built for this scaling
+                options = app.answer_options.win
+                pump(20, until=lambda: app.answer_options.states)  # the real CLIs' status commands
+                self.window_shot(f"-{label}-answer-options", options)
+                try:
+                    flat[f"{label} Answer it options"] = self.flat_widgets(options, options)
+                except core.PermissionNeeded:
+                    flat[f"{label} Answer it options"] = ["no picture: Screen Recording is off"]
+                seen[label]["options"] = (options.winfo_width(), options.winfo_height())
+                app.answer_options.close()
         finally:
+            if app.answer_options is not None:
+                app.answer_options.close()
             self.root.tk.call("tk", "scaling", base)
             app.rebuild_panel()
             pump(0.3)
@@ -2602,14 +2661,14 @@ class SelfTest:
               "check box left blank", flat and not any(flat.values()),
               {where: rows for where, rows in flat.items() if rows}, needs=("screen",))
         if not plat.ui["display_scaling"]:  # macOS scales a Retina screen itself; Tk's scaling leaves text as is
-            width, height = seen["100"]["size"]
-            check("the window fits the smallest Mac screen, 1280 x 800",
-                  width <= SMALL_MAC[0] and height <= SMALL_MAC[1] - 60, seen)
+            fits = all(width <= SMALL_MAC[0] and height <= SMALL_MAC[1] - 60
+                       for width, height in (seen["100"]["size"], seen["100"]["options"]))
+            check("the window and the Answer it options window fit the smallest Mac screen, 1280 x 800", fits, seen)
             return
-        width, height = seen["200"]["size"]
-        check("at 200 percent the text is twice as tall and the window still fits a 2560 x 1440 screen",
-              seen["200"]["line"] >= 1.9 * seen["100"]["line"]
-              and width <= SCREEN_AT_200[0] and height <= SCREEN_AT_200[1] - 80, seen)
+        fits = all(width <= SCREEN_AT_200[0] and height <= SCREEN_AT_200[1] - 80
+                   for width, height in (seen["200"]["size"], seen["200"]["options"]))
+        check("at 200 percent the text is twice as tall and the window and the Answer it options window still "
+              "fit a 2560 x 1440 screen", seen["200"]["line"] >= 1.9 * seen["100"]["line"] and fits, seen)
 
 
 def run(root, app, shot_path=None, only=None):

@@ -137,6 +137,85 @@ def forget(kind):
     _found.pop(kind, None)
 
 
+SIGN_IN_LIMIT_S = 15  # a status check normally takes under a second
+
+
+def sign_in_command(kind, exe):
+    """The CLI's own read-only "am I signed in" command.
+
+    >>> sign_in_command("claude", "/bin/claude"), sign_in_command("codex", "/bin/codex")
+    (['/bin/claude', 'auth', 'status'], ['/bin/codex', 'login', 'status'])
+    """
+    return [exe, "auth", "status"] if kind == "claude" else [exe, "login", "status"]
+
+
+def read_sign_in(kind, code, out):
+    """True signed in, False signed out, None when it can't tell, from the status command's exit
+    code and output. Only that answer is kept: the output also names the account.
+
+    >>> read_sign_in("claude", 0, '{"loggedIn": true, "authMethod": "claude.ai"}')
+    True
+    >>> read_sign_in("claude", 1, '{"loggedIn": false}'), read_sign_in("claude", 0, "not json")
+    (False, None)
+    >>> read_sign_in("codex", 0, "Logged in using ChatGPT"), read_sign_in("codex", 1, "Not logged in")
+    (True, False)
+    >>> read_sign_in("codex", 0, "something new")
+    """
+    if kind == "claude":
+        try:
+            data = json.loads(out.strip())
+        except ValueError:
+            return None
+        signed = data.get("loggedIn") if isinstance(data, dict) else None
+        return signed if isinstance(signed, bool) else None
+    words = out.lower()
+    if "not logged in" in words or (code != 0 and "logged" in words):
+        return False
+    if code == 0 and "logged in" in words:
+        return True
+    return None
+
+
+def signed_in(kind, exe, run=subprocess.run):
+    """read_sign_in for the CLI at exe, run here with the scrubbed environment and no window; None
+    when it can't be run or doesn't answer in time. Slow: call it off the Tk thread."""
+    try:
+        done = run(sign_in_command(kind, exe), capture_output=True, text=True, timeout=SIGN_IN_LIMIT_S,
+                   check=False, stdin=subprocess.DEVNULL, env=child_env(os.environ),
+                   creationflags=NO_WINDOW if WINDOWS else 0)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    out = done.stdout or ""
+    if kind == "codex":  # it says it on stderr
+        out += "\n" + (done.stderr or "")
+    return read_sign_in(kind, done.returncode, out)
+
+
+def state_words(state, signed):
+    """What the options window says beside a CLI: state is Found.state, signed is signed_in's answer.
+
+    >>> state_words("found", True), state_words("found", False), state_words("missing", None)
+    ('Found', 'Not signed in', 'Not installed')
+    >>> state_words("found", None)
+    'Found (its sign-in could not be checked)'
+    >>> state_words("shim", None)
+    'Found, but only as an npm script; install the native CLI'
+    """
+    if state == "missing":
+        return "Not installed"
+    if state == "shim":
+        return "Found, but only as an npm script; install the native CLI"
+    if signed is False:
+        return "Not signed in"
+    return "Found" if signed else "Found (its sign-in could not be checked)"
+
+
+def look_up(kind):
+    """(Found, signed in or None) for this machine's kind CLI. Slow: call it off the Tk thread."""
+    found = locate(kind)
+    return found, (signed_in(kind, found.path) if found.state == "found" else None)
+
+
 def child_env(env):
     """The CLI's environment: this app's, without any API key a CLI would bill instead of the
     person's subscription (named in any case, since Windows doesn't care).

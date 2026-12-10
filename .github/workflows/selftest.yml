@@ -3,7 +3,7 @@ name: Self-test
 # The app's own self-test (python -m snipper --selftest) on a hosted Windows machine: it drives the
 # real app on that machine's desktop (windows, clicks, keys, the clipboard, OCR), so it never needs
 # a person's computer. A stand-in plays every CLI and chat, so no sign-in is needed. Pushes run the
-# answer section; Run workflow picks the sections (comma-separated; empty for all of them).
+# answer and panel sections; Run workflow picks the sections (comma-separated; empty for all of them).
 on:
   push:
   workflow_dispatch:
@@ -11,7 +11,7 @@ on:
       checks:
         description: "Sections to run, comma-separated (empty runs them all)"
         required: false
-        default: "answer"
+        default: "answer,panel"
 
 permissions:
   contents: read
@@ -66,7 +66,7 @@ jobs:
       - name: Run the self-test
         shell: pwsh
         env:
-          CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.checks || 'answer' }}
+          CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.checks || 'answer,panel' }}
         run: |
           New-Item -ItemType Directory -Force selftest-out | Out-Null
           $sections = @()

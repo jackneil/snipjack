@@ -50,6 +50,10 @@ def test_askbox_doctests():
     _run("snipper.askbox")
 
 
+def test_answeropts_doctests():
+    _run("snipper.answeropts")
+
+
 def test_app_doctests():
     _run("snipper.app")
 
