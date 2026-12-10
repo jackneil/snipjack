@@ -37,19 +37,26 @@ def test_answer_doctests():
     _run("snipper.answer")
 
 
-@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
 def test_asker_doctests():
     _run("snipper.asker")
 
 
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
 def test_orb_doctests():
     _run("snipper.orb")
 
 
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
 def test_askbox_doctests():
     _run("snipper.askbox")
 
 
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
+def test_answeropts_doctests():
+    _run("snipper.answeropts")
+
+
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
 def test_app_doctests():
     _run("snipper.app")
 

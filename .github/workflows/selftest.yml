@@ -3,15 +3,15 @@ name: Self-test
 # The app's own self-test (python -m snipper --selftest) on a hosted Windows machine: it drives the
 # real app on that machine's desktop (windows, clicks, keys, the clipboard, OCR), so it never needs
 # a person's computer. A stand-in plays every CLI and chat, so no sign-in is needed. Pushes run the
-# answer section; Run workflow picks the sections (comma-separated; empty for all of them).
+# answer and panel sections; Run workflow picks the sections (comma-separated, or all).
 on:
   push:
   workflow_dispatch:
     inputs:
       checks:
-        description: "Sections to run, comma-separated (empty runs them all)"
+        description: "Sections to run, comma-separated, or all"
         required: false
-        default: "answer"
+        default: "answer,panel"
 
 permissions:
   contents: read
@@ -53,24 +53,33 @@ jobs:
             Write-Output "::warning::Couldn't check or add the English OCR capability: $_"
           }
 
-      # The image's desktop is 1024 x 768, where the self-test's stand-in chat lands over its survey;
-      # the self-test is laid out for an ordinary screen.
+      # The image's desktop is 1024 x 768, where the self-test's stand-in chat lands over its survey:
+      # the largest size that takes, checked, not trusted (2560 x 1440 can fail without a word). The
+      # taskbar is hidden, since at 200 percent the window is taller than 1080 and the taskbar would
+      # cover its bottom rows, which then read as blank.
       - name: The desktop it runs on
         shell: pwsh
         run: |
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Output "::warning::Couldn't set the display to 1920 x 1080: $_" }
           Add-Type -AssemblyName System.Windows.Forms
+          foreach ($size in @(@(2560, 1440), @(1920, 1080))) {
+            try { Set-DisplayResolution -Width $size[0] -Height $size[1] -Force -ErrorAction Stop } catch { }
+            Start-Sleep -Seconds 2
+            if ([System.Windows.Forms.SystemInformation]::PrimaryMonitorSize.Width -ge $size[0]) { break }
+            Write-Output "::warning::The display didn't take $($size[0]) x $($size[1])"
+          }
+          Add-Type -Name Tray -Namespace SelfTest -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr FindWindow(string c, string w); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);'
+          [SelfTest.Tray]::ShowWindow([SelfTest.Tray]::FindWindow("Shell_TrayWnd", $null), 0) | Out-Null
           [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName) $($_.Bounds)" }
           "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId), user interactive: $([Environment]::UserInteractive)"
 
       - name: Run the self-test
         shell: pwsh
         env:
-          CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.checks || 'answer' }}
+          CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.checks || 'answer,panel' }}
         run: |
           New-Item -ItemType Directory -Force selftest-out | Out-Null
           $sections = @()
-          if ($env:CHECKS) { $sections = @("--checks", $env:CHECKS) }
+          if ($env:CHECKS -and $env:CHECKS -ne "all") { $sections = @("--checks", $env:CHECKS) }
           python -m snipper --instance gate --selftest selftest-out/results.txt @sections --shot selftest-out/shot.png
           $code = $LASTEXITCODE
           if (Test-Path selftest-out/results.txt) { Get-Content selftest-out/results.txt | Where-Object { $_ -notlike "LOG *" } }

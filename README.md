@@ -66,7 +66,7 @@ Copying never changes anything on the screen, and a web page you copy can't tell
   Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
 - **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
-- **Answer it presses Submit after:** off to start with (see [Answer it](#answer-it)).
+- **Answer it options...:** what Answer it asks (Claude, Codex or the chat window you picked, each marked Found, Not signed in or Not installed), About me, and whether it presses Submit after a choice, which is off to start with (see [Answer it](#answer-it)).
 
 The dark line at the bottom of the window says what the last action did, or why it didn't.
 
@@ -130,7 +130,22 @@ It stops, and says why, when the window it pastes into closes or its title chang
 
 ## Answer it
 
-Answer it (Ctrl+Alt+Shift+Q) answers one question on the screen with the help of a chat, like ChatGPT in a browser. Set it up once: pick the question's window, or an area around one question, as what to copy, and the chat's message box as the paste spot. Keep the chat in a window of its own, not a tab beside the question. When the paste spot isn't ChatGPT or Claude, it asks before sending, since it presses Enter there. Then each press:
+Answer it (Ctrl+Alt+Shift+Q) answers one question on the screen. It asks Claude or Codex on your computer, signed in as you, or else a chat you keep open in a browser, like ChatGPT. Either way, pick the question's window, or an area around one question, as what to copy.
+
+### Asking Claude or Codex
+
+When Claude Code (`claude`) or Codex (`codex`) is installed and signed in, Answer it asks it in the background, with no window and no paste spot. With both installed it asks Claude; pick one under **Answer it options...** on the Snip tab. Install either with its own installer and sign in once in a terminal (`claude`, or `codex login`). On Windows an npm-only install isn't run, since it needs a shell: install the native one. Then each press:
+
+1. A small box opens by the question: what should it do? The grey words are what you asked last on this site, or Answer the question. Right arrow or Tab takes them, Enter asks, Esc cancels. Type anything, like Pick the cheapest or Write it as me. If the box can't get the keyboard, it says Click here to type, with the grey words ready: click, then press Enter.
+2. While the box is open it finds the question's choices and the boxes to type in, and numbers them, as for a chat (below).
+3. A small pill by the question says what it's doing, like Asking Claude. Click it, or press the shortcut again, to stop. It may ask you one question back first, in the same box; Enter answers it and Esc stops. If it asks a second time, it stops and shows the question.
+4. It checks the reply and fills in the answer the same way as for a chat (steps 4 to 6 below). The pill says Done, or why it stopped.
+
+What goes out: the numbered picture of the question, your instruction and About me (from Answer it options), to Anthropic or OpenAI under your own account. Nothing else is sent. Neither can use a tool: Claude runs with its tools, its MCP servers and your CLAUDE.md off, Codex read-only with every tool feature off, and a call that starts a tool anyway is stopped on the spot, so words on a page can only change the answer. Codex always reads your own `~/.codex/AGENTS.md`, which SnipJack leaves alone. Only your plan is used: API keys are kept from them, and a CLI signed in with an API key isn't asked at all (Answer it options says so). Each question gets 30 seconds. The log records only which one it asked, the model, the seconds and how it ended, never the question, your words or the reply.
+
+### Asking a chat window
+
+Choose The chat window I picked under Answer it options, or install neither CLI. Set it up once: the chat's message box is the paste spot. Keep the chat in a window of its own, not a tab beside the question. When the paste spot isn't ChatGPT or Claude, it asks before sending, since it presses Enter there. Then each press:
 
 1. Finds the question's choices and the boxes to type in. In a web page it reads them from the page itself; where it can't, and what it copies is an area, each line of words it reads becomes a choice to pick one of (never a line that's only a button's word, like Submit or Pay). Password boxes are never filled in.
 2. Sends the chat a picture of the question with a blue number beside each choice, and a message that asks it to end its reply with one line: a short code, the number, a bar and the choice's words, like `k7qx 3 | Strongly agree`. For several choices it's `k7qx 1, 4 | Red, Blue`, and for a box to type in, `k7qx 5: the text k7qx`.
@@ -139,7 +154,9 @@ Answer it (Ctrl+Alt+Shift+Q) answers one question on the screen with the help of
 5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names, clearing any other box in the question that was checked), or types the text into the box. It never presses Enter.
 6. Reads the page again to check the choice shows as chosen.
 
-**Submit is off to start with.** With Answer it presses Submit after on (on the Snip tab), it presses the page's Submit button after a choice, but only when the page has exactly one button named Submit, Next, Continue, Done or Finish, and no choices or boxes outside what it copies (so it never sends a form with other questions unanswered). It never presses Submit after a typed answer: check what it typed, then submit it yourself.
+### Submit, and when it stops
+
+**Submit is off to start with.** With Press Submit after a choice on (in Answer it options), it presses the page's Submit button after a choice, but only when the page has exactly one button named Submit, Next, Continue, Done or Finish, and no choices or boxes outside what it copies (so it never sends a form with other questions unanswered). It never presses Submit after a typed answer: check what it typed, then submit it yourself.
 
 It stops, says why, and clicks nothing when:
 
@@ -148,6 +165,7 @@ It stops, says why, and clicks nothing when:
 - it finds no choices, more than 30, or the choices of more than one question;
 - a choice is cut off at the edge of what it copies;
 - the chat's line doesn't fit the numbered choices, or doesn't come in 2 minutes;
+- Claude or Codex isn't signed in, doesn't answer in 30 seconds, gives an answer that doesn't fit the numbered choices, or asks a second question;
 - the question changed or closed while the chat answered;
 - you're using the mouse or keyboard when it's about to click (it waits up to 10 seconds for them to be still).
 
@@ -240,7 +258,10 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 | `paste.max_width` | The widest a pasted picture can be, in pixels, or `null` for any width. | Advanced, Make pictures at most |
 | `paste.keep_cursor`, `paste.go_back` | `true` or `false`. | Advanced, Keep my cursor; Go back |
 | `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`, `answer`). | Shortcuts tab |
-| `answer.submit` | Answer it presses Submit after a choice: `true` or `false`. | Snip tab, Answer it presses Submit after |
+| `answer.submit` | Answer it presses Submit after a choice: `true` or `false`. | Answer it options, Press Submit after a choice |
+| `answer.backend` | What Answer it asks: `"auto"` (Claude if it's here, else Codex, else the chat), `"claude"`, `"codex"` or `"chat"`. | Answer it options, Ask with |
+| `answer.about` | About me: up to 1000 characters sent with each question to Claude or Codex. | Answer it options, About me |
+| `answer.recent` | The last instruction used on each site, for the box's grey words (the newest 20 sites). | The instruction box |
 | `history.on`, `history.keep` | Keep a history of clips; how many. | Settings, Clip history |
 | `watch.interval`, `watch.cooldown`, `watch.threshold`, `watch.max_sends` | Seconds between looks; seconds between sends; how much has to change (0.02 is 2 percent); sends before it stops. | Settings, Watching for changes |
 | `updates.check` | Ask GitHub once a day for a newer version. (The rest of `updates` is the app's own notes.) | Settings, Check for new versions |
@@ -279,7 +300,8 @@ Drag the app from the disk image to Applications, and open it from there, before
   - Windows: `%APPDATA%\SnipJack`
   - Mac: `~/Library/Application Support/SnipJack`
 - Reading text happens on your computer, with the text reader built into Windows or macOS. Nothing is sent anywhere.
-- The only network requests are about new versions:
+- Answer it sends a question only where you point it. Asking Claude or Codex, it sends the picture of the question, your instruction and About me to Anthropic or OpenAI under your own account, through their command line tool on your computer. Asking a chat, it pastes into the chat you picked. Nothing else is sent.
+- SnipJack's own network requests are only about new versions:
   - At most once a day it asks `api.github.com` whether a newer version is out. Turn that off under Settings, Check for new versions. Check for updates, in the menu or in Settings, asks right then.
   - Nothing is downloaded until you click Update. Then it gets the new version from its GitHub release and checks it against the release's `SHA256SUMS.txt`. On a Mac it also checks that Apple's signature names this app and its developer and that Gatekeeper accepts it. Then it installs it and starts it again, keeping your settings.
   - A copy that can't replace itself opens the release page instead: the zip's copy, one run from source, or a Mac copy still on its disk image.

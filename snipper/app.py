@@ -23,6 +23,7 @@ from PIL import Image, ImageTk
 from . import APP_NAME, REPO, __version__, asker, core, plat, ui
 from . import update as updater
 from .answering import WAIT_S as ANSWER_WAIT_S, AnswerRun
+from .answeropts import AnswerOptions
 from .orb import Orb
 
 log = logging.getLogger("snipper")
@@ -150,6 +151,10 @@ class App:
         self.answer_button = tk.StringVar(master=root, value=core.ACTION_NAMES["answer"])
         self.answer_submit_var = tk.BooleanVar(master=root)
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
+        self.answer_options = None  # the Answer it options window (answeropts.AnswerOptions)
+        self.cli_states_hook = None  # the self-test's stand-in for asker.look_up, in that window
+        asker.sweep()  # work folders of calls cut off by a crash
+        asker.warm()  # where the CLIs are, learned off the Tk thread before the first press
         self.asker_hook = None  # the self-test's stand-in for a CLI: its work folder -> the command run in its place
         self.orb = Orb(root, self.px, lambda: self.answering.stop() if self.answering is not None else None)
         self.answer_wait_s = ANSWER_WAIT_S  # how long the chat gets to answer; the self-test shortens it
@@ -297,6 +302,8 @@ class App:
     def stop_background(self):
         if self.watching:
             self.stop_watch("Stopped watching.")
+        if self.answering is not None:  # a CLI call under way is killed, its work folder with it
+            self.answering.stop()
         if self.hotkeys is not None:
             self.hotkeys.stop()
 
@@ -1504,28 +1511,30 @@ class App:
         self.answer_button.set("Stop answering")
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
-        self.answering.start()
+        self.answering.guarded(self.answering.start)
 
     def answer_backend(self):
-        """(kind, path): the CLI Answer it asks, from the setting ("auto": Claude if it's here, else
-        Codex), or ("chat", None) for the chat window. A CLI chosen by name but not found comes back
-        with path None (the run says so); with the self-test's stand-in, the chosen kind needs none."""
+        """(kind, path): the CLI Answer it asks, from the setting (asker.pick_backend: "auto" is
+        Claude if it's here and not known to be signed out, else Codex the same way, else the chat
+        window), or ("chat", None). A CLI chosen by name that can't be run comes back with path
+        None (the run says why); with the self-test's stand-in, the chosen kind needs none."""
         chosen = self.settings()["answer"]["backend"]
-        if chosen in asker.KINDS:
-            if self.asker_hook is not None:
-                return chosen, None
-            found = asker.locate(chosen)
-            return chosen, found.path if found.state == "found" else None
-        if chosen == "auto" and self.asker_hook is None:
-            for kind in asker.KINDS:
-                found = asker.locate(kind)
-                if found.state == "found":
-                    return kind, found.path
-        return "chat", None
+        if self.asker_hook is not None:  # the self-test's stand-in plays the chosen CLI
+            return (chosen, None) if chosen in asker.KINDS else ("chat", None)
+        kind, path, skipped = asker.backend_for(chosen)
+        for passed in skipped:
+            log.info(f"answer: auto passed over {passed} (not signed in with a plan); checking it again")
+        return kind, path
 
     def save_answer_options(self):
-        """Save the Snip tab's "Answer it presses Submit after"."""
+        """Save the options window's "Press Submit after a choice"."""
         self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get())))
+
+    def open_answer_options(self):
+        """The Answer it options window: what it asks, About me, Submit."""
+        if self.answer_options is None:
+            self.answer_options = AnswerOptions(self)
+        self.answer_options.open()
 
     def _done(self, status):
         self.picking = self.busy = False
@@ -1552,7 +1561,7 @@ class App:
             self.reshow = True
             self.trace["panel_aside"] = True
             wait = WITHDRAW_SETTLE_MS
-        for side in (self.history_win, self.advanced_win):
+        for side in self.side_windows():
             if side is not None and side.winfo_exists() and side.state() == "normal" and (
                     rects is None or any(self._covers(rect, side) for rect in rects)):
                 plat.withdraw_now(side)
@@ -2215,10 +2224,15 @@ class App:
         job.window, job.where, job.point = window, core.window_words(window), point
         return True
 
+    def side_windows(self):
+        """This app's windows beside the main one (history, Advanced, Answer it options), whether
+        open or not: what a paste or an answer puts out of the way, and never pastes into."""
+        options = self.answer_options.win if self.answer_options is not None else None
+        return [win for win in (self.history_win, self.advanced_win, options) if win is not None]
+
     def own_windows(self):
         """Ids of this app's own windows, which a paste never goes to."""
-        mine = [self.panel, self.capture, self.history_win, self.advanced_win, *self.overlay_tops, *self.shown_tops,
-                self.orb.top]
+        mine = [self.panel, self.capture, *self.side_windows(), *self.overlay_tops, *self.shown_tops, self.orb.top]
         return {plat.tk_window_id(w) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):
@@ -2805,14 +2819,13 @@ class App:
         self.watch_lamp = tk.Frame(self.watch_label, bg=ui.RULE, width=px(8), height=px(8))
         self.watch_lamp.pack(side="left", padx=(px(2), px(8)))
         look.words(self.watch_label, textvariable=self.watch_text, wrap=wrap - px(60)).pack(side="left")
-        self.answer_submit_var.set(bool(self.settings()["answer"]["submit"]))
-        look.check(f, "Answer it presses Submit after", self.answer_submit_var, self.save_answer_options).grid(
+        ui.Button(f, look, text="Answer it options...", small=True, command=self.open_answer_options).grid(
             row=9, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
         look.words(f, kind="small", fg=ui.MUTED, wrap=wrap - px(60),
-                   text="Answer it sends the question to the chat you picked as the paste spot (ChatGPT, say), "
-                        "then clicks the choice it names. Submit is pressed only when this is on and the page has "
-                        "one Submit, Next, Continue, Done or Finish button, never after a typed answer."
-                   ).grid(row=10, column=1, columnspan=2, sticky="w")
+                   text="Answer it asks Claude or Codex on this computer, signed in as you, or else the chat you "
+                        "picked as the paste spot, then fills in the answer. It never presses Submit unless you "
+                        "turn that on in its options."
+                   ).grid(row=10, column=1, columnspan=2, sticky="w", pady=(px(4), 0))
 
     def _tab_shortcuts(self, f, wrap):
         px, look = self.px, self.look
