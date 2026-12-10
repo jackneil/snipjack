@@ -183,8 +183,6 @@ class Orb:
         if top is not None and top.winfo_exists():
             top.destroy()
 
-    def window_id(self):
-        return plat.tk_window_id(self.top) if self.top is not None and self.top.winfo_exists() else None
 
     # -- drawing --
 

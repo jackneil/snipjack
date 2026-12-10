@@ -847,6 +847,12 @@ def normalize(raw):
     ('auto', 1000, {})
     >>> normalize({"version": 3, "answer": {"about": 5}})["answer"]["about"]
     ''
+    >>> chatgpt = {"exe": "chrome.exe", "cls": "Chrome_WidgetWin_1", "title": "ChatGPT - Google Chrome"}
+    >>> [normalize({"version": 3, "target": chatgpt, "answer": a})["answer"]["backend"]
+    ...  for a in ({"submit": False}, {"backend": "auto"}, {"backend": "grok"})]
+    ['chat', 'auto', 'auto']
+    >>> normalize({"version": 3, "target": dict(chatgpt, title="Notepad"), "answer": {}})["answer"]["backend"]
+    'auto'
     """
     if not isinstance(raw, dict):
         return default_settings()
@@ -881,8 +887,11 @@ def normalize(raw):
     out["tray_promoted"] = _flag(out["tray_promoted"], False)
     answer = out["answer"]
     about = answer.get("about")
-    out["answer"] = dict(answer, submit=_flag(answer.get("submit"), False),
-                         backend=answer.get("backend") if answer.get("backend") in ANSWER_BACKENDS else "auto",
+    saved = raw.get("answer") if isinstance(raw.get("answer"), dict) else {}  # the file's, before defaults
+    backend = saved.get("backend")
+    if backend not in ANSWER_BACKENDS:  # a file from before the CLIs: a chat already set up stays the chat
+        backend = "chat" if "backend" not in saved and out["target"] and is_ai_chat(out["target"]) else "auto"
+    out["answer"] = dict(answer, submit=_flag(answer.get("submit"), False), backend=backend,
                          about=about[:ABOUT_MAX] if isinstance(about, str) else "",
                          recent=recent_instructions(answer.get("recent")))
     return out

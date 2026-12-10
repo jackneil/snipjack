@@ -5,8 +5,10 @@ with each question, Submit, and one line on what goes where.
 Whether a CLI is here and signed in takes a moment to learn (a status command each, run on a
 worker thread with the scrubbed environment); the window opens at once and fills the marks in.
 """
+import logging
 import threading
 import tkinter as tk
+import traceback
 from tkinter import font as tkfont
 
 from . import asker, core, plat, ui
@@ -15,6 +17,7 @@ PRIVACY = ("The picture of the question, your instruction and About me go to Ant
            "account. Nothing else is sent.")
 LOOKING = "Looking..."
 CHAT_NOTE = "uses the paste spot on the Snip tab"
+log = logging.getLogger("snipper")
 POLL_MS = 100  # how often the window looks whether the lookup thread is done
 SAVE_AFTER_MS = 700  # About me is saved this long after the typing stops, and when the window closes
 DIGIT_FONTS = ("Consolas", "Menlo", "Courier New", "Courier")  # fallbacks whose digits all have one width
@@ -40,22 +43,23 @@ def counter_words(count, most=core.ABOUT_MAX):
 
 
 class AnswerOptions:
-    """The window, opened from the Snip tab. app: the SnipJack app; look_up(kind) -> (Found, signed
-    in): asker.look_up, or the self-test's stand-in."""
+    """The window, opened from the Snip tab. app: the SnipJack app. Each CLI is looked up with
+    asker.look_up, or app.cli_states_hook (the self-test's stand-in) when that's set."""
 
-    def __init__(self, app, look_up=asker.look_up):
-        self.app, self.look_up = app, look_up
+    def __init__(self, app):
+        self.app = app
         self.win = self.about = self.count = None
         self.marks = {}  # kind -> StringVar beside its choice
         self.states = {}  # kind -> (Found, signed in), once learned
         self.saving = None
+        self.built_at = None  # the scaling it was built for
         self.backend_var = tk.StringVar(master=app.root)
 
     def open(self):
         """Up, in front; built again when the display scaling changed since."""
         app = self.app
         if self.win is not None and self.win.winfo_exists():
-            if getattr(self, "built_at", None) == app.px(1000):
+            if self.built_at == app.px(1000):
                 self.win.deiconify()
                 self.win.lift()
                 self.win.focus_force()
@@ -153,11 +157,14 @@ class AnswerOptions:
             self.marks[kind].set(LOOKING)
         win, root, states = self.win, self.app.root, {}
 
+        look_up = self.app.cli_states_hook or asker.look_up
+
         def work():  # never touches Tk: a thread can't, unless Tk's mainloop runs
             for kind in asker.KINDS:
                 try:
-                    states[kind] = self.look_up(kind)
-                except Exception:  # noqa: BLE001 - a lookup that breaks is shown, not raised on a thread
+                    states[kind] = look_up(kind)
+                except Exception:  # noqa: BLE001 - a lookup that breaks is shown, and logged, not raised
+                    log.error(traceback.format_exc())
                     states[kind] = (asker.Found(kind, None, "missing"), None)
         worker = threading.Thread(target=work, name="answer-options", daemon=True)
         worker.start()
@@ -178,8 +185,9 @@ class AnswerOptions:
         for kind, (found, signed) in states.items():
             self.marks[kind].set(asker.state_words(found.state, signed))
         if not self.backend_var.get():  # "auto": show which it would ask now
-            here = [kind for kind in asker.KINDS if states[kind][0].state == "found"]
-            self.backend_var.set(here[0] if here else "chat")
+            kind, _path = asker.pick_backend("auto", {k: found for k, (found, _s) in states.items()},
+                                             {k: signed for k, (_f, signed) in states.items()})
+            self.backend_var.set(kind)
 
     # -- saving --
 
@@ -231,6 +239,3 @@ class AnswerOptions:
         self.about = None
         if win is not None and win.winfo_exists():
             win.destroy()
-
-    def window_id(self):
-        return plat.tk_window_id(self.win) if self.win is not None and self.win.winfo_exists() else None

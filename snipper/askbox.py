@@ -13,18 +13,21 @@ The same card asks back (ask()): the CLI's question over an empty field for the 
 """
 import os
 import sys
+import time
 import tkinter as tk
+from contextlib import contextmanager
 from tkinter import font as tkfont
 
 from PIL import Image, ImageDraw, ImageTk
 
 from . import answer, plat, ui
-from .orb import place, screen_of
+from .orb import HIDE_S, overlaps, place, screen_of
 
 WIDTH = 420  # at 100 percent
 FOCUS_CHECK_MS = 300
 CLICK_TO_TYPE = "Click here to type"
 KEYS_HINT = "Enter asks   → or Tab takes the grey words   Esc cancels"
+BACK_HINT = "Enter answers   Esc stops   It sees only the page: never give it a password or a code"
 
 
 def suggestion(recent, key):
@@ -112,8 +115,8 @@ class AskBox:
                          highlightthickness=1, highlightbackground=ui.RULE, highlightcolor=ui.BLUE)
         canvas.create_window(pad, y, window=entry, anchor="nw", width=width - 2 * pad, height=entry_h)
         y += entry_h + px(6)
-        hint = canvas.create_text(pad, y, text=KEYS_HINT if question is None else "Enter answers   Esc stops",
-                                  anchor="nw", fill=ui.MUTED, font=small)
+        hint = canvas.create_text(pad, y, text=KEYS_HINT if question is None else BACK_HINT,
+                                  anchor="nw", fill=ui.MUTED, font=small, width=width - 2 * pad)
         height = canvas.bbox(hint)[3] + pad
         self.hint, self.canvas, self.entry = hint, canvas, entry
         card = Image.new("RGBA", (width * 4, height * 4), (0, 0, 0, 0))
@@ -150,6 +153,27 @@ class AskBox:
         self.update_ghost()
         self.checking = self.root.after(FOCUS_CHECK_MS, self.check_focus)
 
+    def at_end(self):
+        """The caret after the last character (Tk counts an emoji as two, so not len())."""
+        return self.entry.index("insert") == self.entry.index("end")
+
+    @contextmanager
+    def hidden(self, rect=None):
+        """See-through while the screen is copied, when it's up and (given rect) over rect, as the
+        orb is: the question's picture never holds the box."""
+        top = self.top
+        if top is None or self.at is None or (rect is not None and not overlaps(self.at, rect)):
+            yield
+            return
+        try:
+            top.attributes("-alpha", 0.0)
+            top.update_idletasks()
+            time.sleep(HIDE_S)
+            yield
+        finally:
+            if self.top is top and top.winfo_exists():
+                top.attributes("-alpha", 1.0)
+
     def has_keys(self):
         try:
             return self.top is not None and self.root.focus_get() is self.entry
@@ -171,7 +195,7 @@ class AskBox:
 
     def focused(self, _event=None):
         if self.click_to_type and self.top is not None:
-            self.canvas.itemconfigure(self.hint, text=KEYS_HINT if self.offered else "Enter answers   Esc stops",
+            self.canvas.itemconfigure(self.hint, text=KEYS_HINT if self.offered else BACK_HINT,
                                       fill=ui.MUTED)
             self.entry.focus_force()
 
@@ -183,7 +207,7 @@ class AskBox:
         if self.top is None or self.ghost_label is None:
             return
         rest = ghost(self.entry.get(), self.offered)
-        at_end = self.entry.index("insert") == len(self.entry.get())
+        at_end = self.at_end()
         if rest and at_end and not self.entry.selection_present():
             x = self.words_font.measure(self.entry.get()) + 1
             self.ghost_label.configure(text=rest)
@@ -196,7 +220,7 @@ class AskBox:
         moves the caret as ever, and Tab does nothing (it never leaves the box)."""
         typed = self.entry.get()
         rest = ghost(typed, self.offered)
-        if rest and self.entry.index("insert") == len(typed) and not self.entry.selection_present():
+        if rest and self.at_end() and not self.entry.selection_present():
             self.entry.insert("end", rest)
             self.entry.icursor("end")
             self.update_ghost()
@@ -238,6 +262,3 @@ class AskBox:
         top, self.top = self.top, None
         if top is not None and top.winfo_exists():
             top.destroy()
-
-    def window_id(self):
-        return plat.tk_window_id(self.top) if self.top is not None and self.top.winfo_exists() else None

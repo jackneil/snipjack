@@ -20,6 +20,7 @@ on the same way from there (chosen). Stopping the run kills the call.
 The log gets what happened and why in numbers and kinds, never the page's words or the chat's, nor
 the instruction, the About me note or the CLI's reply.
 """
+import contextlib
 import io
 import logging
 import sys
@@ -52,7 +53,8 @@ SAME_PICTURE = 0.001  # how much of the question may change while the chat answe
 SAME_THUMB = 320
 NEAR = 20  # rect units around a fallback click whose picture must change
 MARGIN = 16  # picture pixels of margin round a small part before it's read
-CHANGED = "The question changed while the chat answered, so nothing was clicked."
+CHANGED = "The question changed while it was being answered, so nothing was clicked."
+ASK_BACK_MAX = 300  # characters of a CLI's question shown to the person
 
 
 class AnswerRun:
@@ -119,7 +121,7 @@ class AnswerRun:
         def poll():
             if worker.is_alive():
                 if time.monotonic() > give_up:
-                    return self.end(f"Didn't answer: {slow}." + self.so_far(), alert=True)
+                    return self.end(f"Didn't answer: {slow}." + self.so_far(), alert=True, note=f"too slow: {slow}")
                 self.later(POLL_MS, poll)
             elif "error" in got:
                 raise got["error"]
@@ -134,8 +136,10 @@ class AnswerRun:
             self.app.orb.say(short)
 
     def grab(self, rect):
-        """A picture of rect off the screen, with the orb see-through first when it's over rect."""
-        with self.app.orb.hidden(rect):
+        """A picture of rect off the screen, with the orb and the instruction box see-through first
+        when they're over rect: the question's picture holds neither."""
+        box = self.box
+        with self.app.orb.hidden(rect), (box.hidden(rect) if box is not None else contextlib.nullcontext()):
             return plat.grab(rect)
 
     def stop_words(self, words="to stop"):
@@ -245,28 +249,37 @@ class AnswerRun:
         granted = plat.permissions()
         for what in ("screen", "access"):
             if not granted.get(what, True):
-                return self.end(f"Didn't answer: {core.permission_off(what)}", alert=True)
+                return self.end(f"Didn't answer: {core.permission_off(what)}", alert=True, note="a permission is off")
         picked = app.picked_now()
         if picked.kind == "screen":
             return self.end("Answer it needs the question's window, or an area around the question, picked as "
-                            "what to copy, not a whole screen.", alert=True)
+                            "what to copy, not a whole screen.", alert=True, note="a whole screen is picked")
         if picked.why:
             return self.end(f"Didn't answer: {picked.why}", alert=True, note="what it copies can't be copied")
         self.backend, self.exe = app.answer_backend()
         cli = self.backend != "chat"
         if cli and self.exe is None and app.asker_hook is None:
             name = asker.NAMES[self.backend]
+            if asker.locate(self.backend, wait=False).state == "shim":
+                return self.end(f"Answer it is set to ask {name}, but {name} is only installed as an npm script, "
+                                f"which SnipJack can't run. Install the native {name} command line tool, or pick "
+                                "another in Answer it options.", alert=True, note=f"{self.backend}: only an npm script")
             return self.end(f"Answer it is set to ask {name}, but {name}'s command line tool isn't on this "
                             "computer. Install it, or pick another in Answer it options.", alert=True,
                             note=f"{self.backend} not found")
         mine = app.own_windows()
         if cli:
             if picked.rect is None:
-                return self.end("Pick the question as what to copy first.", alert=True)
+                return self.end("Pick the question as what to copy first.", alert=True, note="no question picked")
         else:
             spot, target = app.saved_spot()
             if picked.rect is None or spot is None or not target:
-                return self.end("Pick the question as what to copy and the chat as the paste spot first.", alert=True)
+                if app.settings()["answer"]["backend"] == "auto":
+                    return self.end("Answer it found no Claude or Codex signed in on this computer, so it asks a chat "
+                                    "window instead. Pick the question as what to copy and the chat as the paste "
+                                    "spot, or see Answer it options.", alert=True, note="auto: no CLI, no chat")
+                return self.end("Pick the question as what to copy and the chat as the paste spot first.", alert=True,
+                                note="no question or chat picked")
             self.chat = plat.find_window(target, exclude=mine)
             if self.chat is None:
                 return self.end(core.not_open_message(target), alert=True, note="the chat window isn't open")
@@ -277,20 +290,15 @@ class AnswerRun:
             self.question = app._window_under(((left + right) // 2, (top + bottom) // 2), mine)
             self.fixed = tuple(picked.rect)
         if self.question is None:
-            return self.end("No window shows under what it copies.", alert=True)
-        if cli:  # the box asks what to do while the question is read, where it is, in front as it is
+            return self.end("No window shows under what it copies.", alert=True, note="no window under what it copies")
+        if cli:  # the question in front, then the box asks what to do while the question is read
             log.info(f"answer: started, a {picked.kind} pick, asking {self.backend}")
             self.site = answer.site_key(self.question)
-            offered = askbox.suggestion(app.settings()["answer"]["recent"], self.site)
-            self.box = askbox.AskBox(app.root, app.px, lambda text: self.guarded(lambda: self.instructed(text)),
-                                     lambda: self.guarded(self.cancelled))
-            self.box.open(picked.rect, offered)
-            self.say("Answer it: what should it do? Enter asks." + self.stop_words("to stop"))
             self.hide()
-            return self.later(HIDE_MS, self.read_question)
+            return self.forward(self.ask_what)
         if self.question["id"] == self.chat["id"]:
             return self.end("The chat's window is over what it copies, or holds the question in another tab. Move "
-                            "the chat off the question, or put the question in a window of its own.", alert=True)
+                            "the chat off the question, or put the question in a window of its own.", alert=True, note="the chat is over the question")
         # the window as it is now: a browser window picked on a ChatGPT tab may show Slack by now. A
         # Yes counts for that window showing that title, so one conversation is asked about once.
         seen = (self.chat["id"], core.normalize_title(self.chat.get("title")))
@@ -306,6 +314,17 @@ class AnswerRun:
         self.say("Answer it: reading the question...")
         self.hide()
         self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
+
+    def ask_what(self):
+        """The instruction box by the question, the grey words this site's last; the question is
+        read meanwhile (with the box see-through, so it isn't in the picture)."""
+        app = self.app
+        offered = askbox.suggestion(app.settings()["answer"]["recent"], self.site)
+        self.box = askbox.AskBox(app.root, app.px, lambda text: self.guarded(lambda: self.instructed(text)),
+                                 lambda: self.guarded(self.cancelled))
+        self.box.open(self.where(), offered)
+        self.say("Answer it: what should it do? Enter asks." + self.stop_words("to stop"))
+        self.later(HIDE_MS, self.read_question)
 
     def ask_to_send(self):
         """Ask before sending to a paste spot that isn't a chat SnipJack knows. The press came from
@@ -328,7 +347,7 @@ class AnswerRun:
         """This app's windows out of the way of the question (they come back at the end)."""
         app = self.app
         app._clear_cards()
-        for win in (app.panel, app.history_win, app.advanced_win):
+        for win in (app.panel, *app.side_windows()):
             if win is not None and win.winfo_exists() and win.state() == "normal":
                 plat.withdraw_now(win)
                 if win not in self.hidden:
@@ -338,7 +357,7 @@ class AnswerRun:
         if plat.modifiers_down() or plat.buttons_down():  # the shortcut's own keys are probably still held
             if time.monotonic() < give_up:
                 return self.later(30, lambda: self.keys_up(give_up))
-            return self.end("Didn't answer: a key or mouse button stayed down.", alert=True)
+            return self.end("Didn't answer: a key or mouse button stayed down.", alert=True, note="a key or button stayed down")
         self.forward(self.read_question)
 
     def forward(self, then):
@@ -419,10 +438,10 @@ class AnswerRun:
                  f"scale {self.scale:g}")
         if not self.tree and self.fixed is None:
             return self.end("Couldn't read this page's choices from its window. Pick an area around the question "
-                            "as what to copy, instead of the whole window.", alert=True)
+                            "as what to copy, instead of the whole window.", alert=True, note="a window pick with no tree")
         why = answer.stop_reason(self.marks, self.area, found["captcha"])
         if why:
-            return self.end(why, alert=True)
+            return self.end(why, alert=True, note="stopped before asking")
         self.read_done = True
         if self.backend == "chat":
             return self.send()
@@ -451,8 +470,6 @@ class AnswerRun:
     # -- 4: the send --
 
     def send(self):
-        if self.backend != "chat":
-            return self.ask_cli()
         app = self.app
         self.code = answer.make_code()
         self.marked = answer.draw_marks(self.sent, self.marks, self.area[:2], self.scale)
@@ -473,11 +490,14 @@ class AnswerRun:
         self.marked.save(png, "PNG")
         prompt = answer.cli_prompt(self.instruction, self.app.settings()["answer"]["about"], self.exchange)
         self.asking = asker.Ask(self.backend, self.exe, prompt, png.getvalue(), argv=self.app.asker_hook)
-        self.app.trace["answer_instruction"] = self.instruction  # for the self-test, never logged
-        self.app.trace["answer_exchange"] = list(self.exchange)
+        if self.app.testing:  # for the self-test, never logged, and never kept otherwise
+            self.app.trace["answer_instruction"] = self.instruction
+            self.app.trace["answer_exchange"] = list(self.exchange)
         self.asked_at = time.monotonic()
         self.say(f"Answer it: asking {name}..." + self.stop_words(), short=f"Asking {name}")
-        self.work(self.asking.run, self.asked, limit=asker.ASK_LIMIT_S + 10, slow=f"{name} took too long to answer")
+        tries = 2 if self.backend == "codex" else 1  # Codex may be asked again on its default model
+        self.work(self.asking.run, self.asked, limit=tries * asker.ASK_LIMIT_S + 10,
+                  slow=f"{name} took too long to answer")
 
     def asked(self, result):
         """The CLI's reply: an answer goes on to chosen; a failure or a question ends the run."""
@@ -486,11 +506,16 @@ class AnswerRun:
         name = asker.NAMES[self.backend]
         seconds = time.monotonic() - (self.asked_at or time.monotonic())
         model = (ask.model if ask is not None else None) or "its default model"
+        if ask is not None and ask.retried:
+            log.info(f"answer: {self.backend} refused {asker.MODELS[self.backend]}, so it was asked again on its default")
         if why:
             if ask is not None and not ask.started_ok:
                 asker.forget(self.backend)
-            log.info(f"answer: {self.backend} ({model}) gave no answer in {seconds:.1f} s: {why}")
-            hint = f" Run {self.backend} in a terminal once and sign in." if why == "isn't signed in" else ""
+            code = ask.proc.returncode if ask is not None and ask.proc is not None else None
+            log.info(f"answer: {self.backend} ({model}) gave no answer in {seconds:.1f} s: {why} (exit {code})")
+            login = "claude" if self.backend == "claude" else "codex login"
+            hint = (f" Run {login} in a terminal once to sign in, or pick another in Answer it options."
+                    if why in (asker.SIGNED_OUT, asker.KEY_SIGN_IN) else "")
             return self.end(f"Didn't answer: {name} {why}.{hint} Nothing was clicked.", alert=True,
                             note=f"{self.backend}: {why}")
         got = answer.from_json(data)
@@ -516,7 +541,7 @@ class AnswerRun:
         self.box = askbox.AskBox(self.app.root, self.app.px,
                                  lambda text: self.guarded(lambda: self.answered_back(question, text)),
                                  lambda: self.guarded(self.cancelled_back))
-        self.box.open(self.where(), "", question=question)
+        self.box.open(self.where(), "", question=f"{name} asks: {question[:ASK_BACK_MAX]}")
         self.say(f"Answer it: {name} asks you something first. Enter answers it.")
 
     def answered_back(self, question, reply):
@@ -548,7 +573,7 @@ class AnswerRun:
         """A picture of the chat window, or None after ending the run when it's gone."""
         live = plat.window_info(self.chat["id"])
         if live is None:
-            self.end("The chat window closed before it answered.", alert=True)
+            self.end("The chat window closed before it answered.", alert=True, note="the chat window closed")
             return None
         try:
             return plat.grab_window(live)
@@ -626,15 +651,15 @@ class AnswerRun:
             self.say("Answer it: waiting for the keyboard and mouse to be still...")
             return self.later(250, lambda: self.when_quiet(then, again, waited=True))
         self.end("You were using the keyboard or mouse, so it didn't click." + self.stop_words("to try again"),
-                 alert=True)
+                 alert=True, note="the keyboard or mouse was in use")
 
     def recheck(self):
         live = plat.window_info(self.question["id"])
         if live is None:
-            return self.end("The question's window closed while the chat answered. Nothing was clicked.", alert=True)
+            return self.end("The question's window closed while it was being answered. Nothing was clicked.", alert=True, note="the question's window closed")
         if core.normalize_title(live.get("title")) != core.normalize_title(self.question.get("title")):
-            return self.end("The question's window changed while the chat answered (another page or tab). "
-                            "Nothing was clicked.", alert=True)
+            return self.end("The question's window changed while it was being answered (another page or tab). "
+                            "Nothing was clicked.", alert=True, note="the question's window changed")
         self.question = live
         self.hide()
         self.later(HIDE_MS, self.recheck_picture)
@@ -656,9 +681,9 @@ class AnswerRun:
     def reread(self, found):
         controls, captcha = found
         if not controls:
-            return self.end("Couldn't read the page's controls again, so nothing was clicked.", alert=True)
+            return self.end("Couldn't read the page's controls again, so nothing was clicked.", alert=True, note="the controls couldn't be read again")
         if answer.captcha_in(captcha, self.area):
-            return self.end(answer.stop_reason([], self.area, True), alert=True)
+            return self.end(answer.stop_reason([], self.area, True), alert=True, note="a CAPTCHA on the page")
         fresh = answer.in_area(controls, self.area)
         if not answer.same_controls(self.marks, fresh):
             return self.end(CHANGED, alert=True, note="the question's controls changed")
@@ -700,7 +725,7 @@ class AnswerRun:
             return self.later(CONFIRM_MS, self.confirm)
         why = self.input_problem()
         if why:
-            return self.end(why + self.so_far(), alert=True)
+            return self.end(why + self.so_far(), alert=True, note="the front or the input changed before a click")
         mark = self.steps[index]
         if mark.get("read"):
             near = (mark["rect"][0] - NEAR, mark["rect"][1] - NEAR, mark["rect"][2] + NEAR, mark["rect"][3] + NEAR)
@@ -716,7 +741,7 @@ class AnswerRun:
                                     "Nothing was clicked.", alert=True, note=f"choice {mark['number']} not found again")
                 why = self.input_problem()  # the read took a moment: anything since then stops it too
                 if why:
-                    return self.end(why + self.so_far(), alert=True)
+                    return self.end(why + self.so_far(), alert=True, note="the front or the input changed after reading again")
                 again = dict(mark, rect=line[:4])
                 self.near_before = (self.crop(img, self.around(again)), again)
                 self.click(again, index)
@@ -739,7 +764,7 @@ class AnswerRun:
                 why = f"Something covered {mark['number']} just before the click, so it didn't click."
             else:
                 why = f"{plat.ui['os_name']} refused the click on {mark['number']}."
-            return self.end(why + self.so_far(), alert=True)
+            return self.end(why + self.so_far(), alert=True, note="the click didn't land")
         self.done_steps.append(mark["number"])
         if mark["kind"] != "text":
             return self.later(CLICK_GAP_MS, lambda: self.act(index + 1))
@@ -751,9 +776,9 @@ class AnswerRun:
         the text."""
         why = self.input_problem()
         if why:
-            return self.end(why + " Nothing was typed.", alert=True)
+            return self.end(why + " Nothing was typed.", alert=True, note="the front or the input changed before typing")
         if not plat.press_keys("cmd+a" if MAC else "ctrl+a", self.question):
-            return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True)
+            return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True, note="the select-all key was refused")
         plat.text_to_clipboard(self.got["text"])
         self.typed = True
         seq = plat.clipboard_seq()
@@ -763,9 +788,9 @@ class AnswerRun:
             if problem is None and plat.clipboard_seq() != seq:
                 problem = "Something else changed the clipboard, so it stopped."
             if problem:
-                return self.end(problem + " Nothing was typed.", alert=True)
+                return self.end(problem + " Nothing was typed.", alert=True, note="the input or the clipboard changed before the paste")
             if not plat.press_paste(self.question):
-                return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True)
+                return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True, note="the paste key was refused")
             self.later(PASTE_SETTLE_MS, lambda: self.act(index + 1))
         self.later(CLICK_GAP_MS, paste)
 
@@ -781,7 +806,7 @@ class AnswerRun:
             before, mark = self.near_before
             after = self.crop(self.grab(self.area), self.around(mark))
             if core.changed_fraction(core.thumbnail(before, 32), core.thumbnail(after, 32)) == 0:
-                return self.end(f"Clicked {mark['number']}, but nothing changed there. Check it.", alert=True)
+                return self.end(f"Clicked {mark['number']}, but nothing changed there. Check it.", alert=True, note="nothing changed after the click")
             return self.done()
         self.work(self.reader(), self.confirmed)
 
@@ -789,7 +814,7 @@ class AnswerRun:
         controls, captcha = found
         why = answer.confirm(self.got, self.picked, controls, cleared=self.clear)
         if why:
-            return self.end(why, alert=True)
+            return self.end(why, alert=True, note="the page didn't show the answer as chosen")
         self.done(controls, captcha)
 
     def done(self, controls=None, captcha=None):

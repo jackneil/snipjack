@@ -159,11 +159,15 @@ def site_key(window):
     ('google chrome|canvas', 'notepad|notepad')
     >>> site_key({"title": "Untitled"}), site_key(None)
     ('|untitled', '|')
+    >>> site_key({"exe": "msedge.exe", "title": "Quiz 4 - Canvas - Microsoft\\u200b Edge"}), site_key({"exe": "x", "title": "[2] ● Chat - Teams"})
+    ('msedge|canvas', 'x|teams')
     """
     window = window or {}
     exe = re.split(r"[\\/]", str(window.get("exe") or ""))[-1].lower()
     exe = exe[:-4] if exe.endswith(".exe") else exe
-    title = re.sub(r"^\(\d+\+?\)\s*|\s*\(\d+\+?\)$", "", str(window.get("title") or "").strip())
+    title = str(window.get("title") or "").replace("​", "").strip()  # Edge puts one in its own name
+    title = re.sub(r"^(?:\(\d+\+?\)|\[\d+\]|[●*])\s*|\s*\(\d+\+?\)$", "", title)
+    title = re.sub(r"^(?:\(\d+\+?\)|\[\d+\]|[●*])\s*", "", title)  # "[2] ● Chat": both marks
     parts = [p.strip() for p in re.split(r"\s+[-|·–—]\s+", title) if p.strip()]
     if len(parts) > 1 and parts[-1].lower() in BROWSER_NAMES:
         parts.pop()

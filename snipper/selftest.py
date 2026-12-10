@@ -1982,6 +1982,26 @@ class SelfTest:
                   and opened.get("selected") and app.trace.get("answer_instruction") == "pick the blue one"
                   and survey.color.get() == "Blue", (opened, app.trace.get("answer_instruction")), needs=both)
 
+            # the box inside the question's area (a maximized window leaves no room round it): the
+            # picture that's asked about, and checked again before the click, never holds it
+            inside = {}
+            real_place = askbox.place
+
+            def place_inside(area, screen, size, gap=0):
+                inside["area"] = area
+                return area[0] + 4, area[1] + 4
+            askbox.place = place_inside
+            try:
+                ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue,
+                    box=lambda b: (inside.update(at=b.at), keys(b, "Return")))
+            finally:
+                askbox.place = real_place
+            check("the box inside the question's area, as on a maximized window: it's kept out of the picture, so "
+                  "the question reads as unchanged and the pick is clicked",
+                  inside.get("at") is not None and overlaps(inside["at"], inside["area"])
+                  and survey.color.get() == "Blue" and app.status.get() == "Picked 2, Blue.",
+                  (inside, survey.color.get(), app.status.get()), needs=both)
+
             # asking back: one question for the person, then the answer
             which = {"numbers": [], "words": "", "text": None, "question": "Which color is your favorite?"}
             back = {}
@@ -2004,9 +2024,9 @@ class SelfTest:
 
             ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=[which, blue],
                 box=answer_back)
-            check("asking back: its one question comes up in the box, and the answer goes back with it, then the "
-                  "page is filled in",
-                  back.get("asked") and back.get("question") == "Which color is your favorite?"
+            check("asking back: its one question comes up in the box, saying who asks, and the answer goes back "
+                  "with it, then the page is filled in",
+                  back.get("asked") and back.get("question") == "Claude asks: Which color is your favorite?"
                   and app.trace.get("answer_exchange") == [("Which color is your favorite?", "Blue")]
                   and survey.color.get() == "Blue" and app.status.get() == "Picked 2, Blue.",
                   (back, app.trace.get("answer_exchange"), survey.color.get(), app.status.get()), needs=both)
@@ -2035,7 +2055,9 @@ class SelfTest:
             pump(5, until=lambda: options.states)
             first = {kind: mark.get() for kind, mark in options.marks.items()}
             picked = options.backend_var.get()
+            options.win.attributes("-topmost", True)  # over the survey, for the pictures
             if self.shot_path and self.granted["screen"]:
+                pump(0.3)
                 self.window_shot("-options-states-1", options.win)
             states.update(claude=(asker.Found("claude", "C:/x/claude.cmd", "shim"), None),
                           codex=(asker.Found("codex", None, "missing"), None))
