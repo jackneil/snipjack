@@ -13,7 +13,9 @@ subscription sign-in, never bill a key that happens to be set.
 """
 import base64
 import json
+import ntpath
 import os
+import posixpath
 import shutil
 import signal
 import subprocess
@@ -101,7 +103,7 @@ def find_cli(kind, which=shutil.which, exists=os.path.isfile, login_shell=None, 
         return Found(kind, path, "found")
     if platform == "darwin" and login_shell is not None:
         path = login_shell(kind)
-        if path and os.path.isabs(path) and exists(path):
+        if path and posixpath.isabs(path) and exists(path):
             return Found(kind, path, "found")
     return Found(kind, shim, "shim") if shim else Found(kind, None, "missing")
 
@@ -171,7 +173,7 @@ def command(kind, exe, work, picture, schema, model):
     ...
     ValueError: the CLI's path must be absolute: 'claude'
     """
-    if not (os.path.isabs(exe) or Path(exe).is_absolute() or str(exe).startswith("/")):
+    if not (ntpath.isabs(str(exe)) or posixpath.isabs(str(exe))):  # either form, on any host
         raise ValueError(f"the CLI's path must be absolute: {exe!r}")
     exe = str(exe)
     if kind == "claude":
