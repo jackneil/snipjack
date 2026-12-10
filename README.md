@@ -13,7 +13,7 @@ Copy part of your screen, a whole window or a whole screen again and again with 
 - **Follows the window you paste into.** If it moves, grows, gets minimized, or is closed and opened again, the paste still finds it. If some other window is in front, nothing is pasted and it tells you why.
 - **Copy the words as text.** Reads the words in what you picked and puts them on the clipboard as plain text, even text that's hard to see.
 - **Watch and send on change.** Keeps an eye on what you picked and sends it to the paste spot when it changes, with a wait you choose between sends.
-- **Answer a question with a chat.** Sends a question on the screen to a chat like ChatGPT, reads which choice the chat names, and clicks it (or types its answer) back in the question's window. Submit is pressed only if you turn that on.
+- **Answer a question.** Sends a question on the screen to Claude Code, Codex, or a chat like ChatGPT, reads which choice it names, and clicks it (or types its answer) back in the question's window. Submit is pressed only if you turn that on.
 - **A message with the paste.** Type a line to go in with the picture. `{time}` and `{date}` fill in when it's sent.
 - **Advanced paste settings for the odd app.** The key that sends, keys to press before or after each paste, pasting the words instead of the picture, and more, out of the way until you need them. [What do you want it to do?](#what-do-you-want-it-to-do) lists which to set for what.
 - **History.** Every copy is kept (the newest 50 unless you change it), so you can copy or paste an earlier one again.
@@ -169,7 +169,7 @@ It stops, says why, and clicks nothing when:
 - the question changed or closed while the chat answered;
 - you're using the mouse or keyboard when it's about to click (it waits up to 10 seconds for them to be still).
 
-Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, brings its window back with a beep. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. Afterwards the clipboard holds the numbered picture, as after any paste.
+Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, brings its window back with a beep. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. When asking a chat window, the clipboard holds the numbered picture afterwards, as after any paste.
 
 It's for forms and checklists you'd fill in yourself. It checks that it did what the chat said, not that the chat was right. Tested with Chrome and with SnipJack's own test windows on Windows and macOS.
 

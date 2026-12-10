@@ -118,7 +118,9 @@ class Orb:
         self.top = self.canvas = None
         self.images = []  # PhotoImages the canvas shows, kept alive
         self.dots = []
-        self.pulse = self.closing = None
+        self.dot_colors = []
+        self.keyed = False
+        self.pulse = self.closing = self.restoring = None
         self.step = 0
         self.state = "working"
         self.text = ""
@@ -164,22 +166,23 @@ class Orb:
             return
         self.see_through = True
         try:
-            self.top.attributes("-alpha", 0.0)
-            self.top.update_idletasks()
+            plat.overlay_visible(self.top, False)
             time.sleep(HIDE_S)
             yield
         finally:
             self.see_through = False
             if self.top is not None:
-                self.top.attributes("-alpha", 1.0)
+                plat.overlay_visible(self.top, True)
 
     def close(self):
         self._cancel(self.pulse)
         self._cancel(self.closing)
-        self.pulse = self.closing = None
+        self._cancel(self.restoring)
+        self.pulse = self.closing = self.restoring = None
         top, self.top, self.canvas, self.at = self.top, None, None, None
         self.images.clear()
         self.dots.clear()
+        self.dot_colors.clear()
         if top is not None and top.winfo_exists():
             top.destroy()
 
@@ -197,10 +200,10 @@ class Orb:
         top = tk.Toplevel(self.root)
         top.withdraw()
         top.title("SnipJack answering")
-        key = plat.overlay_window(top, "show")
-        top.attributes("-topmost", True)
-        self.bg = key or "systemTransparent"
-        if key is None:
+        key = plat.overlay_window(top, "orb")
+        self.keyed = key is not None
+        self.bg = key or ui.INK
+        if not self.keyed:
             top.configure(bg=self.bg)
         canvas = tk.Canvas(top, bg=self.bg, highlightthickness=0, bd=0, cursor="hand2")
         canvas.pack(fill="both", expand=True)
@@ -244,33 +247,56 @@ class Orb:
         text_w, text_h = x1 - x0, y1 - y0
         height = max(2 * radius, text_h + 2 * px(7))
         width = pad + dot + px(9) + text_w + px(14)
-        pill = self._pill(width, height, radius)
-        self.images = [pill]
         canvas.delete("all")
         canvas.configure(width=width, height=height)
-        canvas.create_image(0, 0, image=pill, anchor="nw")
         color = {"working": WORKING, "done": DONE, "stopped": STOPPED}[self.state]
-        if self.state == "working" and not plat.reduce_motion():
-            self.dots = [self._dot(dot, _mix(DIM, WORKING, breath(i))) for i in range(FRAMES)]
+        colors = ([_mix(DIM, WORKING, breath(i)) for i in range(FRAMES)]
+                  if self.state == "working" and not plat.reduce_motion() else [color])
+        if self.keyed:
+            pill = self._pill(width, height, radius)
+            self.images = [pill]
+            canvas.create_image(0, 0, image=pill, anchor="nw")
+            self.dots = [self._dot(dot, c) for c in colors]
+            self.dot_colors = []
+            self.dot_item = canvas.create_image(pad, (height - dot) // 2,
+                                                image=self.dots[self.step % len(self.dots)], anchor="nw")
         else:
-            self.dots = [self._dot(dot, color)]
-        self.dot_item = canvas.create_image(pad, (height - dot) // 2, image=self.dots[self.step % len(self.dots)],
-                                            anchor="nw")
+            self.images = []
+            self.dots = []
+            self.dot_colors = colors
+            y0 = (height - dot) // 2
+            self.dot_item = canvas.create_oval(pad, y0, pad + dot, y0 + dot,
+                                               fill=colors[self.step % len(colors)], outline="")
         canvas.create_text(pad + dot + px(9), height // 2, text=self.text, anchor="w", width=wrap, fill=ui.ON_INK,
                            font=words)
         monitors = plat.monitors() or [plat.virtual_screen()]
         x, y = place(self.area, screen_of(self.area, monitors), (width, height))
         self.at = (x, y, x + width, y + height)
         self.top.geometry(f"{width}x{height}+{x}+{y}")
-        if self.top.state() == "withdrawn":
+        was_withdrawn = self.top.state() == "withdrawn"
+        front = plat.remember_front() if was_withdrawn else None
+        if was_withdrawn:
             self.top.deiconify()
-        self.top.lift()
+        plat.overlay_shown(self.top, (x, y, width, height), "orb")
+        if front is not None:
+            plat.return_front(front)
+            self._cancel(self.restoring)
+
+            def give_back(token=front):
+                self.restoring = None
+                if self.top is not None:
+                    plat.return_front(token)
+            self.restoring = self.root.after(50, give_back)
 
     def _breathe(self):
         self._cancel(self.pulse)
         self.pulse = None
-        if self.top is None or self.state != "working" or len(self.dots) < 2:
+        seq = self.dots if self.keyed else self.dot_colors
+        if self.top is None or self.state != "working" or len(seq) < 2:
             return
-        self.step = (self.step + 1) % len(self.dots)
-        self.canvas.itemconfigure(self.dot_item, image=self.dots[self.step])
+        self.step = (self.step + 1) % len(seq)
+        if self.keyed:
+            self.canvas.itemconfigure(self.dot_item, image=seq[self.step])
+        else:
+            self.canvas.itemconfigure(self.dot_item, fill=seq[self.step])
         self.pulse = self.root.after(PULSE_MS // FRAMES, self._breathe)

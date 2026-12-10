@@ -11,8 +11,6 @@ suggestion, selected, so a click and Enter are all it takes.
 
 The same card asks back (ask()): the CLI's question over an empty field for the person's answer.
 """
-import os
-import sys
 import time
 import tkinter as tk
 from contextlib import contextmanager
@@ -80,6 +78,7 @@ class AskBox:
         self.click_to_type = False
         self.checking = None
         self.at = None
+        self.front = None
 
     def open(self, area, offered, question=None):
         """Up by area, offering offered (grey); question: the CLI's question, for an ask-back."""
@@ -88,20 +87,15 @@ class AskBox:
         top = self.top = tk.Toplevel(self.root)
         top.withdraw()
         top.title("SnipJack: what to do")
-        plat.overlay_window(top, "pick")  # borderless, and still able to take the keys on a Mac
-        top.attributes("-topmost", True)
-        if sys.platform == "darwin":  # see-through round the card's corners
-            key = "systemTransparent"
-            top.attributes("-transparent", True)
-            top.configure(bg=key)
-        else:
-            key = "#010203"
-            top.attributes("-transparentcolor", key)
+        key = plat.overlay_window(top, "card")
+        bg = key or ui.FACE
+        if key is None:
+            top.configure(bg=bg)
         words = tkfont.Font(root=self.root, family=plat.ui["font"], size=plat.ui["text_size"] + 1)
         small = tkfont.Font(root=self.root, family=plat.ui["font"], size=plat.ui["small_size"])
         pad, radius = px(12), px(12)
         width = px(WIDTH)
-        canvas = tk.Canvas(top, bg=key, highlightthickness=0, bd=0)
+        canvas = tk.Canvas(top, bg=bg, highlightthickness=0, bd=0)
         canvas.pack(fill="both", expand=True)
         y = pad
         self.question_item = None
@@ -119,15 +113,18 @@ class AskBox:
                                   anchor="nw", fill=ui.MUTED, font=small, width=width - 2 * pad)
         height = canvas.bbox(hint)[3] + pad
         self.hint, self.canvas, self.entry = hint, canvas, entry
-        card = Image.new("RGBA", (width * 4, height * 4), (0, 0, 0, 0))
-        ImageDraw.Draw(card).rounded_rectangle((0, 0, width * 4 - 1, height * 4 - 1), radius=radius * 4,
-                                               fill=ui.FACE, outline=ui.EDGE, width=4)
-        card = card.resize((width, height), Image.LANCZOS)
-        if key.startswith("#"):
-            card = Image.alpha_composite(Image.new("RGBA", card.size, key), card)
-        self.images = [ImageTk.PhotoImage(card, master=self.root)]
-        canvas.create_image(0, 0, image=self.images[0], anchor="nw")
-        canvas.tag_lower(canvas.find_all()[-1])
+        if key is not None:
+            card = Image.new("RGBA", (width * 4, height * 4), (0, 0, 0, 0))
+            ImageDraw.Draw(card).rounded_rectangle((0, 0, width * 4 - 1, height * 4 - 1), radius=radius * 4,
+                                                   fill=ui.FACE, outline=ui.EDGE, width=4)
+            card = card.resize((width, height), Image.LANCZOS)
+            if key.startswith("#"):
+                card = Image.alpha_composite(Image.new("RGBA", card.size, key), card)
+            self.images = [ImageTk.PhotoImage(card, master=self.root)]
+            canvas.create_image(0, 0, image=self.images[0], anchor="nw")
+            canvas.tag_lower(canvas.find_all()[-1])
+        else:
+            self.images = []
         canvas.configure(width=width, height=height)
         # the grey suggestion: a label over the entry, just after what's typed
         self.ghost_label = tk.Label(entry, text="", bg=ui.FIELD, fg=ui.MUTED, font=words, bd=0, padx=0, pady=0)
@@ -143,12 +140,10 @@ class AskBox:
         x, y0 = place(area, screen_of(area, monitors), (width, height))
         self.at = (x, y0, x + width, y0 + height)
         top.geometry(f"{width}x{height}+{x}+{y0}")
+        self.front = plat.remember_front()
         top.deiconify()
         top.lift()
-        top.update_idletasks()
-        own = plat.tk_window_id(top)
-        if own is not None:
-            plat.activate({"id": own, "pid": os.getpid()}, timeout=0.5)
+        plat.overlay_shown(top, (x, y0, width, height), "card")
         entry.focus_force()
         self.update_ghost()
         self.checking = self.root.after(FOCUS_CHECK_MS, self.check_focus)
@@ -166,13 +161,12 @@ class AskBox:
             yield
             return
         try:
-            top.attributes("-alpha", 0.0)
-            top.update_idletasks()
+            plat.overlay_visible(top, False)
             time.sleep(HIDE_S)
             yield
         finally:
             if self.top is top and top.winfo_exists():
-                top.attributes("-alpha", 1.0)
+                plat.overlay_visible(top, True)
 
     def has_keys(self):
         try:
@@ -243,15 +237,15 @@ class AskBox:
     def cancel(self, _event=None):
         if self.done:
             return "break"
-        self._finish()
+        self._finish(restore_front=True)
         self.on_cancel()
         return "break"
 
-    def close(self):
+    def close(self, restore_front=False):
         """Gone without a word to the run (the run ended on its own)."""
-        self._finish()
+        self._finish(restore_front=restore_front)
 
-    def _finish(self):
+    def _finish(self, restore_front=False):
         self.done = True
         if self.checking is not None:
             try:
@@ -259,6 +253,9 @@ class AskBox:
             except tk.TclError:
                 pass
             self.checking = None
+        front, self.front = self.front, None
         top, self.top = self.top, None
         if top is not None and top.winfo_exists():
             top.destroy()
+        if restore_front:
+            plat.return_front(front)

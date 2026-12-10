@@ -78,7 +78,7 @@ __all__ = [
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
     "update_target", "prepare_update", "start_update", "withdraw_now",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
-    "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "event_keysym",
+    "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "overlay_visible", "event_keysym",
     "remember_front", "return_front",
     "watch_clicks", "front_app", "press_combo",
 ]
@@ -1000,7 +1000,7 @@ _held_pages = {}  # pid -> (its app element, its AXEnhancedUserInterface before)
 _held_lock = threading.Lock()
 
 
-def _hold_page(pid, app):
+def _hold_page(pid, app, cancel=None):
     """AXEnhancedUserInterface on for pid's app until release_pages, and the page given time to
     come live the first time. Measured (probe clickkinds): with it held on, the tree follows every
     click, even after another app had the front; put back off, the tree Chrome leaves behind
@@ -1009,11 +1009,18 @@ def _hold_page(pid, app):
     the tree was live."""
     import ApplicationServices as AX
     with _held_lock:
+        if cancel and cancel():
+            return False
         if pid in _held_pages:
-            return
+            return True
         _held_pages[pid] = (app, bool(_ax_get(app, "AXEnhancedUserInterface")))
         AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
-    time.sleep(3)
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        if cancel and cancel():
+            return False
+        time.sleep(0.1)
+    return True
 
 
 def release_pages():
@@ -1029,7 +1036,7 @@ def release_pages():
             log.warning("AXEnhancedUserInterface couldn't be put back:\n" + traceback.format_exc())
 
 
-def page_controls(window, hold=False):
+def page_controls(window, hold=False, cancel=None):
     """(controls, captcha) of the web page window shows, read through Accessibility, with the same
     contract as on Windows: radio buttons ("one"), check boxes ("many"), text boxes ("text") and
     buttons ("button"), each a dict of kind, label, rect (top-left points, as click takes), group
@@ -1044,17 +1051,18 @@ def page_controls(window, hold=False):
     release_pages, which a run that reads a page more than once needs: see _hold_page. Never asked
     of this app itself, whose own main thread would have to answer."""
     import ApplicationServices as AX
-    if window.get("pid") in (None, os.getpid()):
+    if window.get("pid") in (None, os.getpid()) or (cancel and cancel()):
         return [], []
     try:
         app, element = _ax_window(window["pid"], window["id"])
-        if element is None:
+        if element is None or (cancel and cancel()):
             return [], []
         if hold:
-            _hold_page(window["pid"], app)
+            if not _hold_page(window["pid"], app, cancel=cancel):
+                return [], []
             end = time.monotonic() + 8
             found = _ax_page(element)
-            while found is None and time.monotonic() < end:
+            while found is None and time.monotonic() < end and not (cancel and cancel()):
                 time.sleep(0.5)
                 found = _ax_page(element)
             return found if found is not None else ([], [])
@@ -1065,7 +1073,7 @@ def page_controls(window, hold=False):
         AX.AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface", True)
         try:
             end = time.monotonic() + 8
-            while time.monotonic() < end:
+            while time.monotonic() < end and not (cancel and cancel()):
                 time.sleep(0.5)
                 found = _ax_page(element)
                 if found is not None:
@@ -1101,6 +1109,8 @@ def activate(window, timeout=1.0):
             NSApplicationActivateIgnoringOtherApps | NSApplicationActivateAllWindows)
         nswindow.makeKeyAndOrderFront_(None)
         nswindow.orderFrontRegardless()
+        if not NSApplication.sharedApplication().isActive():
+            return True
 
         def ready():
             if not nswindow.isKeyWindow():
@@ -2473,26 +2483,68 @@ def request_permission(what):
 
 
 def overlay_window(top, kind):
-    """Before the first map. "pick": a borderless window that can still take keys (Escape), which
-    an overrideredirect one can't on a Mac; "show": a see-through borderless one. Returns the
-    canvas background color to use (None for "pick")."""
-    if kind == "pick":
+    """Before the first map. "pick" and "card": a borderless window that can still take keys,
+    which an overrideredirect one can't on a Mac; "orb": borderless without activating; "show": a
+    see-through borderless one. Returns the canvas background color to use (None unless "show")."""
+    if kind in ("pick", "card"):
         top.tk.call("::tk::unsupported::MacWindowStyle", "style", top._w, "plain", "none")
         return None
     top.overrideredirect(True)
+    if kind == "orb":
+        return None
     top.attributes("-transparent", True)
     top.configure(bg="systemTransparent")
     return "systemTransparent"
+
+
+def _round_layer(window, radius, border_hex, shadow=False):
+    from AppKit import NSColor
+    from Quartz import CGColorCreateGenericRGB
+    window.setOpaque_(False)
+    window.setBackgroundColor_(NSColor.clearColor())
+    window.setHasShadow_(shadow)
+    view = window.contentView()
+    if view is not None:
+        view.setWantsLayer_(True)
+        layer = view.layer()
+        if layer is not None:
+            layer.setCornerRadius_(float(radius))
+            layer.setMasksToBounds_(True)
+            layer.setBorderWidth_(1.0)
+            r, g, b = (int(border_hex[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+            layer.setBorderColor_(CGColorCreateGenericRGB(r, g, b, 1.0))
+    if shadow:
+        window.invalidateShadow()
 
 
 def overlay_shown(top, screen, kind):
     """Map the overlay, then raise its level and only then set its frame: macOS pushes a borderless
     window below the menu bar unless its level is above the bar's when the frame is set. (Tk's
     -topmost would put the level back to 19.) A "pick" window takes the keys; a "show" window lets
-    every click through."""
+    every click through; an "orb" stays visible at FLASH_LEVEL without activating; a "card" comes
+    front at FLASH_LEVEL and takes the keyboard."""
     top.update_idletasks()
     window = _nswindow(top)
     if window is None:
+        return
+    if kind == "orb":
+        from AppKit import (NSWindowCollectionBehaviorCanJoinAllSpaces,
+                            NSWindowCollectionBehaviorFullScreenAuxiliary)
+        window.setLevel_(FLASH_LEVEL)
+        window.setHidesOnDeactivate_(False)
+        window.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
+                                      | NSWindowCollectionBehaviorFullScreenAuxiliary)
+        window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
+        _round_layer(window, screen[3] / 2.0, "#555b65", shadow=False)
+        window.orderFrontRegardless()
+        return
+    if kind == "card":
+        from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
+        window.setLevel_(FLASH_LEVEL)
+        window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
+        _round_layer(window, 12.0, "#807d75", shadow=True)
+        NSRunningApplication.currentApplication().activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+        window.makeKeyAndOrderFront_(None)
         return
     window.setLevel_(OVERLAY_LEVEL)
     window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
@@ -2502,6 +2554,29 @@ def overlay_shown(top, screen, kind):
         from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
         NSRunningApplication.currentApplication().activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         window.makeKeyAndOrderFront_(None)
+
+
+def overlay_visible(top, show):
+    """Take an overlay off screen or put it back without activating the app, ticking the run loop
+    once so screencapture never catches a stale frame."""
+    window = _nswindow(top)
+    if window is None:
+        top.attributes("-alpha", 1.0 if show else 0.0)
+        top.update()
+        return
+    if show:
+        window.setAlphaValue_(1.0)
+        if getattr(top, "_was_key_before_hide", False):
+            top._was_key_before_hide = False
+            window.makeKeyAndOrderFront_(None)
+        else:
+            window.orderFrontRegardless()
+    else:
+        top._was_key_before_hide = bool(window.isKeyWindow())
+        window.setAlphaValue_(0.0)
+        window.orderOut_(None)
+    from Foundation import NSDate, NSRunLoop
+    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.02))
 
 
 def event_keysym(event):

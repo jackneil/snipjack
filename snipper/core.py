@@ -1977,6 +1977,42 @@ def changed_fraction(a, b, level=16):
     return moved / max(1, len(x) // 3)
 
 
+def picture_change(before, after, width=320, level=16):
+    """How much two pictures of the same screen area differ (0 to 1), for checking a question
+    hasn't changed while it was being answered: sharp brightness (L at width) catches a changed
+    word, and coarse color (RGB averaged across at least 8 source pixels) catches a color-only
+    change while ignoring Windows ClearType subpixel fringes flipping on and off on unchanged
+    browser text.
+
+    >>> from PIL import Image
+    >>> a = Image.new("RGB", (160, 40), "white")
+    >>> b = a.copy()
+    >>> picture_change(a, b)
+    0.0
+    >>> # 1-pixel alternating orange/blue ClearType-like fringes on a stroke average out in L and coarse RGB
+    >>> for y in range(10, 30):
+    ...     a.putpixel((40, y), (190, 190, 190)); a.putpixel((41, y), (190, 190, 190))
+    ...     b.putpixel((40, y), (240, 190, 140)); b.putpixel((41, y), (140, 190, 240))
+    >>> picture_change(a, b)
+    0.0
+    >>> # A real solid color change of equal brightness still counts
+    >>> c = Image.new("RGB", (160, 40), (100, 100, 100))
+    >>> d = c.copy()
+    >>> for x in range(20, 60):
+    ...     for y in range(10, 30):
+    ...         d.putpixel((x, y), (180, 60, 60))
+    >>> picture_change(c, d) > 0.05
+    True
+    """
+    if before.size != after.size:
+        return 1.0
+    luma = changed_fraction(thumbnail(before.convert("L"), width),
+                            thumbnail(after.convert("L"), width), level=level)
+    coarse = min(64, max(16, before.width // 8))
+    color = changed_fraction(thumbnail(before, coarse), thumbnail(after, coarse), level=level)
+    return max(luma, color)
+
+
 class ChangeDetector:
     """Decides when a watched area has changed enough, and for long enough, to send. The first
     picture only sets the starting point. A picture that differs from the last one sent by more

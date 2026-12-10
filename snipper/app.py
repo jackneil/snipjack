@@ -846,6 +846,9 @@ class App:
             return None
 
     def history_copy(self, stem):
+        if self.answering is not None:
+            self._answering_busy()
+            return
         image = self._clip_or_gone(stem)
         if image is None:
             return
@@ -858,6 +861,9 @@ class App:
         self.status.set(f"Copied the clip from {core.history_label(stem)}.")
 
     def history_paste(self, stem):
+        if self.answering is not None:
+            self._answering_busy()
+            return
         if self.busy or self.picking:
             return
         image = self._clip_or_gone(stem)
@@ -1448,8 +1454,8 @@ class App:
 
     def run(self, action):
         if isinstance(action, tuple):  # news from a helper thread, never dropped for being busy
-            if self.picking or self.busy or self.capture is not None:
-                # held until the paste, send or pick is done: the news can open the window or quit
+            if self.picking or self.busy or self.capture is not None or self.answering is not None:
+                # held until the paste, send, pick or answer is done: the news can open the window or quit
                 self.root.after(500, lambda: self.events.put(action))
                 return
             if action[0] == "latest":
@@ -1471,19 +1477,22 @@ class App:
                 if self.answering is not None:
                     self.answering.end(WENT_WRONG, alert=True)
             return
-        if action in ("watch", "paste") and self.answering is not None:
-            plat.beep()
-            self.status.set("Answer it is running." + (self.answering.stop_words("to stop it first")
-                                                       or " Stop it from the tray menu first."))
+        if self.capture is not None:  # the Change window is taking keys
             return
-        if action == "watch" and self.capture is None:  # stopping must work even mid-send
+        if self.answering is not None:
+            if action == "panel" and self.answering.acting_since is None:
+                self.show_panel()
+                return
+            self._answering_busy()
+            return
+        if action == "watch":  # stopping must work even mid-send
             try:
                 self.toggle_watch()
             except Exception:
                 log.error(traceback.format_exc())
                 self.stop_watch(WENT_WRONG)
             return
-        if self.picking or self.busy or self.capture is not None:  # the Change window is taking keys
+        if self.picking or self.busy:
             return
         try:
             {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
@@ -1495,6 +1504,11 @@ class App:
                 self._paste_end(self.job, WENT_WRONG)
             else:
                 self._done(WENT_WRONG)
+
+    def _answering_busy(self):
+        plat.beep()
+        self.status.set("Answer it is running." + (self.answering.stop_words("to stop it first")
+                                                   or " Stop it from the tray menu first."))
 
     def toggle_answer(self):
         """Answer it (answering.AnswerRun), or stop the one under way."""
@@ -2232,7 +2246,9 @@ class App:
 
     def own_windows(self):
         """Ids of this app's own windows, which a paste never goes to."""
-        mine = [self.panel, self.capture, *self.side_windows(), *self.overlay_tops, *self.shown_tops, self.orb.top]
+        box = self.answering.box.top if self.answering is not None and self.answering.box is not None else None
+        mine = [self.panel, self.capture, *self.side_windows(), *self.overlay_tops, *self.shown_tops,
+                self.orb.top, box]
         return {plat.tk_window_id(w) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):
