@@ -15,6 +15,7 @@ PRIVACY = ("The picture of the question, your instruction and About me go to Ant
            "account. Nothing else is sent.")
 LOOKING = "Looking..."
 CHAT_NOTE = "uses the paste spot on the Snip tab"
+POLL_MS = 100  # how often the window looks whether the lookup thread is done
 SAVE_AFTER_MS = 700  # About me is saved this long after the typing stops, and when the window closes
 DIGIT_FONTS = ("Consolas", "Menlo", "Courier New", "Courier")  # fallbacks whose digits all have one width
 
@@ -150,21 +151,25 @@ class AnswerOptions:
         """Look for both CLIs again, on a worker thread; the marks fill in when it's done."""
         for kind in asker.KINDS:
             self.marks[kind].set(LOOKING)
-        win, root = self.win, self.app.root
+        win, root, states = self.win, self.app.root, {}
 
-        def work():
-            states = {}
+        def work():  # never touches Tk: a thread can't, unless Tk's mainloop runs
             for kind in asker.KINDS:
                 try:
                     states[kind] = self.look_up(kind)
                 except Exception:  # noqa: BLE001 - a lookup that breaks is shown, not raised on a thread
                     states[kind] = (asker.Found(kind, None, "missing"), None)
-            try:
-                root.after(0, lambda: self.learned(win, states))
-            except (RuntimeError, tk.TclError):  # the app closed meanwhile
-                pass
+        worker = threading.Thread(target=work, name="answer-options", daemon=True)
+        worker.start()
 
-        threading.Thread(target=work, name="answer-options", daemon=True).start()
+        def poll():
+            if win is not self.win:  # closed, or opened again since
+                return
+            if worker.is_alive():
+                root.after(POLL_MS, poll)
+            else:
+                self.learned(win, states)
+        root.after(POLL_MS, poll)
 
     def learned(self, win, states):
         if win is not self.win or win is None or not win.winfo_exists():

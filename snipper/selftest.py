@@ -351,10 +351,14 @@ def cli_on_page(root, app, window, say, backend):
         for number, (name, labels, submit) in enumerate(steps, 1):
             area = _question_area(page, window, labels)
             app.trace.pop("answer_got", None)
-            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend), source={"kind": "area"},
-                     box=list(area), spot=None, target=None)
-            started = time.monotonic()
+            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend, recent={}),
+                     source={"kind": "area"}, box=list(area), spot=None, target=None)
             app.run("answer")
+            pump(5, until=lambda: app.answering is None or (app.answering.box is not None
+                                                             and app.answering.box.top is not None))
+            started = time.monotonic()  # timed from Enter in the box: the default, Answer the question
+            if app.answering is not None and app.answering.box is not None:
+                app.answering.box.entry.event_generate("<Return>")
             pump(60, until=lambda: app.answering is None)
             seconds = time.monotonic() - started
             if app.answering is not None:
