@@ -3,13 +3,13 @@ name: Self-test
 # The app's own self-test (python -m snipper --selftest) on a hosted Windows machine: it drives the
 # real app on that machine's desktop (windows, clicks, keys, the clipboard, OCR), so it never needs
 # a person's computer. A stand-in plays every CLI and chat, so no sign-in is needed. Pushes run the
-# answer and panel sections; Run workflow picks the sections (comma-separated; empty for all of them).
+# answer and panel sections; Run workflow picks the sections (comma-separated, or all).
 on:
   push:
   workflow_dispatch:
     inputs:
       checks:
-        description: "Sections to run, comma-separated (empty runs them all)"
+        description: "Sections to run, comma-separated, or all"
         required: false
         default: "answer,panel"
 
@@ -79,7 +79,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force selftest-out | Out-Null
           $sections = @()
-          if ($env:CHECKS) { $sections = @("--checks", $env:CHECKS) }
+          if ($env:CHECKS -and $env:CHECKS -ne "all") { $sections = @("--checks", $env:CHECKS) }
           python -m snipper --instance gate --selftest selftest-out/results.txt @sections --shot selftest-out/shot.png
           $code = $LASTEXITCODE
           if (Test-Path selftest-out/results.txt) { Get-Content selftest-out/results.txt | Where-Object { $_ -notlike "LOG *" } }
