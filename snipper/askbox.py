@@ -28,18 +28,21 @@ KEYS_HINT = "Enter asks   → or Tab takes the grey words   Esc cancels"
 BACK_HINT = "Enter answers   Esc stops   It sees only the page: never give it a password or a code"
 
 
-def suggestion(recent, key):
-    """The grey words the box offers: what was last asked on this site, else the default.
+def suggestion(recent, key, default=answer.DEFAULT_INSTRUCTION):
+    """The grey words the box offers: what was last asked on this site, else default (or Answer the question).
 
     >>> suggestion({"chrome|canvas": "Pick the best answer"}, "chrome|canvas")
     'Pick the best answer'
     >>> suggestion({"chrome|canvas": "Pick the best answer"}, "chrome|gmail"), suggestion({}, "x")
     ('Answer the question', 'Answer the question')
-    >>> suggestion({"x": "   "}, "x")
-    'Answer the question'
+    >>> suggestion({"x": "   "}, "x", default="Pick the shortest"), suggestion({}, "y", default="  ")
+    ('Pick the shortest', 'Answer the question')
     """
     kept = (recent or {}).get(key)
-    return kept.strip() if isinstance(kept, str) and kept.strip() else answer.DEFAULT_INSTRUCTION
+    if isinstance(kept, str) and kept.strip():
+        return kept.strip()
+    fallback = (default or "").strip() if isinstance(default, str) else ""
+    return fallback or answer.DEFAULT_INSTRUCTION
 
 
 def ghost(typed, offered):
@@ -72,6 +75,7 @@ class AskBox:
     def __init__(self, root, px, on_send, on_cancel):
         self.root, self.px, self.on_send, self.on_cancel = root, px, on_send, on_cancel
         self.top = self.entry = self.ghost_label = self.hint = self.question_item = None
+        self.title_item = self.status_item = None
         self.offered = ""
         self.images = []
         self.done = False
@@ -80,8 +84,9 @@ class AskBox:
         self.at = None
         self.front = None
 
-    def open(self, area, offered, question=None):
-        """Up by area, offering offered (grey); question: the CLI's question, for an ask-back."""
+    def open(self, area, offered, question=None, title=None, status=None):
+        """Up by area, offering offered (grey); question: the CLI's question, for an ask-back;
+        title & status: header naming who is asked about what when prompting upfront."""
         self.offered = offered if question is None else ""
         px = self.px
         top = self.top = tk.Toplevel(self.root)
@@ -98,11 +103,17 @@ class AskBox:
         canvas = tk.Canvas(top, bg=bg, highlightthickness=0, bd=0)
         canvas.pack(fill="both", expand=True)
         y = pad
-        self.question_item = None
+        self.question_item = self.title_item = self.status_item = None
         if question is not None:
             self.question_item = canvas.create_text(pad, y, text=question, anchor="nw", width=width - 2 * pad,
                                                     fill=ui.INK, font=words)
             y = canvas.bbox(self.question_item)[3] + px(8)
+        elif title:
+            self.title_item = canvas.create_text(pad, y, text=title, anchor="nw",
+                                                 width=width - 2 * pad - px(110), fill=ui.INK, font=small)
+            self.status_item = canvas.create_text(width - pad, y, text=status or "", anchor="ne",
+                                                  fill=ui.MUTED, font=small)
+            y = canvas.bbox(self.title_item)[3] + px(6)
         line = words.metrics("linespace")
         entry_h = line + px(10)
         entry = tk.Entry(canvas, font=words, bd=0, relief="flat", bg=ui.FIELD, fg=ui.INK, insertbackground=ui.INK,
@@ -147,6 +158,10 @@ class AskBox:
         entry.focus_force()
         self.update_ghost()
         self.checking = self.root.after(FOCUS_CHECK_MS, self.check_focus)
+
+    def set_status(self, text):
+        if self.top is not None and self.status_item is not None and self.canvas is not None:
+            self.canvas.itemconfigure(self.status_item, text=text)
 
     def at_end(self):
         """The caret after the last character (Tk counts an emoji as two, so not len())."""

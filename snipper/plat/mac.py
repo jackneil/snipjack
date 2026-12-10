@@ -2538,6 +2538,18 @@ def overlay_shown(top, screen, kind):
         _round_layer(window, screen[3] / 2.0, "#555b65", shadow=False)
         window.orderFrontRegardless()
         return
+    if kind == "frame":
+        from AppKit import (NSWindowCollectionBehaviorCanJoinAllSpaces,
+                            NSWindowCollectionBehaviorFullScreenAuxiliary)
+        window.setLevel_(FLASH_LEVEL)
+        window.setHidesOnDeactivate_(False)
+        window.setHasShadow_(False)
+        window.setIgnoresMouseEvents_(True)
+        window.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
+                                      | NSWindowCollectionBehaviorFullScreenAuxiliary)
+        window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
+        window.orderFrontRegardless()
+        return
     if kind == "card":
         from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
         window.setLevel_(FLASH_LEVEL)

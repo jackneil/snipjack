@@ -48,10 +48,10 @@ class AnswerOptions:
 
     def __init__(self, app):
         self.app = app
-        self.win = self.about = self.count = None
+        self.win = self.about = self.count = self.instruction = None
         self.marks = {}  # kind -> StringVar beside its choice
         self.states = {}  # kind -> (Found, signed in), once learned
-        self.saving = None
+        self.saving = self.saving_instruction = None
         self.built_at = None  # the scaling it was built for
         self.backend_var = tk.StringVar(master=app.root)
 
@@ -76,7 +76,7 @@ class AnswerOptions:
         win = self.win = tk.Toplevel(app.root, bg=ui.FACE)
         win.title("Answer it options")
         win.resizable(False, False)
-        page = tk.Frame(win, bg=ui.FACE, padx=px(20), pady=px(16))
+        page = tk.Frame(win, bg=ui.FACE, padx=px(20), pady=px(14))
         page.pack(fill="both", expand=True)
 
         box, inside = look.box(page, "ASK WITH")
@@ -94,12 +94,27 @@ class AnswerOptions:
                    text="Claude and Codex run on this computer, signed in as you, and nothing opens on the screen. "
                         "Sign in once in a terminal: claude, or codex login.").pack(anchor="w", pady=(px(4), 0))
 
+        box, inside = look.box(page, "WHAT TO ASK")
+        box.pack(fill="x", pady=(px(8), 0))
+        entry = self.instruction = tk.Entry(inside, font=look.text, bg=ui.FIELD, fg=ui.INK, insertbackground=ui.INK,
+                                            relief="flat", bd=0, highlightthickness=max(1, px(1)),
+                                            highlightbackground=ui.MUTED, highlightcolor=ui.BLUE)
+        entry.pack(fill="x")
+        entry.insert(0, app.settings()["answer"]["instruction"])
+        entry.bind("<KeyRelease>", self.instruction_typed)
+        entry.bind("<FocusOut>", lambda _e: self.save_instruction())
+        look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
+                   text="Sent with the picture (leave blank for 'Answer the question').").pack(anchor="w", pady=(px(3), 0))
+        app.answer_prompt_var.set(bool(app.settings()["answer"]["prompt"]))
+        look.check(inside, "Ask what to do before each run", app.answer_prompt_var, app.save_answer_options).pack(
+            anchor="w", pady=(px(4), 0))
+
         box, inside = look.box(page, "ABOUT ME")
-        box.pack(fill="x", pady=(px(10), 0))
+        box.pack(fill="x", pady=(px(8), 0))
         look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
                    text="Sent with each question, for answers that need to know you: your name, your job, how you "
                         "write.").pack(anchor="w")
-        about = self.about = tk.Text(inside, height=5, width=1, wrap="word", font=look.text, bg=ui.FIELD, fg=ui.INK,
+        about = self.about = tk.Text(inside, height=3, width=1, wrap="word", font=look.text, bg=ui.FIELD, fg=ui.INK,
                                      insertbackground=ui.INK, relief="flat", bd=0, highlightthickness=max(1, px(1)),
                                      highlightbackground=ui.MUTED, highlightcolor=ui.BLUE, padx=px(6), pady=px(4),
                                      undo=True)
@@ -116,7 +131,7 @@ class AnswerOptions:
         self.show_count()
 
         box, inside = look.box(page, "AFTER IT ANSWERS")
-        box.pack(fill="x", pady=(px(10), 0))
+        box.pack(fill="x", pady=(px(8), 0))
         app.answer_submit_var.set(bool(app.settings()["answer"]["submit"]))
         look.check(inside, "Press Submit after a choice", app.answer_submit_var, app.save_answer_options).pack(
             anchor="w")
@@ -124,9 +139,9 @@ class AnswerOptions:
                    text="Only when the page has one Submit, Next, Continue, Done or Finish button, and never after "
                         "a typed answer.").pack(anchor="w", pady=(px(2), 0))
 
-        look.words(page, kind="small", fg=ui.MUTED, wrap=wrap, text=PRIVACY).pack(anchor="w", pady=(px(12), 0))
+        look.words(page, kind="small", fg=ui.MUTED, wrap=wrap, text=PRIVACY).pack(anchor="w", pady=(px(10), 0))
         bottom = tk.Frame(page, bg=ui.FACE)
-        bottom.pack(fill="x", pady=(px(14), 0))
+        bottom.pack(fill="x", pady=(px(10), 0))
         ui.Button(bottom, look, text="Close", command=self.close).pack(side="right")
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda _e: self.close())
@@ -233,9 +248,41 @@ class AnswerOptions:
         if about != settings["about"]:
             self.app.save(answer=dict(settings, about=about))
 
+    def instruction_text(self):
+        return self.instruction.get() if self.instruction is not None else ""
+
+    def instruction_typed(self, _event=None):
+        entry = self.instruction
+        if entry is None:
+            return
+        text = entry.get()
+        if len(text) > core.INSTRUCTION_MAX:
+            pos = entry.index("insert")
+            entry.delete(core.INSTRUCTION_MAX, "end")
+            entry.icursor(min(pos, core.INSTRUCTION_MAX))
+            entry.bell()
+        if self.saving_instruction is not None:
+            self.app.root.after_cancel(self.saving_instruction)
+        self.saving_instruction = self.app.root.after(SAVE_AFTER_MS, self.save_instruction)
+
+    def save_instruction(self):
+        if self.saving_instruction is not None:
+            try:
+                self.app.root.after_cancel(self.saving_instruction)
+            except tk.TclError:
+                pass
+            self.saving_instruction = None
+        if self.instruction is None or not self.instruction.winfo_exists():
+            return
+        instr = self.instruction_text().strip()[:core.INSTRUCTION_MAX]
+        settings = self.app.settings()["answer"]
+        if instr != settings["instruction"]:
+            self.app.save(answer=dict(settings, instruction=instr))
+
     def close(self):
+        self.save_instruction()
         self.save_about()
         win, self.win = self.win, None
-        self.about = None
+        self.about = self.instruction = None
         if win is not None and win.winfo_exists():
             win.destroy()

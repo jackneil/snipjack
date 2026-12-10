@@ -24,7 +24,7 @@ from . import APP_NAME, REPO, __version__, asker, core, plat, ui
 from . import update as updater
 from .answering import WAIT_S as ANSWER_WAIT_S, AnswerRun
 from .answeropts import AnswerOptions
-from .orb import Orb
+from .orb import AreaFrame, Orb
 
 log = logging.getLogger("snipper")
 
@@ -150,6 +150,7 @@ class App:
         self.answer_ok = set()  # (window id, title) of chats Answer it was told it may send to, until quit
         self.answer_button = tk.StringVar(master=root, value=core.ACTION_NAMES["answer"])
         self.answer_submit_var = tk.BooleanVar(master=root)
+        self.answer_prompt_var = tk.BooleanVar(master=root)
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
         self.answer_options = None  # the Answer it options window (answeropts.AnswerOptions)
         self.cli_states_hook = None  # the self-test's stand-in for asker.look_up, in that window
@@ -157,6 +158,7 @@ class App:
         asker.warm()  # where the CLIs are, learned off the Tk thread before the first press
         self.asker_hook = None  # the self-test's stand-in for a CLI: its work folder -> the command run in its place
         self.orb = Orb(root, self.px, lambda: self.answering.stop() if self.answering is not None else None)
+        self.frame = AreaFrame(root, self.px)
         self.answer_wait_s = ANSWER_WAIT_S  # how long the chat gets to answer; the self-test shortens it
         self.watch_text = tk.StringVar(master=root, value="")
         self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent", "max_sends")}
@@ -1541,8 +1543,9 @@ class App:
         return kind, path
 
     def save_answer_options(self):
-        """Save the options window's "Press Submit after a choice"."""
-        self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get())))
+        """Save the options window's checkboxes ("Press Submit after a choice", prompt before each run)."""
+        self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get()),
+                              prompt=bool(self.answer_prompt_var.get())))
 
     def open_answer_options(self):
         """The Answer it options window: what it asks, About me, Submit."""
@@ -2248,7 +2251,7 @@ class App:
         """Ids of this app's own windows, which a paste never goes to."""
         box = self.answering.box.top if self.answering is not None and self.answering.box is not None else None
         mine = [self.panel, self.capture, *self.side_windows(), *self.overlay_tops, *self.shown_tops,
-                self.orb.top, box]
+                self.orb.top, self.frame.top, box]
         return {plat.tk_window_id(w) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):
@@ -2838,9 +2841,8 @@ class App:
         ui.Button(f, look, text="Answer it options...", small=True, command=self.open_answer_options).grid(
             row=9, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
         look.words(f, kind="small", fg=ui.MUTED, wrap=wrap - px(60),
-                   text="Answer it asks Claude or Codex on this computer, signed in as you, or else the chat you "
-                        "picked as the paste spot, then fills in the answer. It never presses Submit unless you "
-                        "turn that on in its options."
+                   text="Answer it frames what you picked, asks Claude or Codex (or the chat window you picked), "
+                        "and fills the answer back in. Set your instruction or Submit in its options."
                    ).grid(row=10, column=1, columnspan=2, sticky="w", pady=(px(4), 0))
 
     def _tab_shortcuts(self, f, wrap):

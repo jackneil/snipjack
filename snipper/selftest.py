@@ -352,14 +352,11 @@ def cli_on_page(root, app, window, say, backend):
         for number, (name, labels, submit) in enumerate(steps, 1):
             area = _question_area(page, window, labels)
             app.trace.pop("answer_got", None)
-            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend, recent={}),
+            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend, prompt=False,
+                                 instruction="", recent={}),
                      source={"kind": "area"}, box=list(area), spot=None, target=None)
+            started = time.monotonic()
             app.run("answer")
-            pump(5, until=lambda: app.answering is None or (app.answering.box is not None
-                                                             and app.answering.box.top is not None))
-            started = time.monotonic()  # timed from Enter in the box: the default, Answer the question
-            if app.answering is not None and app.answering.box is not None:
-                app.answering.box.entry.event_generate("<Return>")
             pump(60, until=lambda: app.answering is None)
             seconds = time.monotonic() - started
             if app.answering is not None:
@@ -1637,13 +1634,13 @@ class SelfTest:
         app.answer_ok.clear()
 
         def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None, cli=None,
-                backend="chat", box=None, window_pick=False):
+                backend="chat", box=None, window_pick=False, prompt=None, instruction=""):
             """One press of Answer it on the survey in form, the chat replying with reply(code)
             (chunks; None: no reply); the copy area is area_of() and the paste spot the chat. hook:
             the page's tree (a Survey method), None for none; prepare() runs before the press.
             backend "claude" or "codex": a stand-in CLI answers instead (cli_standin's reply cli),
-            with no paste spot set at all, once box(the instruction box) has worked its keys (by
-            default, Enter)."""
+            with no paste spot set at all; with prompt True (or box given), waits for the instruction
+            card and runs box(card)."""
             survey.show(form)
             if prepare is not None:
                 prepare()
@@ -1651,7 +1648,9 @@ class SelfTest:
             chat.reply = reply
             app.controls_hook = hook
             app.asker_hook = cli_standin(backend, cli) if backend != "chat" else None
-            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend))
+            ask_first = (box is not None) if prompt is None else prompt
+            app.save(answer=dict(app.settings()["answer"], submit=submit, backend=backend,
+                                 prompt=ask_first, instruction=instruction))
             self.to_front(survey.win)
             pump(0.4)
             if window_pick:
@@ -1667,12 +1666,15 @@ class SelfTest:
             app.trace.pop("answer_instruction", None)
             app.hotkeys.fake("answer")
             pump(3, until=lambda: app.answering is not None)
-            seen = {"button": app.answer_button.get()}
-            if backend != "chat":
+            seen = {"button": app.answer_button.get(), "box": False}
+            pump(3, until=lambda: app.answering is None or app.frame.top is not None)
+            seen["framed"] = app.frame.visible()
+            if backend != "chat" and ask_first:
                 pump(5, until=lambda: app.answering is None or (
                     app.answering.box is not None and app.answering.box.top is not None))
                 opened = app.answering.box if app.answering is not None else None
                 seen["box"] = opened is not None
+                seen["framed"] = seen["framed"] or app.frame.visible()
                 if opened is not None:
                     pump(0.4)  # past its look for the keyboard
                     (box or (lambda b: keys(b, "Return")))(opened)
@@ -1680,12 +1682,14 @@ class SelfTest:
                 pump(20, until=lambda: "waiting for the chat" in app.status.get() or (
                     app.answering is not None and app.answering.asking is not None
                     and app.answering.asking.proc is not None))
+                seen["framed"] = seen["framed"] or app.frame.visible()
                 before_reply()
             pump(45, until=lambda: app.answering is None)
             if app.answering is not None:  # still waiting: stopped here, so the next press starts one
                 seen["left_running"] = app.status.get()
                 app.answering.stop()
                 pump(1)
+            seen["frame_closed"] = app.frame.top is None
             return seen
 
         def drawn_area():
@@ -1818,12 +1822,16 @@ class SelfTest:
             def cli_answer(numbers, words="", text=None):
                 return {"numbers": numbers, "words": words, "text": text, "question": None}
 
-            ask("form", None, radio_area, hook=survey.one_question, backend="claude",
-                cli=cli_answer([2], Survey.CHOICES[1]))
-            check("through a CLI: the stand-in Claude's pick is clicked, with no chat window and no paste spot",
-                  survey.color.get() == "Blue" and chat.pastes == [] and not chat.enters
+            seen = ask("form", None, radio_area, hook=survey.one_question, backend="claude",
+                       cli=cli_answer([2], Survey.CHOICES[1]), instruction="pick the blue one")
+            check("through a CLI: one press frames the area, asks with the saved instruction without a popup, "
+                  "and clicks the pick",
+                  not seen["box"] and seen["framed"] and seen["frame_closed"]
+                  and app.trace.get("answer_instruction") == "pick the blue one"
+                  and survey.color.get() == "Blue" and chat.pastes == [] and not chat.enters
                   and app.status.get() == "Picked 2, Blue." and app.settings()["spot"] is None,
-                  (survey.color.get(), chat.pastes, app.status.get()), needs=both)
+                  (seen, app.trace.get("answer_instruction"), survey.color.get(), chat.pastes, app.status.get()),
+                  needs=both)
             last_words = (app.orb.visible(), app.orb.text, app.orb.state)
             pump(DONE_MS / 1000 + 0.5, until=lambda: app.orb.top is None)
             check("...the orb says Done when it's filled in, and is gone a moment later",
@@ -1926,6 +1934,7 @@ class SelfTest:
             def look_then(*steps):
                 def work(box):
                     opened.update(keys=box.has_keys(), grey=box.ghost_label.cget("text"),
+                                  title=box.canvas.itemcget(box.title_item, "text") if box.title_item else None,
                                   shown=bool(box.ghost_label.winfo_ismapped()), off=not overlaps(box.at, radio_area()))
                     if self.shot_path and self.granted["screen"]:
                         pad = app.px(16)
@@ -1946,9 +1955,11 @@ class SelfTest:
 
             ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue,
                 box=look_then("Right"))
-            check("the instruction box opens by the question, off its area, with the keys and the grey words "
-                  "Answer the question; Right takes them",
-                  opened.get("keys") and opened.get("off") and opened.get("grey") == "Answer the question"
+            check("the instruction box opens by the question, labeled with who is asked about what, off its area, "
+                  "with the keys and the grey words Answer the question; Right takes them",
+                  opened.get("keys") and opened.get("off")
+                  and (opened.get("title") or "").startswith("Ask Claude about")
+                  and opened.get("grey") == "Answer the question"
                   and opened.get("shown") and opened.get("entry") == "Answer the question"
                   and app.trace.get("answer_instruction") == "Answer the question"
                   and survey.color.get() == "Blue", (opened, app.trace.get("answer_instruction")), needs=both)
@@ -1958,7 +1969,7 @@ class SelfTest:
                   app.trace.get("answer_instruction") == "pick the blue one"
                   and app.settings()["answer"]["recent"].get(site) == "pick the blue one",
                   (app.trace.get("answer_instruction"), app.settings()["answer"]["recent"], site), needs=both)
-            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue, prompt=True)
             check("...with nothing typed, Enter asks this site's last words",
                   app.trace.get("answer_instruction") == "pick the blue one",
                   app.trace.get("answer_instruction"), needs=both)
@@ -2010,7 +2021,8 @@ class SelfTest:
                   inside.get("at") is not None and overlaps(inside["at"], inside["area"])
                   and survey.color.get() == "Blue" and app.status.get() == "Picked 2, Blue.",
                   (inside, survey.color.get(), app.status.get()), needs=both)
-            ask("form", None, None, hook=survey.one_question, backend="claude", cli=blue, window_pick=True)
+            ask("form", None, None, hook=survey.one_question, backend="claude", cli=blue, window_pick=True,
+                prompt=True)
             check("a window pick through a CLI: captured while active before the box opens, so recheck matches and clicks",
                   survey.color.get() == "Blue" and app.status.get() == "Picked 2, Blue.",
                   (survey.color.get(), app.status.get()), needs=both)
@@ -2087,20 +2099,24 @@ class SelfTest:
                   and second["claude"] == "Found, but only as an npm script; install the native CLI"
                   and second["codex"] == "Not installed" and app.settings()["answer"]["backend"] == "auto",
                   (first, picked, second))
+            options.instruction.delete(0, "end")
+            options.instruction.insert(0, "Pick the best choice")
             options.about.insert("end", "x" * (core.ABOUT_MAX + 100))
             pump(0.3)
             held, counted = len(options.text()), options.count.get()
             options.backend_var.set("codex")
             options.save_backend()
             app.answer_submit_var.set(True)
+            app.answer_prompt_var.set(True)
             app.save_answer_options()
             options.close()
             saved = app.settings()["answer"]
-            check("...About me holds at most 1000 characters, counted under it, and is saved when the window "
-                  "closes; picking Codex and Submit there save too",
+            check("...About me holds at most 1000 characters, counted under it, and saves with Instruction, prompt, "
+                  "Codex and Submit when the window closes",
                   held == core.ABOUT_MAX and counted == "1000 of 1000" and len(saved["about"]) == core.ABOUT_MAX
+                  and saved["instruction"] == "Pick the best choice" and saved["prompt"] is True
                   and saved["backend"] == "codex" and saved["submit"] is True,
-                  (held, counted, len(saved["about"]), saved["backend"], saved["submit"]))
+                  (held, counted, len(saved["about"]), saved))
 
             if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
                 base = float(self.root.tk.call("tk", "scaling"))
@@ -2127,7 +2143,8 @@ class SelfTest:
                 app.answer_options.close()
             app.answer_options = None
             app.answer_wait_s = WAIT_S
-            app.save(answer=dict(app.settings()["answer"], submit=False, backend="auto", about=""))
+            app.save(answer=dict(app.settings()["answer"], submit=False, prompt=False, instruction="",
+                                 backend="auto", about=""))
             chat.clear()
             chat.win.destroy()
             survey.win.destroy()

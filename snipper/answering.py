@@ -47,9 +47,9 @@ KEYS_UP_S = 3.0  # how long the shortcut's own keys get to come up
 CLICK_GAP_MS = 150  # between clicks, and between a click and keys
 PASTE_SETTLE_MS = 400  # after a paste keystroke, before the clipboard is changed again
 CONFIRM_MS = 400  # after the last click, before it's read again to confirm
-SAME_PICTURE = 0.001  # how much of the question may change while the chat answers, at SAME_THUMB wide
-# measured at this width: one word changed is 0.7% of a 512 by 422 window on Windows but 0.29% on a
-# Retina Mac; an unchanged question 0.00% on both, a text caret about 0.01%
+SAME_PICTURE = 0.0025  # how much of the question may change while the chat answers, at SAME_THUMB wide
+# measured at this width: one word changed is 0.7% of a 512 by 422 window on Windows and 0.32% on a
+# Retina Mac; an unchanged Chrome quiz with minor focus/hover/timer shift can read up to 0.14%
 SAME_THUMB = 320
 NEAR = 20  # rect units around a fallback click whose picture must change
 MARGIN = 16  # picture pixels of margin round a small part before it's read
@@ -136,10 +136,11 @@ class AnswerRun:
             self.app.orb.say(short)
 
     def grab(self, rect):
-        """A picture of rect off the screen, with the orb and the instruction box see-through first
-        when they're over rect: the question's picture holds neither."""
+        """A picture of rect off the screen, with the orb, target frame and instruction box
+        see-through first when they're over rect: the question's picture holds none of them."""
         box = self.box
-        with self.app.orb.hidden(rect), (box.hidden(rect) if box is not None else contextlib.nullcontext()):
+        with (self.app.orb.hidden(rect), self.app.frame.hidden(rect),
+              box.hidden(rect) if box is not None else contextlib.nullcontext()):
             return plat.grab(rect)
 
     def stop_words(self, words="to stop"):
@@ -191,6 +192,10 @@ class AnswerRun:
             except Exception:
                 log.error(traceback.format_exc())
         app.answering = None
+        try:
+            app.frame.close()
+        except Exception:
+            log.error(traceback.format_exc())
         if self.backend != "chat":
             try:
                 if self.stopped:
@@ -319,13 +324,17 @@ class AnswerRun:
         self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
 
     def ask_what(self):
-        """The instruction box by the question, the grey words this site's last; the question was
-        grabbed while in front and is read meanwhile."""
+        """The instruction box by the question, labeled with who is asked about what; the question
+        was grabbed while in front and is read meanwhile."""
         app = self.app
-        offered = askbox.suggestion(app.settings()["answer"]["recent"], self.site)
+        settings = app.settings()["answer"]
+        offered = askbox.suggestion(settings["recent"], self.site, default=settings["instruction"])
+        w, h = self.area[2] - self.area[0], self.area[3] - self.area[1]
+        target = f"this area ({w} x {h})" if self.fixed is not None else core.window_words(self.question)
+        title = f"Ask {asker.NAMES[self.backend]} about {target}"
         self.box = askbox.AskBox(app.root, app.px, lambda text: self.guarded(lambda: self.instructed(text)),
                                  lambda: self.guarded(self.cancelled))
-        self.box.open(self.area, offered)
+        self.box.open(self.area, offered, title=title, status="Reading...")
         self.say("Answer it: what should it do? Enter asks." + self.stop_words("to stop"))
 
     def ask_to_send(self):
@@ -350,8 +359,9 @@ class AnswerRun:
         True if any window or card was actually taken down."""
         app = self.app
         hid = bool(app._clear_cards())
-        if orb and app.orb.top is not None:
+        if orb and (app.orb.top is not None or app.frame.top is not None):
             app.orb.close()
+            app.frame.close()
             hid = True
         for win in (app.panel, *app.side_windows()):
             if win is not None and win.winfo_exists() and win.state() == "normal":
@@ -391,10 +401,18 @@ class AnswerRun:
         img = self.grab(self.area)
         self.scale = img.width / max(1, self.area[2] - self.area[0])
         self.sent = img
+        self.app.frame.show(self.area)
         read = self.reader()
         self.work(lambda: self.look(img, read), self.looked)
         if self.backend != "chat":
-            self.ask_what()
+            settings = self.app.settings()["answer"]
+            if settings["prompt"]:
+                self.ask_what()
+            else:
+                self.instruction = settings["instruction"].strip() or answer.DEFAULT_INSTRUCTION
+                self.app.orb.show(self.area, "Reading the question")
+                plat.activate(self.question, timeout=0.5)
+                self.say("Answer it: reading the question..." + self.stop_words())
 
     def reader(self):
         """What the worker calls for (controls, captcha) of the question's page: plat.page_controls,
@@ -456,8 +474,11 @@ class AnswerRun:
         self.read_done = True
         if self.backend == "chat":
             return self.send()
-        if self.box is None:  # the instruction came in while it read
+        if self.box is None:  # the instruction came in while it read, or one-press ran straight away
             return self.ask_cli()
+        kind_word = "choice" if self.tree else "line"
+        n = len(self.marks)
+        self.box.set_status(f"{n} {kind_word}{'' if n == 1 else 's'} ready")
         self.say("Answer it: the question is read. What should it do? Enter asks.")
 
     def instructed(self, text):

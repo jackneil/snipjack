@@ -66,7 +66,7 @@ Copying never changes anything on the screen, and a web page you copy can't tell
   Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
 - **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
-- **Answer it options...:** what Answer it asks (Claude, Codex or the chat window you picked, each marked Found, Not signed in or Not installed), About me, and whether it presses Submit after a choice, which is off to start with (see [Answer it](#answer-it)).
+- **Answer it options...:** what Answer it asks (Claude, Codex or the chat window you picked, each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, and whether it presses Submit after a choice, which is off to start with (see [Answer it](#answer-it)).
 
 The dark line at the bottom of the window says what the last action did, or why it didn't.
 
@@ -136,10 +136,10 @@ Answer it (Ctrl+Alt+Shift+Q) answers one question on the screen. It asks Claude 
 
 When Claude Code (`claude`) or Codex (`codex`) is installed and signed in, Answer it asks it in the background, with no window and no paste spot. With both installed it asks Claude; pick one under **Answer it options...** on the Snip tab. Install either with its own installer and sign in once in a terminal (`claude`, or `codex login`). On Windows an npm-only install isn't run, since it needs a shell: install the native one. Then each press:
 
-1. A small box opens by the question: what should it do? The grey words are what you asked last on this site, or Answer the question. Right arrow or Tab takes them, Enter asks, Esc cancels. Type anything, like Pick the cheapest or Write it as me. If the box can't get the keyboard, it says Click here to type, with the grey words ready: click, then press Enter.
-2. While the box is open it finds the question's choices and the boxes to type in, and numbers them, as for a chat (below).
-3. A small pill by the question says what it's doing, like Asking Claude. Click it, or press the shortcut again, to stop. It may ask you one question back first, in the same box; Enter answers it and Esc stops. If it asks a second time, it stops and shows the question.
-4. It checks the reply and fills in the answer the same way as for a chat (steps 4 to 6 below). The pill says Done, or why it stopped.
+1. Outlines the picked area or window on the screen with a blue frame and a small pill by it (Reading the question, Asking Claude, Filling in). Click the pill, or press the shortcut again, to stop.
+2. Uses your saved instruction from **Answer it options...** right away (or Answer the question when blank). Turn on **Ask what to do before each run** there if you'd rather type per question in a small labeled card beside it (Right arrow or Tab takes the grey suggestion, Enter asks, Esc cancels).
+3. Finds the question's choices and the boxes to type in, and numbers them, as for a chat (below). If the CLI needs one clarification, a small card asks back once; Enter answers it and Esc stops. If it asks a second time, it stops and shows the question.
+4. Checks the reply and fills in the answer the same way as for a chat (steps 4 to 6 below). The pill says Done, or why it stopped, then closes with the frame.
 
 What goes out: the numbered picture of the question, your instruction and About me (from Answer it options), to Anthropic or OpenAI under your own account. Nothing else is sent. Neither can use a tool: Claude runs with its tools, its MCP servers and your CLAUDE.md off, Codex read-only with every tool feature off, and a call that starts a tool anyway is stopped on the spot, so words on a page can only change the answer. Codex always reads your own `~/.codex/AGENTS.md`, which SnipJack leaves alone. Only your plan is used: API keys are kept from them, and a CLI signed in with an API key isn't asked at all (Answer it options says so). Each question gets 30 seconds. The log records only which one it asked, the model, the seconds and how it ended, never the question, your words or the reply.
 
