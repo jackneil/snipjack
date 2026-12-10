@@ -1,0 +1,84 @@
+name: Self-test
+
+# The app's own self-test (python -m snipper --selftest) on a hosted Windows machine: it drives the
+# real app on that machine's desktop (windows, clicks, keys, the clipboard, OCR), so it never needs
+# a person's computer. A stand-in plays every CLI and chat, so no sign-in is needed. Pushes run the
+# answer section; Run workflow picks the sections (comma-separated; empty for all of them).
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: "Sections to run, comma-separated (empty runs them all)"
+        required: false
+        default: "answer"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    name: Self-test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install the app with its platform's dependencies
+        run: python -m pip install -r requirements.txt -e ".[dev]"
+
+      # the same as ci.yml: Windows' text reader needs an OCR language
+      - name: Make sure Windows can read text
+        shell: pwsh
+        run: |
+          try {
+            $cap = Get-WindowsCapability -Online -Name "Language.OCR~~~en-US*" | Select-Object -First 1
+            if (-not $cap) { Write-Output "::warning::No English OCR capability is offered on this image"; exit 0 }
+            Write-Output "$($cap.Name): $($cap.State)"
+            if ($cap.State -ne "Installed") {
+              Add-WindowsCapability -Online -Name $cap.Name | Out-Null
+              Write-Output "Added $($cap.Name)"
+            }
+          } catch {
+            Write-Output "::warning::Couldn't check or add the English OCR capability: $_"
+          }
+
+      # The image's desktop is 1024 x 768, where the self-test's stand-in chat lands over its survey;
+      # the self-test is laid out for an ordinary screen.
+      - name: The desktop it runs on
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Output "::warning::Couldn't set the display to 1920 x 1080: $_" }
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName) $($_.Bounds)" }
+          "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId), user interactive: $([Environment]::UserInteractive)"
+
+      - name: Run the self-test
+        shell: pwsh
+        env:
+          CHECKS: ${{ github.event_name == 'workflow_dispatch' && inputs.checks || 'answer' }}
+        run: |
+          New-Item -ItemType Directory -Force selftest-out | Out-Null
+          $sections = @()
+          if ($env:CHECKS) { $sections = @("--checks", $env:CHECKS) }
+          python -m snipper --instance gate --selftest selftest-out/results.txt @sections --shot selftest-out/shot.png
+          $code = $LASTEXITCODE
+          if (Test-Path selftest-out/results.txt) { Get-Content selftest-out/results.txt | Where-Object { $_ -notlike "LOG *" } }
+          exit $code
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: selftest-windows
+          path: selftest-out/
+          if-no-files-found: warn

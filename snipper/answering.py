@@ -29,7 +29,7 @@ import traceback
 
 from PIL import Image
 
-from . import answer, asker, core, plat
+from . import answer, askbox, asker, core, plat
 
 log = logging.getLogger("snipper")
 
@@ -74,6 +74,9 @@ class AnswerRun:
         self.asking = self.asked_at = None  # the CLI call under way (asker.Ask), and when it went
         self.instruction = answer.DEFAULT_INSTRUCTION
         self.exchange = []  # (question, answer) pairs already asked back
+        self.box = None  # the instruction box while it's open (askbox.AskBox)
+        self.site = ""  # answer.site_key of the question's window: its last instruction is kept
+        self.read_done = False  # the question is read and numbered: it can be asked about
         self.on_sent = lambda pasted: self.guarded(lambda: self.sent_off(pasted))
 
     # -- the plumbing: timers, workers, the end --
@@ -206,7 +209,10 @@ class AnswerRun:
             log.error(traceback.format_exc())
 
     def end_ask(self, _status):
-        """A CLI call still under way is killed, with everything it started."""
+        """A CLI call still under way is killed, with everything it started; an open box goes."""
+        box, self.box = self.box, None
+        if box is not None:
+            box.close()
         ask, self.asking = self.asking, None
         if ask is not None:
             ask.kill()
@@ -265,12 +271,16 @@ class AnswerRun:
             self.fixed = tuple(picked.rect)
         if self.question is None:
             return self.end("No window shows under what it copies.", alert=True)
-        if cli:
+        if cli:  # the box asks what to do while the question is read, where it is, in front as it is
             log.info(f"answer: started, a {picked.kind} pick, asking {self.backend}")
-            app.orb.show(picked.rect, "Reading the question")
-            self.say("Answer it: reading the question...")
+            self.site = answer.site_key(self.question)
+            offered = askbox.suggestion(app.settings()["answer"]["recent"], self.site)
+            self.box = askbox.AskBox(app.root, app.px, lambda text: self.guarded(lambda: self.instructed(text)),
+                                     lambda: self.guarded(self.cancelled))
+            self.box.open(picked.rect, offered)
+            self.say("Answer it: what should it do? Enter asks." + self.stop_words("to stop"))
             self.hide()
-            return self.later(HIDE_MS, lambda: self.keys_up(time.monotonic() + KEYS_UP_S))
+            return self.later(HIDE_MS, self.read_question)
         if self.question["id"] == self.chat["id"]:
             return self.end("The chat's window is over what it copies, or holds the question in another tab. Move "
                             "the chat off the question, or put the question in a window of its own.", alert=True)
@@ -406,7 +416,30 @@ class AnswerRun:
         why = answer.stop_reason(self.marks, self.area, found["captcha"])
         if why:
             return self.end(why, alert=True)
-        self.send()
+        self.read_done = True
+        if self.backend == "chat":
+            return self.send()
+        if self.box is None:  # the instruction came in while it read
+            return self.ask_cli()
+        self.say("Answer it: the question is read. What should it do? Enter asks.")
+
+    def instructed(self, text):
+        """The box's Enter: text is what to do. It's kept as this site's suggestion, the orb takes
+        the box's place, and the CLI is asked as soon as the question is read."""
+        self.box = None
+        self.instruction = text
+        settings = self.app.settings()["answer"]
+        self.app.save(answer=dict(settings, recent=core.remember_instruction(settings["recent"], self.site, text)))
+        self.app.orb.show(self.where(), "Reading the question")
+        if self.read_done:
+            self.ask_cli()
+        else:
+            self.say("Answer it: reading the question...", short="Reading the question")
+
+    def cancelled(self):
+        """The box's Esc: nothing asked, nothing clicked, and no window comes forward for it."""
+        self.box = None
+        self.end("Didn't answer: cancelled.", note="cancelled in the box")
 
     # -- 4: the send --
 
@@ -433,6 +466,7 @@ class AnswerRun:
         self.marked.save(png, "PNG")
         prompt = answer.cli_prompt(self.instruction, self.app.settings()["answer"]["about"], self.exchange)
         self.asking = asker.Ask(self.backend, self.exe, prompt, png.getvalue(), argv=self.app.asker_hook)
+        self.app.trace["answer_instruction"] = self.instruction  # for the self-test, never logged
         self.asked_at = time.monotonic()
         self.say(f"Answer it: asking {name}..." + self.stop_words(), short=f"Asking {name}")
         self.work(self.asking.run, self.asked, limit=asker.ASK_LIMIT_S + 10, slow=f"{name} took too long to answer")

@@ -25,7 +25,7 @@ import traceback
 from datetime import datetime
 from webbrowser import open as webbrowser_open
 
-from . import core, plat, ui
+from . import answer, askbox, core, plat, ui
 from .orb import DONE_MS, STOPPED_MS, Orb, overlaps
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "pastekinds", "watch",
@@ -333,7 +333,6 @@ def cli_on_page(root, app, window, say, backend):
     five steps say gets `<backend> q<n> expected=<what the CLI chose> got=<what the page's tree
     shows now> ok=<True|False> secs=<press to done>`. Real clicks and keys go into the browser.
     Returns [(ok, seconds)]."""
-    from . import answer
     pump = _pump_for(root)
     plat.activate(window)
     pump(0.5)
@@ -1628,12 +1627,13 @@ class SelfTest:
         app.answer_ok.clear()
 
         def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None, cli=None,
-                backend="chat"):
+                backend="chat", box=None):
             """One press of Answer it on the survey in form, the chat replying with reply(code)
             (chunks; None: no reply); the copy area is area_of() and the paste spot the chat. hook:
             the page's tree (a Survey method), None for none; prepare() runs before the press.
             backend "claude" or "codex": a stand-in CLI answers instead (cli_standin's reply cli),
-            with no paste spot set at all."""
+            with no paste spot set at all, once box(the instruction box) has worked its keys (by
+            default, Enter)."""
             survey.show(form)
             if prepare is not None:
                 prepare()
@@ -1651,9 +1651,18 @@ class SelfTest:
                 app.remember_spot(chat.spot())
             else:
                 app.save(spot=None, target=None)
+            app.trace.pop("answer_instruction", None)
             app.hotkeys.fake("answer")
             pump(3, until=lambda: app.answering is not None)
             seen = {"button": app.answer_button.get()}
+            if backend != "chat":
+                pump(5, until=lambda: app.answering is None or (
+                    app.answering.box is not None and app.answering.box.top is not None))
+                opened = app.answering.box if app.answering is not None else None
+                seen["box"] = opened is not None
+                if opened is not None:
+                    pump(0.4)  # past its look for the keyboard
+                    (box or (lambda b: keys(b, "Return")))(opened)
             if before_reply is not None:  # once it waits: for the chat's reply, or on a CLI's call
                 pump(20, until=lambda: "waiting for the chat" in app.status.get() or (
                     app.answering is not None and app.answering.asking is not None
@@ -1668,6 +1677,19 @@ class SelfTest:
 
         def drawn_area():
             return Survey.rect(survey.drawn, pad=-4)
+
+        def keys(box, *steps):
+            """Work the instruction box: each step a key ("Return", "Right", "Tab", "Escape", "Home"),
+            or ("type", words) typed at the caret."""
+            for step in steps:
+                if box.top is None:
+                    return
+                if isinstance(step, tuple):
+                    box.entry.insert("insert", step[1])
+                    box.update_ghost()
+                else:
+                    box.entry.event_generate(f"<{step}>")
+                pump(0.15)
 
         try:
             # the fallback: no tree, so each line OCR reads is a choice; Red 1, Blue 2, Green 3
@@ -1877,6 +1899,80 @@ class SelfTest:
             check("...and a click on the orb stops the run too",
                   calls.get("clicked") and app.status.get() == "Stopped answering." and survey.color.get() == "",
                   (calls.get("clicked"), app.status.get(), survey.color.get()), needs=both)
+            # the instruction box: what to do, with the site's last words offered in grey
+            site = answer.site_key(plat.window_info(plat.tk_window_id(survey.win)) or {})
+            app.save(answer=dict(app.settings()["answer"], recent={}))
+            blue = cli_answer([2], Survey.CHOICES[1])
+            opened = {}
+
+            def look_then(*steps):
+                def work(box):
+                    opened.update(keys=box.has_keys(), grey=box.ghost_label.cget("text"),
+                                  shown=bool(box.ghost_label.winfo_ismapped()), off=not overlaps(box.at, radio_area()))
+                    if self.shot_path and self.granted["screen"]:
+                        pad = app.px(16)
+                        self.shot("-box", (box.at[0] - pad, box.at[1] - pad, box.at[2] + pad, box.at[3] + pad))
+                    keys(box, *steps)
+                    opened["entry"] = box.entry.get()
+                    keys(box, "Return")
+                return work
+
+            def entry_after(*steps, then=("Return",)):
+                """steps, then a look at the field, then the keys in then (which may close the box)."""
+                def work(box):
+                    keys(box, *steps)
+                    opened["entry"] = box.entry.get()
+                    opened["caret"] = box.entry.index("insert")
+                    keys(box, *then)
+                return work
+
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue,
+                box=look_then("Right"))
+            check("the instruction box opens by the question, off its area, with the keys and the grey words "
+                  "Answer the question; Right takes them",
+                  opened.get("keys") and opened.get("off") and opened.get("grey") == "Answer the question"
+                  and opened.get("shown") and opened.get("entry") == "Answer the question"
+                  and app.trace.get("answer_instruction") == "Answer the question"
+                  and survey.color.get() == "Blue", (opened, app.trace.get("answer_instruction")), needs=both)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue,
+                box=lambda b: keys(b, ("type", "pick the blue one"), "Return"))
+            check("...typed words and Enter: those are what it asks, and they're kept as this site's grey words",
+                  app.trace.get("answer_instruction") == "pick the blue one"
+                  and app.settings()["answer"]["recent"].get(site) == "pick the blue one",
+                  (app.trace.get("answer_instruction"), app.settings()["answer"]["recent"], site), needs=both)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue)
+            check("...with nothing typed, Enter asks this site's last words",
+                  app.trace.get("answer_instruction") == "pick the blue one",
+                  app.trace.get("answer_instruction"), needs=both)
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue,
+                box=entry_after(("type", "pi"), "Tab"))
+            check("...Tab takes the rest of the grey words after what's typed",
+                  opened.get("entry") == "pick the blue one", opened.get("entry"), needs=both)
+            keys_box = entry_after(("type", "pi"), "Home", "Right", "Right", then=("Escape",))
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue, box=keys_box)
+            check("...with the caret not at the end, Right only moves the caret; Esc then cancels, asking and "
+                  "clicking nothing",
+                  opened.get("entry") == "pi" and opened.get("caret") == 2 and "answer_instruction" not in app.trace
+                  and app.status.get() == "Didn't answer: cancelled." and survey.color.get() == "",
+                  (opened, app.status.get(), survey.color.get()), needs=both)
+
+            def without_keys(box):  # another window has the keyboard when the box looks for it
+                survey.entry.focus_force()
+                pump(0.3)
+                box.check_focus()
+                pump(0.1)
+                opened.update(hint=box.canvas.itemcget(box.hint, "text"), entry=box.entry.get(),
+                              selected=box.entry.selection_present())
+                box.entry.event_generate("<Button-1>", x=4, y=4)
+                pump(0.2)
+                keys(box, "Return")
+            ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=blue, box=without_keys)
+            check("...without the keyboard it says Click here to type, the grey words in the box and selected, "
+                  "so a click and Enter ask them",
+                  opened.get("hint") == askbox.CLICK_TO_TYPE and opened.get("entry") == "pick the blue one"
+                  and opened.get("selected") and app.trace.get("answer_instruction") == "pick the blue one"
+                  and survey.color.get() == "Blue", (opened, app.trace.get("answer_instruction")), needs=both)
+
             if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
                 base = float(self.root.tk.call("tk", "scaling"))
                 self.root.tk.call("tk", "scaling", base * 2)
