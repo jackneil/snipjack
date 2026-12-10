@@ -182,7 +182,7 @@ class AnswerRun:
             try:
                 if self.stopped:
                     app.orb.finish("Stopped", ok=False)
-                elif alert:
+                elif alert or status.startswith("Didn't answer"):
                     app.orb.finish(answer.first_sentence(status), ok=False)
                 else:
                     app.orb.finish("Done", ok=True)
@@ -467,6 +467,7 @@ class AnswerRun:
         prompt = answer.cli_prompt(self.instruction, self.app.settings()["answer"]["about"], self.exchange)
         self.asking = asker.Ask(self.backend, self.exe, prompt, png.getvalue(), argv=self.app.asker_hook)
         self.app.trace["answer_instruction"] = self.instruction  # for the self-test, never logged
+        self.app.trace["answer_exchange"] = list(self.exchange)
         self.asked_at = time.monotonic()
         self.say(f"Answer it: asking {name}..." + self.stop_words(), short=f"Asking {name}")
         self.work(self.asking.run, self.asked, limit=asker.ASK_LIMIT_S + 10, slow=f"{name} took too long to answer")
@@ -491,11 +492,35 @@ class AnswerRun:
             return self.end(f"Didn't answer: {name}'s reply couldn't be read. Nothing was clicked.", alert=True,
                             note=f"{self.backend}: unreadable reply")
         if not got["numbers"]:
-            log.info(f"answer: {self.backend} ({model}) asked a question back in {seconds:.1f} s")
-            return self.end(f"{name} asked: {got['question']} Nothing was clicked.", alert=True,
-                            note=f"{self.backend} asked a question back")
+            log.info(f"answer: {self.backend} ({model}) asked a question back in {seconds:.1f} s "
+                     f"(round {len(self.exchange) + 1})")
+            if self.exchange:  # it had its one question: a second ends the run, the question shown
+                return self.end(f"{name} asked again: {got['question']} Nothing was clicked.", alert=True,
+                                note=f"{self.backend} asked a second question")
+            return self.ask_back(got["question"])
         log.info(f"answer: {self.backend} ({model}) answered in {seconds:.1f} s")
         self.chosen(got, who=name)
+
+    def ask_back(self, question):
+        """The CLI's one question for the person: the box again, showing it, for their answer;
+        that goes back once (cli_prompt's exchange). Esc there ends the run."""
+        name = asker.NAMES[self.backend]
+        self.app.orb.close()  # the box sits where the orb was
+        self.box = askbox.AskBox(self.app.root, self.app.px,
+                                 lambda text: self.guarded(lambda: self.answered_back(question, text)),
+                                 lambda: self.guarded(self.cancelled_back))
+        self.box.open(self.where(), "", question=question)
+        self.say(f"Answer it: {name} asks you something first. Enter answers it.")
+
+    def answered_back(self, question, reply):
+        self.box = None
+        self.exchange.append((question, reply))
+        self.app.orb.show(self.where(), f"Asking {asker.NAMES[self.backend]}")
+        self.ask_cli()
+
+    def cancelled_back(self):
+        self.box = None
+        self.end("Didn't answer: stopped at its question. Nothing was clicked.", note="stopped at the question back")
 
     def sent_off(self, _pasted):
         job, self.paste_job = self.paste_job, None

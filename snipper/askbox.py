@@ -70,7 +70,7 @@ class AskBox:
 
     def __init__(self, root, px, on_send, on_cancel):
         self.root, self.px, self.on_send, self.on_cancel = root, px, on_send, on_cancel
-        self.top = self.entry = self.ghost_label = self.hint = None
+        self.top = self.entry = self.ghost_label = self.hint = self.question_item = None
         self.offered = ""
         self.images = []
         self.done = False
@@ -101,10 +101,11 @@ class AskBox:
         canvas = tk.Canvas(top, bg=key, highlightthickness=0, bd=0)
         canvas.pack(fill="both", expand=True)
         y = pad
+        self.question_item = None
         if question is not None:
-            asked = canvas.create_text(pad, y, text=question, anchor="nw", width=width - 2 * pad, fill=ui.INK,
-                                       font=words)
-            y = canvas.bbox(asked)[3] + px(8)
+            self.question_item = canvas.create_text(pad, y, text=question, anchor="nw", width=width - 2 * pad,
+                                                    fill=ui.INK, font=words)
+            y = canvas.bbox(self.question_item)[3] + px(8)
         line = words.metrics("linespace")
         entry_h = line + px(10)
         entry = tk.Entry(canvas, font=words, bd=0, relief="flat", bg=ui.FIELD, fg=ui.INK, insertbackground=ui.INK,
