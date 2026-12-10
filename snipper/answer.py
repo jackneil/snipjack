@@ -507,6 +507,21 @@ def draw_marks(img, marks, origin, scale=1.0):
     return out
 
 
+def first_sentence(status, most=90):
+    """The first sentence of a status line, for the orb's last words; cut with "..." past most.
+
+    >>> first_sentence("Didn't answer: Claude isn't signed in. Run claude in a terminal once and sign in.")
+    "Didn't answer: Claude isn't signed in."
+    >>> first_sentence("The question changed while the chat answered, so nothing was clicked.")
+    'The question changed while the chat answered, so nothing was clicked.'
+    >>> first_sentence("x" * 200)[-5:], len(first_sentence("x" * 200))
+    ('xx...', 90)
+    """
+    match = re.match(r"(.+?[.!?])(\s|$)", status.strip())
+    sentence = match.group(1) if match else status.strip()
+    return sentence if len(sentence) <= most else sentence[:most - 3].rstrip() + "..."
+
+
 def without_boxes(img, marks, origin, scale=1.0):
     """The picture with every box to type in painted over, for comparing two pictures of the same
     question: a text box's blinking caret is a large part of a small area round one box (measured:

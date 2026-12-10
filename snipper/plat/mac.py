@@ -72,7 +72,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
+    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1446,6 +1446,16 @@ def set_cursor(x, y):
     import Quartz
     Quartz.CGWarpMouseCursorPosition(Quartz.CGPointMake(x, y))
     Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+
+
+def reduce_motion():
+    """True when the person asked macOS for less motion (Accessibility, Display, Reduce motion)."""
+    try:
+        from AppKit import NSWorkspace
+        return bool(NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+    except Exception:
+        log.error(traceback.format_exc())
+        return False
 
 
 def beep():

@@ -241,7 +241,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
+    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1055,6 +1055,15 @@ def cursor():
 def set_cursor(x, y):
     """Move the mouse without clicking."""
     user32.SetCursorPos(x, y)
+
+
+def reduce_motion():
+    """True when the person turned Windows' animations off (Settings, Accessibility, Visual
+    effects, Animation effects): SPI_GETCLIENTAREAANIMATION."""
+    on = wintypes.BOOL(True)
+    if not user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0):
+        return False
+    return not on.value
 
 
 def beep():
