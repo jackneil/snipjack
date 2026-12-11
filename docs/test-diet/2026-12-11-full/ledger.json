@@ -42,7 +42,31 @@
       "tier_runner": null,
       "tier_cadence": null,
       "restore_reason": null,
-      "proof": null
+      "proof": {
+        "method": "defect",
+        "patch": "proofs/R001.patch",
+        "patch_sha": "d773966fe5b3dd476dcb8f4ac19e2861da651d4b91cf1d6bf6cbcd5a8064c371",
+        "row_digest": "c24243ec76bfc267e71fa020493a589ccaa07d553c008afe9ed1617d737aea06",
+        "commits": {
+          "subject": "08c83a34e38804539798f49d39d4813b6b1a1fe7",
+          "after": "0642e4ee22bfbe9023e63a8ddaddee25f4014933"
+        },
+        "blobs": {
+          "subject": {
+            "path": "tests/unit/test_doctests.py",
+            "blob": "7877cefe0a037d457ff58baa6ea5ad9f604ac5f7"
+          },
+          "after": {
+            "path": "tests/unit/test_doctests.py",
+            "blob": "7877cefe0a037d457ff58baa6ea5ad9f604ac5f7"
+          }
+        },
+        "subject": "failed",
+        "keeper": null,
+        "after": "failed",
+        "rest": null,
+        "ran_at": "2026-12-11T23:13:11Z"
+      }
     },
     {
       "key": "R002",
@@ -66,7 +90,31 @@
       "tier_runner": null,
       "tier_cadence": null,
       "restore_reason": null,
-      "proof": null
+      "proof": {
+        "method": "defect",
+        "patch": "proofs/R002.patch",
+        "patch_sha": "f0be6d08359a39136ee241a0e471dd3f1e2aeb9577af52048624e238181db21d",
+        "row_digest": "f1a8a9364a5cd4fac98c44347a66b2077969a92c4a2a0444feb5a51b72cb4ab0",
+        "commits": {
+          "subject": "08c83a34e38804539798f49d39d4813b6b1a1fe7",
+          "after": "0642e4ee22bfbe9023e63a8ddaddee25f4014933"
+        },
+        "blobs": {
+          "subject": {
+            "path": "tests/unit/test_doctests.py",
+            "blob": "7877cefe0a037d457ff58baa6ea5ad9f604ac5f7"
+          },
+          "after": {
+            "path": "tests/unit/test_doctests.py",
+            "blob": "7877cefe0a037d457ff58baa6ea5ad9f604ac5f7"
+          }
+        },
+        "subject": "failed",
+        "keeper": null,
+        "after": "failed",
+        "rest": null,
+        "ran_at": "2026-12-11T23:13:11Z"
+      }
     },
     {
       "key": "R003",
