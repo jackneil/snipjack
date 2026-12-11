@@ -109,6 +109,18 @@ def overlaps(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def frame_rect(area, screen, pad):
+    """Outer rect for the target highlight frame: area expanded outward by pad, clamped to screen.
+
+    >>> frame_rect((100, 100, 300, 200), (0, 0, 1920, 1080), 4)
+    (96, 96, 304, 204)
+    >>> frame_rect((0, 0, 300, 200), (0, 0, 1920, 1080), 4)
+    (0, 0, 304, 204)
+    """
+    return (max(screen[0], area[0] - pad), max(screen[1], area[1] - pad),
+            min(screen[2], area[2] + pad), min(screen[3], area[3] + pad))
+
+
 class Orb:
     """The orb's window. root: the app's Tk root; px(n): n at 100 percent in this screen's units;
     on_click(): what a click on it does (stop the run)."""
@@ -300,3 +312,69 @@ class Orb:
         else:
             self.canvas.itemconfigure(self.dot_item, fill=seq[self.step])
         self.pulse = self.root.after(PULSE_MS // FRAMES, self._breathe)
+
+
+class AreaFrame:
+    """A click-through outline right round the picked target while Answer it runs, so it's always
+    clear which box or window it screenshotted and is about to click in."""
+
+    def __init__(self, root, px):
+        self.root, self.px = root, px
+        self.top = self.canvas = self.handle = self.at = None
+        self.see_through = False
+
+    def show(self, area):
+        self.close()
+        outset = max(3, min(self.px(3) + self.px(1), GAP - 1))
+        width = max(2, min(self.px(3), outset - 1))
+        monitors = plat.monitors() or [plat.virtual_screen()]
+        fx0, fy0, fx1, fy1 = frame_rect(tuple(area), screen_of(area, monitors), outset)
+        fw, fh = max(4, fx1 - fx0), max(4, fy1 - fy0)
+        self.at = (fx0, fy0, fx1, fy1)
+        handle = plat.frame_open(self.at, ui.BLUE, width)
+        if handle is not None:
+            self.handle = handle
+            return
+        top = self.top = tk.Toplevel(self.root)
+        top.withdraw()
+        top.title("SnipJack target")
+        key = plat.overlay_window(top, "frame")
+        canvas = self.canvas = tk.Canvas(top, bg=key, highlightthickness=0, bd=0, width=fw, height=fh)
+        canvas.pack(fill="both", expand=True)
+        inset = width // 2
+        canvas.create_rectangle(inset, inset, fw - 1 - inset, fh - 1 - inset, outline=ui.BLUE, width=width)
+        top.geometry(f"{fw}x{fh}+{fx0}+{fy0}")
+        top.deiconify()
+        plat.overlay_shown(top, (fx0, fy0, fw, fh), "frame")
+
+    def visible(self):
+        return self.at is not None and not self.see_through
+
+    @contextlib.contextmanager
+    def hidden(self, rect=None):
+        """See-through while the screen is copied, when up and overlapping rect."""
+        if self.at is None or self.see_through or (rect is not None and not overlaps(self.at, rect)):
+            yield
+            return
+        self.see_through = True
+        try:
+            if self.handle is not None:
+                plat.frame_visible(self.handle, False)
+            elif self.top is not None:
+                plat.overlay_visible(self.top, False)
+            time.sleep(HIDE_S)
+            yield
+        finally:
+            self.see_through = False
+            if self.handle is not None:
+                plat.frame_visible(self.handle, True)
+            elif self.top is not None:
+                plat.overlay_visible(self.top, True)
+
+    def close(self):
+        handle, self.handle = self.handle, None
+        top, self.top, self.canvas, self.at = self.top, None, None, None
+        if handle is not None:
+            plat.frame_close(handle)
+        if top is not None and top.winfo_exists():
+            top.destroy()

@@ -72,7 +72,8 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
+    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "frame_open", "frame_visible", "frame_close",
+    "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1517,6 +1518,65 @@ def unflash(handle):
         handle.close()
 
 
+def frame_open(rect, color, width):
+    """A click-through, non-activating hollow outline right round rect (left, top, right, bottom)
+    at FLASH_LEVEL, so Answer it never steals focus or sits at layer 0 on macOS. Returns the panel
+    handle."""
+    from AppKit import (NSBackingStoreBuffered, NSColor, NSMakeRect, NSPanel,
+                        NSWindowCollectionBehaviorCanJoinAllSpaces,
+                        NSWindowCollectionBehaviorFullScreenAuxiliary,
+                        NSWindowStyleMaskBorderless, NSWindowStyleMaskNonactivatingPanel)
+    from Foundation import NSDate, NSRunLoop
+    from Quartz import CGColorCreateGenericRGB
+    left, top, right, bottom = rect
+    (x, y), (w, h) = top_left_to_ns((left, top, max(4, right - left), max(4, bottom - top)), _primary_height())
+    panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        NSMakeRect(x, y, w, h), NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+        NSBackingStoreBuffered, False)
+    panel.setReleasedWhenClosed_(False)
+    panel.setAnimationBehavior_(2)  # NSWindowAnimationBehaviorNone: hide/show without the 280 ms fade
+    panel.setLevel_(FLASH_LEVEL)
+    panel.setHidesOnDeactivate_(False)
+    panel.setIgnoresMouseEvents_(True)
+    panel.setOpaque_(False)
+    panel.setBackgroundColor_(NSColor.clearColor())
+    panel.setHasShadow_(False)
+    panel.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
+                                 | NSWindowCollectionBehaviorFullScreenAuxiliary)
+    view = panel.contentView()
+    if view is not None:
+        view.setWantsLayer_(True)
+        layer = view.layer()
+        if layer is not None:
+            r, g, b = (int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+            layer.setBorderWidth_(float(width))
+            layer.setBorderColor_(CGColorCreateGenericRGB(r, g, b, 1.0))
+    panel.orderFrontRegardless()
+    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.02))
+    return panel
+
+
+def frame_visible(handle, show):
+    """Take a frame panel off screen or put it back without activating the app."""
+    if handle is None:
+        return
+    from Foundation import NSDate, NSRunLoop
+    if show:
+        handle.setAlphaValue_(1.0)
+        handle.orderFrontRegardless()
+    else:
+        handle.setAlphaValue_(0.0)
+        handle.orderOut_(None)
+    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.02))
+
+
+def frame_close(handle):
+    """Take a frame panel down."""
+    if handle is not None:
+        handle.orderOut_(None)
+        handle.close()
+
+
 def toast(text):
     """A note in the top right corner of the display with the menu bar, just under the menu bar,
     the way a notification shows: the app's name over the text, wrapped to fit, on the system's
@@ -1604,7 +1664,7 @@ def _set_languages(request):
         log.info("the text reader keeps its default language: " + traceback.format_exc().strip().splitlines()[-1])
 
 
-def _vision(png, each):
+def _vision(png, each, language_correction=True):
     """Run Vision's text reader on png and call each(line, its best reading) for every line it
     found, inside the autorelease pool the results live in."""
     import objc
@@ -1615,7 +1675,7 @@ def _vision(png, each):
         handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(_nsdata(png), NSDictionary.dictionary())
         request = Vision.VNRecognizeTextRequest.alloc().init()
         request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
-        request.setUsesLanguageCorrection_(True)
+        request.setUsesLanguageCorrection_(language_correction)
         _set_languages(request)
         ok, error = handler.performRequests_error_([request], None)
         if not ok:
@@ -1654,7 +1714,7 @@ def _read_words_png(png, width, height):
             box = piece.boundingBox() if piece is not None else line
             left = line.origin.x if index == 0 else box.origin.x
             words.append((number, match.group(), left * width, top, (box.origin.x + box.size.width) * width, bottom))
-    _vision(png, each)
+    _vision(png, each, language_correction=False)
     return words
 
 

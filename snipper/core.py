@@ -638,7 +638,7 @@ def default_settings():
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
     ('ctrl+alt+a', 'send', 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"], s["answer"]
-    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False, 'backend': 'auto', 'about': '', 'recent': {}})
+    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False, 'backend': 'auto', 'about': '', 'instruction': '', 'prompt': False, 'recent': {}})
     >>> default_settings()["hotkeys"] is s["hotkeys"], default_settings()["paste"]["before"] is s["paste"]["before"]
     (False, False)
     >>> default_settings()["answer"]["recent"] is s["answer"]["recent"]
@@ -649,11 +649,14 @@ def default_settings():
             "history": {"on": True, "keep": 50},
             "watch": {"interval": 5.0, "cooldown": 30.0, "threshold": 0.02, "max_sends": WATCH_MAX_SENDS},
             "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
-            "tray_promoted": False, "answer": {"submit": False, "backend": "auto", "about": "", "recent": {}}}
+            "tray_promoted": False,
+            "answer": {"submit": False, "backend": "auto", "about": "", "instruction": "", "prompt": False,
+                       "recent": {}}}
 
 
 ANSWER_BACKENDS = ("auto", "claude", "codex", "chat")  # auto: Claude if found, else Codex, else the chat window
 ABOUT_MAX = 1000  # characters of the About me note
+INSTRUCTION_MAX = 300  # characters of the saved Answer it instruction
 RECENT_MAX = 20  # sites whose last instruction is kept
 
 
@@ -840,8 +843,11 @@ def normalize(raw):
     >>> [normalize({"version": 3, "answer": a})["answer"]["submit"] for a in ({"submit": True}, {"submit": "yes"}, "junk")]
     [True, False, False]
     >>> a = normalize({"version": 3, "answer": {"backend": "codex", "about": "I teach.", "recent": {"chrome|x": "Do it"}}})["answer"]
-    >>> a["backend"], a["about"], a["recent"]
-    ('codex', 'I teach.', {'chrome|x': 'Do it'})
+    >>> a["backend"], a["about"], a["recent"], a["instruction"], a["prompt"]
+    ('codex', 'I teach.', {'chrome|x': 'Do it'}, '', False)
+    >>> a = normalize({"version": 3, "answer": {"instruction": "  Pick the shortest  ", "prompt": True}})["answer"]
+    >>> a["instruction"], a["prompt"]
+    ('Pick the shortest', True)
     >>> a = normalize({"version": 3, "answer": {"backend": "grok", "about": "x" * 1500, "recent": [1]}})["answer"]
     >>> a["backend"], len(a["about"]), a["recent"]
     ('auto', 1000, {})
@@ -887,12 +893,15 @@ def normalize(raw):
     out["tray_promoted"] = _flag(out["tray_promoted"], False)
     answer = out["answer"]
     about = answer.get("about")
+    instr = answer.get("instruction")
     saved = raw.get("answer") if isinstance(raw.get("answer"), dict) else {}  # the file's, before defaults
     backend = saved.get("backend")
     if backend not in ANSWER_BACKENDS:  # a file from before the CLIs: a chat already set up stays the chat
         backend = "chat" if "backend" not in saved and out["target"] and is_ai_chat(out["target"]) else "auto"
     out["answer"] = dict(answer, submit=_flag(answer.get("submit"), False), backend=backend,
                          about=about[:ABOUT_MAX] if isinstance(about, str) else "",
+                         instruction=instr.strip()[:INSTRUCTION_MAX] if isinstance(instr, str) else "",
+                         prompt=_flag(answer.get("prompt"), False),
                          recent=recent_instructions(answer.get("recent")))
     return out
 

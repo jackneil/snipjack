@@ -202,6 +202,10 @@ monitors, no permissions to ask for, nothing to hand back)
                                   color its canvas must use (None for "pick").
     overlay_shown(top, screen, kind)
                                   After building it: put the overlay exactly over that screen.
+    frame_open(rect, color, width) -> handle or None
+                                  Open a native non-activating target outline when the OS needs one.
+    frame_visible(handle, show)   Hide or show that native target outline.
+    frame_close(handle)           Close that native target outline.
     event_keysym(event) -> str    The keysym a key press in the Change window stands for.
     remember_front() -> token     The app in front now, to hand the front back to after an overlay.
     return_front(token)           Hand it back, when this app still holds the front.
@@ -241,7 +245,8 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "click",
     "cursor",
-    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
+    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "frame_open", "frame_visible", "frame_close",
+    "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
     "make_icon", "window_icon", "promote_tray_icon", "autostart", "autostart_enabled", "autostart_blocked",
@@ -1114,6 +1119,20 @@ def unflash(handle):
             gdi32.DeleteObject(font)
 
 
+def frame_open(rect, color, width):
+    """Windows draws the target frame as a layered Tk Toplevel (see overlay_window); returning
+    None tells AreaFrame to use that path."""
+    return None
+
+
+def frame_visible(handle, show):
+    """See frame_open."""
+
+
+def frame_close(handle):
+    """See frame_open."""
+
+
 def _text_height(dc, font, text, width, flags):
     """How tall text comes out in font, drawn width pixels wide with DrawTextW's flags."""
     gdi32.SelectObject(dc, font)
@@ -1358,14 +1377,21 @@ def _uia_page(hwnd, cancel=None):
         root = auto.ElementFromHandle(hwnd)
         is_document = auto.CreatePropertyCondition(UIA.UIA_ControlTypePropertyId, _UIA_DOCUMENT)
         end = time.monotonic() + 5  # the first question switches the browser's tree on; it fills in after
+        awake_tries = 0
         while True:
             if cancel and cancel():
                 return [], []
             document = root.FindFirst(UIA.TreeScope_Descendants, is_document)
-            controls, captcha = _uia_controls(UIA, auto, document) if document else ([], [])
+            controls, captcha, nodes = _uia_controls(UIA, auto, document) if document else ([], [], 0)
             if controls or captcha or time.monotonic() > end or (cancel and cancel()):
                 return controls, captcha
-            time.sleep(0.5)
+            if nodes > 10:  # the page tree is already populated (custom controls rather than waking up)
+                awake_tries += 1
+                if awake_tries >= 2:
+                    return [], []
+                time.sleep(0.4)
+            else:
+                time.sleep(0.5)
     finally:
         if started:
             comtypes.CoUninitialize()
@@ -1402,7 +1428,7 @@ def _uia_controls(UIA, auto, document):
         controls.append({"kind": kind, "label": name, "rect": rect,
                          "group": _uia_group(walker, element) if kind == "one" else None,
                          "state": _uia_state(UIA, element, kind)})
-    return controls, captcha
+    return controls, captcha, every.Length
 
 
 def _uia_group(walker, element):
@@ -2168,11 +2194,18 @@ def pixel_size(rect):
 
 
 def overlay_window(top, kind):
-    """Make top a borderless window over everything, before it shows; "show", "orb" and "card" ones
-    are see-through where they're painted the color this returns (and click-through for "show")."""
+    """Make top a borderless window over everything, before it shows; "show", "orb", "card" and
+    "frame" ones are see-through where they're painted the color this returns (and click-through
+    where needed). Setting noactivate/tool styles before deiconify prevents orb/frame from stealing
+    focus on Windows."""
     top.overrideredirect(True)
     top.attributes("-topmost", True)
-    if kind in ("show", "orb", "card"):
+    if kind in ("orb", "frame"):
+        top.update_idletasks()
+        hwnd = tk_window_id(top)
+        ex = user32.GetWindowLongW(hwnd, -20)
+        user32.SetWindowLongW(hwnd, -20, ex | 0x08000000 | 0x80 | (0x20 if kind == "frame" else 0))
+    if kind in ("show", "orb", "card", "frame"):
         key = "#010203"
         top.attributes("-transparentcolor", key)
         return key
@@ -2180,8 +2213,8 @@ def overlay_window(top, kind):
 
 
 def overlay_shown(top, screen, kind):
-    """Finish showing an overlay: lift an orb; activate a card so it takes the keyboard."""
-    if kind == "orb":
+    """Finish showing an overlay: lift an orb or frame; activate a card."""
+    if kind in ("orb", "frame"):
         top.lift()
     elif kind == "card":
         top.update_idletasks()
