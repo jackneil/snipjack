@@ -160,7 +160,7 @@ def fetch(version, folder, context, platform=None):
     ...     def log_message(self, *args):
     ...         pass
     >>> server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
-    >>> threading.Thread(target=server.serve_forever, daemon=True).start()
+    >>> threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True).start()
     >>> real = me.DOWNLOAD_BASE, me.ALLOW_LOOPBACK
     >>> me.DOWNLOAD_BASE, me.ALLOW_LOOPBACK = f"http://127.0.0.1:{server.server_port}", True
     >>> folder = Path(tempfile.mkdtemp()) / "9.9.9"
@@ -195,6 +195,7 @@ def fetch(version, folder, context, platform=None):
     snipper.update.UpdateError: won't download SHA256SUMS.txt from http://127.0.0.1:.../v9.9.9/SHA256SUMS.txt
     >>> me.DOWNLOAD_BASE, me.ALLOW_LOOPBACK = real
     >>> server.shutdown()
+    >>> server.server_close()
     """
     name = ASSETS[platform or sys.platform]
     sums_url, file_url = asset_url(version, SUMS_NAME), asset_url(version, name)  # the version is checked first
