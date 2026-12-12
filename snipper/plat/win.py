@@ -1329,10 +1329,21 @@ def page_controls(window, hold=False, cancel=None):
     window that has been covered since it opened (measured: none in 5 seconds behind another window,
     all of it at once in front; once built, the tree stays while covered).
 
-    >>> import tkinter as tk
+    >>> import threading, tkinter as tk
     >>> root = tk.Tk()
     >>> root.update()
-    >>> page_controls({"id": int(root.wm_frame(), 16)})
+    >>> hwnd = int(root.wm_frame(), 16)
+    >>> checks = [0]
+    >>> def one_pass():
+    ...     checks[0] += 1
+    ...     return checks[0] >= 3
+    >>> got = {}
+    >>> worker = threading.Thread(target=lambda: got.update(v=page_controls({"id": hwnd}, cancel=one_pass)), daemon=True)
+    >>> worker.start()
+    >>> while worker.is_alive():
+    ...     root.update()
+    ...     time.sleep(0.01)
+    >>> got["v"]
     ([], [])
     >>> root.destroy()
     """

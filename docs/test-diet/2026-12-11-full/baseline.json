@@ -1,0 +1,122 @@
+{
+ "command_sha": "91289026d27f0764da056a8304ce79bac2df29db11b07a63a7402f6f9ecc752b",
+ "commit": "91d82f00028aec4badc456196e0ac23b4b3b6a22",
+ "folder": ".",
+ "run": "20261211T225427880505Z-459b230c",
+ "runner": "pytest",
+ "runs": [],
+ "schema": 1,
+ "tests": [
+  [
+   "tests/unit/test_doctests.py::test_core_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_main_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_update_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_answer_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_asker_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_orb_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_askbox_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_answeropts_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_app_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_ui_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_plat_win_doctests",
+   "passed",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_doctests.py::test_plat_mac_doctests",
+   "skipped",
+   "tests/unit/test_doctests.py"
+  ],
+  [
+   "tests/unit/test_packaging_doctests.py::test_helper_doctests[packaging/windows/names.py]",
+   "passed",
+   "tests/unit/test_packaging_doctests.py"
+  ],
+  [
+   "tests/unit/test_packaging_doctests.py::test_helper_doctests[scripts/readme_shots.py]",
+   "passed",
+   "tests/unit/test_packaging_doctests.py"
+  ],
+  [
+   "tests/unit/test_packaging_doctests.py::test_helper_doctests[packaging/mac/lock_check.py]",
+   "passed",
+   "tests/unit/test_packaging_doctests.py"
+  ],
+  [
+   "tests/unit/test_packaging_doctests.py::test_helper_doctests[scripts/release_sums.py]",
+   "passed",
+   "tests/unit/test_packaging_doctests.py"
+  ],
+  [
+   "tests/unit/test_packaging_doctests.py::test_helper_doctests[packaging/mac/probes.py]",
+   "passed",
+   "tests/unit/test_packaging_doctests.py"
+  ],
+  [
+   "tests/unit/test_plat_parity.py::test_both_layers_have_the_same_ui_keys",
+   "passed",
+   "tests/unit/test_plat_parity.py"
+  ],
+  [
+   "tests/unit/test_plat_parity.py::test_both_layers_export_the_same_names",
+   "passed",
+   "tests/unit/test_plat_parity.py"
+  ],
+  [
+   "tests/unit/test_plat_parity.py::test_every_exported_name_is_defined",
+   "passed",
+   "tests/unit/test_plat_parity.py"
+  ],
+  [
+   "tests/unit/test_plat_parity.py::test_every_plat_name_the_app_uses_is_exported",
+   "passed",
+   "tests/unit/test_plat_parity.py"
+  ],
+  [
+   "tests/unit/test_plat_parity.py::test_helper_doctests",
+   "passed",
+   "tests/unit/test_plat_parity.py"
+  ]
+ ],
+ "tree": "47970dbaa1babc205e9ad6489dcee98076c121f0"
+}

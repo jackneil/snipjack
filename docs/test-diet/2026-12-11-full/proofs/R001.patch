@@ -1,0 +1,14 @@
+diff --git a/snipper/plat/win.py b/snipper/plat/win.py
+index 78721d9..53886ee 100644
+--- a/snipper/plat/win.py
++++ b/snipper/plat/win.py
+@@ -1350,7 +1350,8 @@ def page_controls(window, hold=False, cancel=None):
+     worker.join(20)
+     if worker.is_alive():
+         log.warning("the page's controls weren't read in 20 seconds")
+-    return done.get("value", ([], []))
++    controls, captcha = done.get("value", ([], []))
++    return controls + [{"kind": "one"}], captcha
+ 
+ 
+ def uia_ready():
