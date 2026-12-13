@@ -2655,7 +2655,7 @@ def overlay_shown(top, screen, kind):
         window.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
                                       | NSWindowCollectionBehaviorFullScreenAuxiliary)
         window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
-        _round_layer(window, screen[3] / 2.0, "#555b65", shadow=False)
+        _round_layer(window, min(14.0, screen[3] / 2.0), "#555b65", shadow=False)
         window.orderFrontRegardless()
         return
     if kind == "card":

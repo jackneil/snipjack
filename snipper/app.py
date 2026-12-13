@@ -938,13 +938,13 @@ class App:
     # it. The area is looked at afresh once it settles. Stopping cancels every timer the watch set
     # and ends a send under way; it stops by itself after max_sends.
 
-    def toggle_watch(self, from_panel=False):
+    def toggle_watch(self):
         if self.watching:
             self.stop_watch("Stopped watching.")
         else:
-            self.start_watch(from_panel=from_panel)
+            self.start_watch()
 
-    def start_watch(self, from_panel=False):
+    def start_watch(self):
         """Start watching, or say in plain words why it can't: nothing to copy, no paste spot, the
         paste spot's window isn't open or is showing another tab with what it copies in it too
         (core.other_tab), or the window it copies is the one it pastes into. Windows
@@ -994,10 +994,10 @@ class App:
             sent=0, last=None, last_at=None, sent_at=None, adopt_until=None, failures=0, errors=0,
             paused=None, rebase=False, timers=set(), cancelled=False, job=None, send_note=None, restore_panel=False)
         self.session, self.watching, self.watch_sent = session, True, 0
-        wait = FLASH_SETTLE_MS if box is not None and self._clear_cards([box]) else 0
+        wait = FLASH_SETTLE_MS if self._clear_cards([box] if box is not None else None) else 0
         if box is not None and self.panel is not None and self.panel.state() == "normal" and self._covers(box):
             plat.withdraw_now(self.panel)  # it would cover the area
-            session.restore_panel = from_panel
+            session.restore_panel = True
             wait = WITHDRAW_SETTLE_MS
         if self.tray is not None:
             self.tray.set_state(icon=plat.make_icon(self.folder, watching=True),
@@ -1307,9 +1307,13 @@ class App:
             else:
                 self.set_shortcut(action, combo)
 
+        hint = f"Hold {core.modifier_words()} and press a letter, a number or an F key. Esc keeps the old one."
+        if not MAC and core.canonical_hotkey(current):
+            hint += (f"\nFor a Corsair G key, open iCUE and assign {core.display_hotkey(current)} "
+                     "to that key under Key Assignments > Keystroke.")
         self._capture_keys(
             "Change shortcut", f'Press the new shortcut for "{core.ACTION_NAMES[action]}".',
-            f"Hold {core.modifier_words()} and press a letter, a number or an F key. Esc keeps the old one.",
+            hint,
             f"Now: {core.display_hotkey_or_off(current)}", chosen,
             lambda: self.status.set(f'"{core.ACTION_NAMES[action]}" keeps {core.display_hotkey_or_off(current)}.'))
 
@@ -1429,6 +1433,8 @@ class App:
             mod = core.modifier_for_keysym(keysym)
             if mod:
                 held.add(mod)
+                if not MAC and not bare and mod == "cmd":
+                    self.capture_note.set("Windows sent the Win key. Hold it and press another key for a shortcut.")
             elif keysym == "Escape":
                 close()
                 kept()
@@ -1573,7 +1579,7 @@ class App:
             return
         if action == "watch":  # stopping must work even mid-send
             try:
-                self.toggle_watch(from_panel=from_panel)
+                self.toggle_watch()
             except Exception:
                 log.error(traceback.format_exc())
                 self.stop_watch(WENT_WRONG)
@@ -1607,6 +1613,7 @@ class App:
             plat.beep()
             self.show_panel("Answer it doesn't run while a watch is on. Stop watching first.")
             return
+        self.orb.close()
         self.answering = AnswerRun(self, WENT_WRONG, from_panel=from_panel)
         self.answer_button.set("Stop answering")
         if self.tray is not None:
@@ -1700,6 +1707,9 @@ class App:
         cards that would be in it: the flash, and a note by the menu if its corner overlaps.
         True if one was up (wait FLASH_SETTLE_MS before the picture)."""
         flash = self._clear_flash()
+        if self.orb.visible() and self.orb.state != "working":
+            self.orb.close()
+            flash = True
         if self.note is None:
             return flash
         scale = plat.system_dpi() / plat.ui["base_dpi"] if plat.ui["display_scaling"] else 1.0
@@ -2467,9 +2477,6 @@ class App:
                 self.reshow = True
             elif job.from_panel and self.panel is not None and self.panel.state() == "normal":
                 self.reshow = True  # the destination may have covered the panel without us hiding it
-            elif job.pasted and job.session is None and not job.from_panel:
-                # A background paste leaves the screen to the destination. A button returns to Snip.
-                self.reshow = False
         except Exception:
             log.error(traceback.format_exc())
         finally:
@@ -2614,7 +2621,19 @@ class App:
 
     # -- the window --
 
+    def _close_panel(self):
+        """A deliberate close supersedes any automatic return, including a mid-run reopen."""
+        self.reshow = False
+        if self.session is not None:
+            self.session.restore_panel = False
+        if self.answering is not None:
+            self.answering.panel_closed = True
+        self.panel.withdraw()
+
     def show_panel(self, status=None):
+        self.orb.cancel_handback()
+        if self.answering is not None:
+            self.answering.panel_closed = False
         if status is not None:
             self.status.set(status)
         if self.panel is None:
@@ -2792,7 +2811,7 @@ class App:
         p.withdraw()
         p.title(APP_NAME)
         p.resizable(False, False)
-        p.protocol("WM_DELETE_WINDOW", p.withdraw)
+        p.protocol("WM_DELETE_WINDOW", self._close_panel)
         p.grid_columnconfigure(0, weight=1)
         wrap, edge = px(560), px(18)
         band = tk.Frame(p, bg=ui.INK, padx=edge)

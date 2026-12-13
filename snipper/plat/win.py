@@ -2323,6 +2323,8 @@ def event_keysym(event):
     'F3'
     """
     vk = event.keycode
+    if vk in (VK_LWIN, VK_RWIN):
+        return "Win_L" if vk == VK_LWIN else "Win_R"
     if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
         return chr(vk).lower()
     return event.keysym

@@ -1,2 +1,4 @@
 - [1x] When a shortcut already belongs to another action, name that action, ask before reassigning it, and let the user choose its replacement without losing either binding on cancel.
 - [1x] When asked to publish SnipJack, ship all supported downloads and the combined checksums on the latest GitHub Release. Verify that an installed copy can see the update.
+- [1x] Restore a panel that was open before an action, including shortcuts and tray actions. Respect a deliberate close during the run.
+- [1x] When Answer it has a checked choice but can't finish, leave the choice and the reason on screen until dismissed.

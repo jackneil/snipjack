@@ -839,7 +839,7 @@ class SelfTest:
 
     def section_click(self):
         """The click lands on the spot even while the real mouse is moved, a paste whose window lost
-        the front sends nothing, and this app's window, hidden for a paste that lands, stays hidden."""
+        the front sends nothing, and this app's window, hidden for a paste that lands, returns."""
         app, check, pump = self.app, self.check, self.pump
         names = ("the paste click lands on the spot while the mouse is pulled elsewhere, 3 times out of 3",
                  "...and each of those pastes arrives",
@@ -904,8 +904,7 @@ class SelfTest:
               and not target.pastes and app.trace.get("restored") == app.trace.get("back") is not None,
               (app.status.get(), target.pastes, app.trace))
 
-        # this app's window, open right over the paste spot, steps aside for the paste and stays
-        # aside once it lands: the screen belongs to the window the picture went to
+        # this app's window, open right over the paste spot, steps aside for the paste and returns
         target.clear()
         app.show_panel()
         where = app.panel.geometry().split("+", 1)[1]
@@ -915,8 +914,8 @@ class SelfTest:
         app.hotkeys.fake("paste")
         pump(0.3)
         self.wait_idle()
-        check("a paste made with the window open over its spot lands, and the window stays out of the way after",
-              len(target.pastes) == 1 and app.panel.state() == "withdrawn",
+        check("a shortcut paste lands and restores the panel that covered the spot",
+              len(target.pastes) == 1 and app.trace.get("panel_aside") and app.panel.state() == "normal",
               (target.pastes, app.panel.state(), app.status.get(), app.trace))
         target.clear()
         self.press_snip_button("Copy and paste now")
@@ -1763,7 +1762,8 @@ class SelfTest:
             ask("drawn", lambda code: [f"{code} 2 | Red"], drawn_area)
             check("words that don't fit the number click nothing, and say why",
                   survey.clicks == [] and "2 is 'Blue'" in app.status.get()
-                  and "Nothing was clicked" in app.status.get(), (survey.clicks, app.status.get()), needs=both)
+                  and "Nothing was clicked" in app.status.get() and app.orb.text == "Answer it stopped",
+                  (survey.clicks, app.status.get(), app.orb.text), needs=both)
             check("...and it didn't ask again about the chat it was told Yes for", len(asked) == 1, asked, needs=both)
 
             refused = {}
@@ -1786,6 +1786,14 @@ class SelfTest:
             check("someone typing when the chat answers: it waits, then clicks nothing and says why",
                   survey.clicks == [] and app.status.get().startswith("You were using the keyboard or mouse"),
                   (survey.clicks, app.status.get()), needs=both)
+            shown = app.orb.canvas.itemcget("detail", "text") if app.orb.visible() else ""
+            check("a checked suggestion stays on screen when the click cannot run",
+                  app.orb.visible() and app.orb.closing is None and "2. Blue" in shown
+                  and shown.startswith(app.status.get()), (app.orb.text, shown), needs=both)
+            if app.orb.canvas is not None:
+                app.orb.canvas.event_generate("<Button-1>", x=8, y=8)
+            check("clicking the suggestion dismisses it without acting", not app.orb.visible() and not survey.clicks,
+                  (app.orb.visible(), survey.clicks), needs=both)
             app.answer_wait_s = 4
             ask("drawn", None, drawn_area)
             check("no answer from the chat: it gives up and says so",
@@ -1844,6 +1852,7 @@ class SelfTest:
             def cli_answer(numbers, words="", text=None):
                 return {"numbers": numbers, "words": words, "text": text, "question": None}
 
+            app.show_panel()
             seen = ask("form", None, radio_area, hook=survey.one_question, backend="claude",
                        cli=cli_answer([2], Survey.CHOICES[1]), instruction="pick the blue one")
             check("through a CLI: one press frames the area, asks with the saved instruction without a popup, "
@@ -1854,10 +1863,14 @@ class SelfTest:
                   and app.status.get() == "Picked 2, Blue." and app.settings()["spot"] is None,
                   (seen, app.trace.get("answer_instruction"), survey.color.get(), chat.pastes, app.status.get()),
                   needs=both)
-            last_words = (app.orb.visible(), app.orb.text, app.orb.state)
+            check("the Answer it shortcut returns an open panel", app.panel.state() == "normal",
+                  (app.panel.state(), app.status.get()))
+            app.panel.withdraw()
+            last_words = (app.orb.visible(), app.orb.text, app.orb.detail, app.orb.state)
             pump(DONE_MS / 1000 + 0.5, until=lambda: app.orb.top is None)
-            check("...the orb says Done when it's filled in, and is gone a moment later",
-                  last_words == (True, "Done", "done") and app.orb.top is None, (last_words, app.orb.top))
+            check("...the result names the choice and closes automatically",
+                  last_words == (True, "Answer selected", "Picked 2, Blue.", "done") and app.orb.top is None,
+                  (last_words, app.orb.top))
             ask("form", None, entry_area, hook=survey.controls, backend="codex",
                 cli=cli_answer([1], text="twice a week, more in summer, and some winters too"), button=True)
             check("...the stand-in Codex's text, read from its reply file, is typed into the box",
@@ -2084,7 +2097,8 @@ class SelfTest:
                 box=answer_back)
             check("...a second question ends the run with that question shown, and nothing clicked",
                   app.status.get() == "Claude asked again: Which color is your favorite? Nothing was clicked."
-                  and survey.color.get() == "" and app.orb.text == "Claude asked again: Which color is your favorite?",
+                  and survey.color.get() == "" and app.orb.detail == app.status.get()
+                  and app.orb.detail.startswith("Claude asked again: Which color is your favorite?"),
                   (app.status.get(), survey.color.get(), app.orb.text), needs=both)
             back["keys"] = ("Escape",)
             ask("form", None, radio_area, hook=survey.one_question, backend="claude", cli=[which, blue],

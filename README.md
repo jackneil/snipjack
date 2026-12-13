@@ -52,6 +52,8 @@ Whatever you pick is copied to the clipboard at once, kept in the history, and r
 
 Copying never changes anything on the screen, and a web page you copy can't tell: the picture comes from the system, the way a screenshot does, and the page gets no event for it. On Windows, copying a whole window asks its app to draw it, the same request the app gets whenever its window needs drawing again. If that app isn't answering, SnipJack doesn't wait on it: it copies the window from the screen when nothing covers it, and otherwise says so.
 
+If SnipJack moves an open panel out of the way, it brings it back when the action ends, including when you use a shortcut. During a watch it can stay hidden until you stop watching.
+
 ## The Snip tab
 
 - **1, Copy from:** what it copies (an area's size and place, the window, or the screen) and the Pick button.
@@ -139,7 +141,7 @@ When Claude Code (`claude`) or Codex (`codex`) is installed and signed in, Answe
 1. Outlines the picked area or window on the screen with a blue frame and a small pill by it (Reading the question, Asking Claude, Filling in). Click the pill, or press the shortcut again, to stop.
 2. Uses your saved instruction from **Answer it options...** right away (or Answer the question when blank). Turn on **Ask what to do before each run** there if you'd rather type per question in a small labeled card beside it (Right arrow or Tab takes the grey suggestion, Enter asks, Esc cancels).
 3. Finds the question's choices and the boxes to type in, and numbers them, as for a chat (below). If the CLI needs one clarification, a small card asks back once; Enter answers it and Esc stops. If it asks a second time, it stops and shows the question.
-4. Checks the reply and fills in the answer the same way as for a chat (steps 4 to 6 below). The pill says Done, or why it stopped, then closes with the frame.
+4. Checks the reply and fills in the answer the same way as for a chat (steps 4 to 6 below). A card shows which answer was selected.
 
 What goes out: the numbered picture of the question, your instruction and About me (from Answer it options), to Anthropic or OpenAI under your own account. Nothing else is sent. Neither can use a tool: Claude runs with its tools, its MCP servers and your CLAUDE.md off, Codex read-only with every tool feature off, and a call that starts a tool anyway is stopped on the spot, so words on a page can only change the answer. Codex always reads your own `~/.codex/AGENTS.md`, which SnipJack leaves alone. Only your plan is used: API keys are kept from them, and a CLI signed in with an API key isn't asked at all (Answer it options says so). Each question gets 30 seconds. The log records only which one it asked, the model, the seconds and how it ended, never the question, your words or the reply.
 
@@ -153,6 +155,8 @@ Choose The chat window I picked under Answer it options, or install neither CLI.
 4. Checks the line before it does anything: the number must be there, and the words must name that choice better than any other, so a misread number never clicks the choice beside it.
 5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names, clearing any other box in the question that was checked), or types the text into the box, one key at a time. A paste arrives all at once, which a page can see, so it never pastes an answer. It never presses Enter.
 6. Reads the page again to check the choice shows as chosen.
+
+If SnipJack can't finish, the card stays on screen with the reason. If it checked a choice against the original question, the card includes the number and label so you can finish by hand. If the page changed, check the original suggestion against the current question first. Click the card to dismiss it. Starting another capture also clears it.
 
 ### Submit, and when it stops
 
@@ -200,6 +204,8 @@ These work from any app.
 | Watch for changes | Ctrl+Alt+W | Control+Option+W |
 | Answer it | Ctrl+Alt+Shift+Q | Control+Option+Shift+Q |
 | Open the window | Ctrl+Alt+P | Control+Option+P |
+
+For a Corsair G key on Windows, use **iCUE > your keyboard > Key Assignments > + > Keystroke**. Select the G key and enter the shortcut shown for the action in SnipJack. Keep that iCUE profile active.
 
 To change one, click it or its Change button on the Shortcuts tab and press the new keys, holding Ctrl, Alt or Win (Control, Option or Command on a Mac). On Windows, if another SnipJack action already uses those keys, SnipJack asks whether to move them. Choose Yes, then press a replacement for the other action. Press the first action's old shortcut to swap them, or Esc to keep both unchanged. If another app holds a shortcut, SnipJack keeps the old one. If a shortcut can't be claimed when the app starts, a line on the window says which.
 

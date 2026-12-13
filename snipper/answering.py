@@ -64,6 +64,8 @@ class AnswerRun:
     def __init__(self, app, went_wrong, *, from_panel=False):
         self.app, self.went_wrong = app, went_wrong
         self.from_panel = from_panel
+        self.panel_closed = False
+        self.filled = False
         self.timers, self.hidden, self.ended, self.stopped = [], [], False, False
         self.question = self.chat = self.area = self.fixed = None
         self.marks, self.tree, self.scale = [], False, 1.0
@@ -163,7 +165,15 @@ class AnswerRun:
             return ""
         return f" It had already acted on {answer._numbers(self.done_steps)}."
 
-    def end(self, status, alert=False, flash=None, note=None):
+    def suggestion(self):
+        """The original, checked choices, even when the final on-screen check failed.
+        Never expose a typed reply or tell someone to act on a changed page."""
+        if not self.got or self.got["text"] is not None or self.filled:
+            return ""
+        labels = {m["number"]: m["label"] for m in self.marks}
+        return "  ·  ".join(f"{n}. {labels[n]}" for n in self.got["numbers"])
+
+    def end(self, status, alert=False, result=None, note=None):
         """The one way out, however it ends: no more steps, a send under way stopped, the picture
         back on the clipboard after a typed answer, this app's windows back, the status said. The
         log gets note when the status holds the page's or the chat's words; asking a CLI, it gets
@@ -177,15 +187,16 @@ class AnswerRun:
             told = "stopped, with an alert" if alert else "ended"
         else:
             told = status
-        log.info(f"answer: ended: {told}")
+        app = self.app
+        showing_panel = not self.panel_closed and (alert or app.panel in self.hidden)
+        log.info(f"answer: ended: {told} (trigger={'button' if self.from_panel else 'shortcut/menu'}, "
+                 f"panel_hidden={app.panel in self.hidden}, panel_return={showing_panel})")
         for timer in self.timers:
             try:
                 self.app.root.after_cancel(timer)
             except Exception:
                 pass
         self.timers.clear()
-        app = self.app
-        showing_panel = alert or (app.panel in self.hidden and (self.from_panel or self.stopped))
         for undo in (lambda s: self.end_ask(s, restore_front=not showing_panel),
                      self.end_paste, self.put_cursor_back, self.put_picture_back,
                      lambda _status: plat.release_pages()):
@@ -198,14 +209,24 @@ class AnswerRun:
             app.frame.close()
         except Exception:
             log.error(traceback.format_exc())
-        if self.backend != "chat":
+        if self.area is not None:
             try:
-                if self.stopped:
-                    app.orb.finish("Stopped", ok=False)
-                elif alert or status.startswith("Didn't answer"):
-                    app.orb.finish(answer.first_sentence(status), ok=False)
+                if alert:
+                    choice = self.suggestion()
+                    title = "Answer it stopped"
+                    detail = status
+                    if choice:
+                        title = "Original suggestion" if not self.picked else "Suggested answer"
+                        detail = f"{status}\n{choice}"
+                    elif self.filled:
+                        title = "Check before submitting"
+                        words = answer.done_words(self.got, self.picked, self.clear)
+                        detail = f"{status.removeprefix(words).strip()}\n{words}"
+                    app.orb.finish(self.area, title, detail=detail, sticky=True)
+                elif result:
+                    app.orb.finish(self.area, result, detail=status, ok=True)
                 else:
-                    app.orb.finish("Done", ok=True)
+                    app.orb.finish(self.area, "Stopped" if self.stopped else answer.first_sentence(status))
             except Exception:
                 log.error(traceback.format_exc())
         try:
@@ -218,13 +239,9 @@ class AnswerRun:
                     win.deiconify()
             if alert:
                 plat.beep()
-                app.show_panel(status)
-                return
             self.say(status)
             if showing_panel:
                 app.show_panel()
-            if flash and self.area is not None:
-                app.flash(self.area, flash)
         except Exception:
             log.error(traceback.format_exc())
 
@@ -653,13 +670,13 @@ class AnswerRun:
     def chosen(self, got, who="The chat"):
         """A checked answer exists from here on, whoever gave it (the chat window or a CLI): check it
         against what was numbered, then wait for quiet and bring the question back to check it."""
-        self.got = got
         self.app.trace["answer_got"] = dict(got)  # for the self-test and the probes, never logged
         log.info(f"answer: {'the chat' if who == 'The chat' else self.backend} picked {got['numbers']}"
                  f"{' with text to type' if got['text'] is not None else ''}")
         why = answer.check(got, self.marks, who=who)
         if why:
             return self.end(why, alert=True, note="the pick didn't fit the numbered choices")
+        self.got = got
         named = "the chat" if who == "The chat" else who
         self.say(f"Answer it: {named} picked {', '.join(str(n) for n in got['numbers'])}. Checking the question...",
                  short="Checking the question")
@@ -772,8 +789,9 @@ class AnswerRun:
 
             def found(line):
                 if line is None:
-                    return self.end(f"Couldn't find {mark['number']} ('{mark['label']}') again on the screen. "
-                                    "Nothing was clicked.", alert=True, note=f"choice {mark['number']} not found again")
+                    return self.end(f"Couldn't locate choice {mark['number']} again. "
+                                    "Check the question and select the answer manually." + self.so_far(),
+                                    alert=True, note=f"choice {mark['number']} not found again")
                 why = self.input_problem()  # the read took a moment: anything since then stops it too
                 if why:
                     return self.end(why + self.so_far(), alert=True, note="the front or the input changed after reading again")
@@ -865,12 +883,13 @@ class AnswerRun:
         self.done(controls, captcha)
 
     def done(self, controls=None, captcha=None):
+        self.filled = True
         words = answer.done_words(self.got, self.picked, self.clear)
         note = f"done: {self.got['numbers']}"
         if self.got["text"] is not None:
-            return self.end(f"{words} Check it and submit it yourself.", flash="Typed it", note=note + ", typed")
+            return self.end(f"{words} Check it and submit it yourself.", result="Answer typed", note=note + ", typed")
         if not self.app.settings()["answer"]["submit"]:
-            return self.end(words, flash=words, note=note)
+            return self.end(words, result="Answer selected", note=note)
         if not self.tree:
             return self.end(f"{words} Submit is pressed only where the page's controls can be read, so it "
                             "wasn't. Press it yourself.", alert=True, note=note + ", no Submit: no tree")
@@ -898,4 +917,4 @@ class AnswerRun:
         if not plat.click(x, y, expect=self.question["id"]):
             return self.end(f"{words} Couldn't press {button['label']}: something covered it. Press it yourself.",
                             alert=True, note=note + ", no Submit: covered")
-        self.end(f"{words} Pressed {button['label']}.", flash=words, note=note + ", Submit pressed")
+        self.end(f"{words} Pressed {button['label']}.", result="Answer entered", note=note + ", Submit pressed")
