@@ -1818,7 +1818,7 @@ class SelfTest:
             check("typed: the box holds the chat's text, one key at a time, and Submit isn't pressed after a typed answer",
                   survey.entry.get() == "twice a week, more in summer" and not survey.submits
                   and app.status.get().startswith("Typed the answer into 1.")
-                  and survey.keys[:1] == ["a"] and "v" not in survey.keys,
+                  and survey.keys[:2] == ["Control_L" if WINDOWS else "Meta_L", "a"] and "v" not in survey.keys,
                   (survey.entry.get(), survey.submits, app.status.get(), survey.keys), needs=both)
             check("...and the clipboard doesn't keep the typed text",
                   plat.clipboard_text() != "twice a week, more in summer", plat.clipboard_text(), needs=both)
