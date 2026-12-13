@@ -71,7 +71,7 @@ __all__ = [
     "clipboard_seq",
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
-    "press_enter", "press_keys", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
+    "press_enter", "press_keys", "type_char", "move_pointer", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
     "set_cursor", "reduce_motion", "beep", "flash", "unflash", "frame_open", "frame_visible", "frame_close",
     "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
@@ -1383,6 +1383,56 @@ def press_enter(window=None):
     return _press(_KEY_CODES["enter"], 0, window)
 
 
+def char_key(char, keys=None):
+    """(key code, flags) for one character on the current layout, or None when the layout has no
+    key for it. "backspace" is the key that deletes backward. A capital letter holds Shift, as a
+    person does.
+
+    >>> char_key("a", {"a": 0}), char_key("A", {"a": 0})
+    ((0, 0), (0, 131072))
+    >>> char_key("backspace"), char_key("é", {"a": 0})
+    ((51, 0), None)
+    """
+    if char == "backspace":
+        return 0x33, 0  # kVK_Delete: the key labeled Delete on a Mac, which deletes backward
+    if len(char) != 1:
+        return None
+    code = (keys or {}).get(char.lower())
+    if code is None:
+        return None
+    return code, (_EVENT_FLAGS["shift"] if char.isupper() else 0)
+
+
+def type_char(char, window=None):
+    """Type one character into the window that has the keyboard, as a keystroke, only when that's
+    window (see _press); False when refused. A character the layout has no key for is sent as the
+    character itself, still one at a time, never as a paste."""
+    found = char_key(char, _layout_tables().get("keys"))
+    if found is not None:
+        return _press(*found, window)
+    return len(char) == 1 and _type_unmapped(char, window)
+
+
+def _type_unmapped(char, window):
+    """Send one character the layout has no key for, straight to the window that has the keyboard."""
+    import Quartz
+    if not _ax_trusted():
+        return False
+    want = window.get("id") if isinstance(window, dict) else window
+    front = foreground_window()
+    if front is None or (want is not None and front != want):
+        return False
+    source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+    events = []
+    for down in (True, False):
+        event = Quartz.CGEventCreateKeyboardEvent(source, 0, down)
+        Quartz.CGEventKeyboardSetUnicodeString(event, len(char), char)
+        events.append(event)
+    pid = window.get("pid") if POST_TO_PID and isinstance(window, dict) else None
+    _post(events, pid=pid)
+    return True
+
+
 _FN_KEYS = frozenset({"home", "end", "pageup", "pagedown", "left", "right", "up", "down", "delete"})
 
 
@@ -1413,6 +1463,16 @@ def press_keys(combo, window=None):
     tables = _layout_tables()
     found = key_press_codes(combo, tables.get("keys"), tables.get("command_keys"))
     return found is not None and _press(*found, window)
+
+
+def move_pointer(x, y):
+    """Move the pointer to (x, y) without clicking. True when it went."""
+    import Quartz
+    if not _ax_trusted():
+        return False
+    _post([Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, Quartz.CGPointMake(x, y),
+                                          Quartz.kCGMouseButtonLeft)])
+    return True
 
 
 def click(x, y, expect=None):

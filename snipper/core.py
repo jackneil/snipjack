@@ -638,7 +638,7 @@ def default_settings():
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
     ('ctrl+alt+a', 'send', 1.0, {'on': True, 'keep': 50}, {'check': True, 'last': None, 'latest': None, 'installing': None})
     >>> s["watch"], s["answer"]
-    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False, 'backend': 'auto', 'about': '', 'instruction': '', 'prompt': False, 'recent': {}})
+    ({'interval': 5.0, 'cooldown': 30.0, 'threshold': 0.02, 'max_sends': 100}, {'submit': False, 'backend': 'auto', 'about': '', 'instruction': '', 'prompt': False, 'recent': {}, 'type_like': 'fast'})
     >>> default_settings()["hotkeys"] is s["hotkeys"], default_settings()["paste"]["before"] is s["paste"]["before"]
     (False, False)
     >>> default_settings()["answer"]["recent"] is s["answer"]["recent"]
@@ -651,10 +651,11 @@ def default_settings():
             "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
             "tray_promoted": False,
             "answer": {"submit": False, "backend": "auto", "about": "", "instruction": "", "prompt": False,
-                       "recent": {}}}
+                       "recent": {}, "type_like": "fast"}}
 
 
 ANSWER_BACKENDS = ("auto", "claude", "codex", "chat")  # auto: Claude if found, else Codex, else the chat window
+TYPE_LIKE = ("fast", "human")  # how a typed answer goes in: fast keys, or like a person at a keyboard
 ABOUT_MAX = 1000  # characters of the About me note
 INSTRUCTION_MAX = 300  # characters of the saved Answer it instruction
 RECENT_MAX = 20  # sites whose last instruction is kept
@@ -898,11 +899,13 @@ def normalize(raw):
     backend = saved.get("backend")
     if backend not in ANSWER_BACKENDS:  # a file from before the CLIs: a chat already set up stays the chat
         backend = "chat" if "backend" not in saved and out["target"] and is_ai_chat(out["target"]) else "auto"
+    type_like = answer.get("type_like")
     out["answer"] = dict(answer, submit=_flag(answer.get("submit"), False), backend=backend,
                          about=about[:ABOUT_MAX] if isinstance(about, str) else "",
                          instruction=instr.strip()[:INSTRUCTION_MAX] if isinstance(instr, str) else "",
                          prompt=_flag(answer.get("prompt"), False),
-                         recent=recent_instructions(answer.get("recent")))
+                         recent=recent_instructions(answer.get("recent")),
+                         type_like=type_like if type_like in TYPE_LIKE else "fast")
     return out
 
 

@@ -229,6 +229,8 @@ class Survey:
         tk.Label(self.entry_part, text="Your answer", font=small, bg="white").pack(anchor="w")
         self.entry = tk.Entry(self.entry_part, font=small, width=26)
         self.entry.pack(anchor="w")
+        self.keys = []  # each key that reached the box, so a typed answer can be told from a paste
+        self.entry.bind("<KeyPress>", lambda e: self.keys.append(e.keysym))
         self.submits = []
         self.submit = tk.Button(self.form, text="Submit", font=small, command=lambda: self.submits.append(time.time()))
         self.submit.pack(anchor="w")
@@ -249,6 +251,7 @@ class Survey:
         for tick in self.ticks.values():
             tick.set(False)
         self.entry.delete(0, "end")
+        self.keys.clear()
         self.win.focus_set()
 
     def choose(self, name):
@@ -1632,6 +1635,7 @@ class SelfTest:
             return True
         app.confirm = yes
         app.answer_ok.clear()
+        app.type_waits = lambda low, _high: min(low, 5)  # the gaps are tested in the doctests; here they only slow it down
 
         def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None, cli=None,
                 backend="chat", box=None, window_pick=False, prompt=None, instruction=""):
@@ -1811,10 +1815,11 @@ class SelfTest:
 
             ask("form", lambda code: [f"{code} 1: twice a week, ", f"more in summer {code}"], entry_area,
                 hook=survey.controls, submit=True)
-            check("typed: the box holds the chat's text, and Submit isn't pressed after a typed answer",
+            check("typed: the box holds the chat's text, one key at a time, and Submit isn't pressed after a typed answer",
                   survey.entry.get() == "twice a week, more in summer" and not survey.submits
-                  and app.status.get().startswith("Typed the answer into 1."),
-                  (survey.entry.get(), survey.submits, app.status.get()), needs=both)
+                  and app.status.get().startswith("Typed the answer into 1.")
+                  and survey.keys[:1] == ["a"] and "v" not in survey.keys,
+                  (survey.entry.get(), survey.submits, app.status.get(), survey.keys), needs=both)
             check("...and the clipboard doesn't keep the typed text",
                   plat.clipboard_text() != "twice a week, more in summer", plat.clipboard_text(), needs=both)
 
@@ -2108,14 +2113,15 @@ class SelfTest:
             options.save_backend()
             app.answer_submit_var.set(True)
             app.answer_prompt_var.set(True)
+            app.answer_type_var.set("human")
             app.save_answer_options()
             options.close()
             saved = app.settings()["answer"]
             check("...About me holds at most 1000 characters, counted under it, and saves with Instruction, prompt, "
-                  "Codex and Submit when the window closes",
+                  "Codex, Submit and typing like a person when the window closes",
                   held == core.ABOUT_MAX and counted == "1000 of 1000" and len(saved["about"]) == core.ABOUT_MAX
                   and saved["instruction"] == "Pick the best choice" and saved["prompt"] is True
-                  and saved["backend"] == "codex" and saved["submit"] is True,
+                  and saved["backend"] == "codex" and saved["submit"] is True and saved["type_like"] == "human",
                   (held, counted, len(saved["about"]), saved))
 
             if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
@@ -2143,8 +2149,9 @@ class SelfTest:
                 app.answer_options.close()
             app.answer_options = None
             app.answer_wait_s = WAIT_S
+            app.type_waits = None
             app.save(answer=dict(app.settings()["answer"], submit=False, prompt=False, instruction="",
-                                 backend="auto", about=""))
+                                 backend="auto", about="", type_like="fast"))
             chat.clear()
             chat.win.destroy()
             survey.win.destroy()

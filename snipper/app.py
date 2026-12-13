@@ -151,6 +151,7 @@ class App:
         self.answer_button = tk.StringVar(master=root, value=core.ACTION_NAMES["answer"])
         self.answer_submit_var = tk.BooleanVar(master=root)
         self.answer_prompt_var = tk.BooleanVar(master=root)
+        self.answer_type_var = tk.StringVar(master=root, value="fast")
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
         self.answer_options = None  # the Answer it options window (answeropts.AnswerOptions)
         self.cli_states_hook = None  # the self-test's stand-in for asker.look_up, in that window
@@ -160,6 +161,7 @@ class App:
         self.orb = Orb(root, self.px, lambda: self.answering.stop() if self.answering is not None else None)
         self.frame = AreaFrame(root, self.px)
         self.answer_wait_s = ANSWER_WAIT_S  # how long the chat gets to answer; the self-test shortens it
+        self.type_waits = None  # how long between typed keys; the self-test shortens it
         self.watch_text = tk.StringVar(master=root, value="")
         self.watch_vars = {key: tk.StringVar(master=root) for key in ("interval", "cooldown", "percent", "max_sends")}
         self.shortcut_texts = {}
@@ -1543,9 +1545,11 @@ class App:
         return kind, path
 
     def save_answer_options(self):
-        """Save the options window's checkboxes ("Press Submit after a choice", prompt before each run)."""
+        """Save the options window's choices: Submit, the prompt before each run, how a typed answer goes in."""
+        type_like = self.answer_type_var.get()
         self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get()),
-                              prompt=bool(self.answer_prompt_var.get())))
+                              prompt=bool(self.answer_prompt_var.get()),
+                              type_like=type_like if type_like in core.TYPE_LIKE else "fast"))
 
     def open_answer_options(self):
         """The Answer it options window: what it asks, About me, Submit."""

@@ -139,6 +139,16 @@ class AnswerOptions:
                    text="Only when the page has one Submit, Next, Continue, Done or Finish button, and never after "
                         "a typed answer.").pack(anchor="w", pady=(px(2), 0))
 
+        look.words(inside, kind="small", fg=ui.INK, text="When it types an answer").pack(anchor="w", pady=(px(8), 0))
+        app.answer_type_var.set(app.settings()["answer"]["type_like"])
+        look.radio(inside, "Quick keystrokes", app.answer_type_var, "fast", app.save_answer_options).pack(anchor="w")
+        look.radio(inside, "Like a person typing", app.answer_type_var, "human", app.save_answer_options).pack(
+            anchor="w")
+        look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
+                   text="A paste arrives all at once, which a page can see. Keystrokes arrive one at a time. Like a "
+                        "person adds the pauses and the odd corrected key a page sees from someone at a keyboard. "
+                        "It still never presses Enter.").pack(anchor="w", pady=(px(2), 0))
+
         look.words(page, kind="small", fg=ui.MUTED, wrap=wrap, text=PRIVACY).pack(anchor="w", pady=(px(10), 0))
         bottom = tk.Frame(page, bg=ui.FACE)
         bottom.pack(fill="x", pady=(px(10), 0))

@@ -243,7 +243,7 @@ __all__ = [
     "image_to_clipboard", "text_to_clipboard", "clipboard_text", "clipboard_image_size", "clear_clipboard",
     "clipboard_seq",
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
-    "press_paste", "press_enter", "press_keys", "click",
+    "press_paste", "press_enter", "press_keys", "type_char", "move_pointer", "click",
     "cursor",
     "set_cursor", "reduce_motion", "beep", "flash", "unflash", "frame_open", "frame_visible", "frame_close",
     "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
@@ -442,6 +442,8 @@ user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetSystemMetrics.restype = ctypes.c_int
+user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
+user32.VkKeyScanW.restype = ctypes.c_short
 user32.GetDpiForSystem.restype = wintypes.UINT
 shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 shell32.Shell_NotifyIconW.restype = wintypes.BOOL
@@ -966,6 +968,55 @@ def press_enter(window=None):
     return _press(VK_RETURN)
 
 
+def char_events(char):
+    """The two keyboard events that type one character: down, then up, as a keystroke, never as a
+    paste. A character the keyboard has goes as that key (with Shift when it needs it). Anything
+    else goes as the character itself, which is how a key the layout has no key for still arrives
+    one at a time. "backspace" is the Backspace key.
+
+    >>> [event.ki.wVk for event in char_events("a")]
+    [65, 65]
+    >>> [(event.ki.wVk, event.ki.wScan) for event in char_events("A")]
+    [(16, 0), (65, 0), (65, 0), (16, 0)]
+    >>> [event.ki.wScan for event in char_events("é")]
+    [233, 233]
+    >>> [event.ki.wVk for event in char_events("backspace")]
+    [8, 8]
+    """
+    if char == "backspace":
+        return [_key(0x08), _key(0x08, up=True)]  # VK_BACK
+    if len(char) == 1 and char.isascii() and char.isalpha():
+        events = [_key(0x10)] if char.isupper() else []  # VK_SHIFT, held as a person holds it
+        events += [_key(ord(char.upper())), _key(ord(char.upper()), up=True)]
+        return events + [_key(0x10, up=True)] if char.isupper() else events
+    if len(char) == 1 and " " <= char <= "~":
+        vk = user32.VkKeyScanW(char)
+        if vk != -1:
+            events = [_key(0x10)] if vk & 0x100 else []
+            events += [_key(vk & 0xFF), _key(vk & 0xFF, up=True)]
+            return events + [_key(0x10, up=True)] if vk & 0x100 else events
+    return [_unicode(char), _unicode(char, up=True)]
+
+
+def _unicode(char, up=False):
+    """One event that carries the character itself, for a key the layout has none of."""
+    flags = 0x0004 | (KEYEVENTF_KEYUP if up else 0)  # KEYEVENTF_UNICODE
+    return INPUT(type=1, ki=KEYBDINPUT(wScan=ord(char), dwFlags=flags))
+
+
+def type_char(char, window=None):
+    """Type one character into whatever has the keyboard, as a keystroke; False when Windows
+    refused it. window is for the Mac, which can aim a key at one app."""
+    return _send(*char_events(char))
+
+
+def move_pointer(x, y):
+    """Move the pointer to (x, y) without clicking. True when it went."""
+    nx, ny = core.absolute_coords(x, y, virtual_screen())
+    flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    return _send(INPUT(type=0, mi=MOUSEINPUT(dx=nx, dy=ny, dwFlags=flags)))
+
+
 def click(x, y, expect=None):
     """Left-click at (x, y); False when Windows refused it, or, with expect (a window id), when the
     window a click there would reach isn't that window right before the click, which then isn't
@@ -979,8 +1030,7 @@ def click(x, y, expect=None):
 
     def mouse(flags):
         return INPUT(type=0, mi=MOUSEINPUT(dx=nx, dy=ny, dwFlags=flags))  # INPUT_MOUSE
-    pin = wintypes.RECT(x, y, x + 1, y + 1)
-    user32.ClipCursor(ctypes.byref(pin))
+    pin = wintypes.RECT(x - 2, y - 2, x + 3, y + 3)  # a couple of pixels, not one: a hand doesn't hold still
     try:
         if expect is not None and _root_at(x, y) != expect:
             return False

@@ -9,9 +9,9 @@ page's tree, or OCR lines as choices when there's none), stop on anything answer
 names, number them on a picture and send that with the message through the paste job (Send it).
 Then grab the chat window once a second until two reads in a row give the same answer line, check
 it against what was numbered, wait until no one is using the keyboard or mouse, bring the question
-back, check it's still what was sent, act with real clicks (and a paste for typed text), each one
-checked just before it goes, read it again to confirm, and press Submit only when that's on and
-the tree found exactly one.
+back, check it's still what was sent, act with real clicks (and keystrokes for typed text, one at
+a time, never a paste), each one checked just before it goes, read it again to confirm, and press
+Submit only when that's on and the tree found exactly one.
 
 With a CLI to ask (Claude Code or Codex, asker.py), there is no chat window: the numbered picture
 and the prompt go to the CLI on a worker thread, and its JSON reply is the answer, checked and acted
@@ -72,6 +72,7 @@ class AnswerRun:
         self.fresh, self.picked, self.clear, self.steps, self.done_steps = [], [], [], [], []
         self.near_before = self.back = self.acting_since = self.quiet_by = self.read_at = None
         self.typed = False
+        self.typing = []  # (key, wait_ms) left to press, while a box is being typed into
         self.backend, self.exe = "chat", None  # or a CLI kind (asker.KINDS) and its path
         self.asking = self.asked_at = None  # the CLI call under way (asker.Ask), and when it went
         self.instruction = answer.DEFAULT_INSTRUCTION
@@ -790,6 +791,9 @@ class AnswerRun:
 
     def click(self, mark, index):
         x, y = answer.click_point(mark)
+        if self.app.settings()["answer"]["type_like"] == "human":
+            for point in answer.pointer_path(plat.cursor(), (x, y), human=True)[:-1]:
+                plat.move_pointer(*point)
         log.info(f"answer: click {mark['number']} ({mark['kind']}{', by OCR' if mark.get('read') else ''}) at {x}, {y}")
         if not plat.click(x, y, expect=self.question["id"]):
             under = plat.window_at(x, y)
@@ -804,28 +808,37 @@ class AnswerRun:
         self.later(CLICK_GAP_MS, lambda: self.type_text(index))
 
     def type_text(self, index):
-        """Into the box just clicked: select what's in it, then paste the chat's text over it (no
-        Enter, ever), each key checked as the clicks are, and the clipboard checked to still hold
-        the text."""
+        """Into the box just clicked: select what's in it, then type the chat's text over it, one
+        key at a time (no Enter, ever). A paste arrives as one event, which a page can see, so this
+        never pastes. Each key is checked as the clicks are."""
         why = self.input_problem()
         if why:
             return self.end(why + " Nothing was typed.", alert=True, note="the front or the input changed before typing")
         if not plat.press_keys("cmd+a" if MAC else "ctrl+a", self.question):
-            return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True, note="the select-all key was refused")
-        plat.text_to_clipboard(self.got["text"])
+            return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True,
+                            note="the select-all key was refused")
+        human = self.app.settings()["answer"]["type_like"] == "human"
+        self.typing = answer.keystrokes(self.got["text"], human=human, waits=self.app.type_waits)
         self.typed = True
-        seq = plat.clipboard_seq()
+        self.later(CLICK_GAP_MS, lambda: self.type_key(index, 0))
 
-        def paste():
+    def type_key(self, index, at):
+        """One key of the answer, then the next after its own gap. A key the keyboard can't type is
+        put in on its own; the rest go as keystrokes."""
+        if at == len(self.typing):
+            return self.later(PASTE_SETTLE_MS, lambda: self.act(index + 1))
+        key, wait = self.typing[at]
+
+        def press():
             problem = self.input_problem()
-            if problem is None and plat.clipboard_seq() != seq:
-                problem = "Something else changed the clipboard, so it stopped."
             if problem:
-                return self.end(problem + " Nothing was typed.", alert=True, note="the input or the clipboard changed before the paste")
-            if not plat.press_paste(self.question):
-                return self.end(f"{plat.ui['os_name']} refused the key press. Nothing was typed.", alert=True, note="the paste key was refused")
-            self.later(PASTE_SETTLE_MS, lambda: self.act(index + 1))
-        self.later(CLICK_GAP_MS, paste)
+                return self.end(problem + " Nothing more was typed.", alert=True,
+                                note="the front or the input changed while typing")
+            if not plat.type_char(key, self.question):
+                return self.end(f"{plat.ui['os_name']} refused a key. Nothing more was typed.", alert=True,
+                                note="a key was refused while typing")
+            self.type_key(index, at + 1)
+        self.later(wait, press)
 
     # -- 8, 9: confirm, then Submit --
 

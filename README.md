@@ -66,7 +66,7 @@ Copying never changes anything on the screen, and a web page you copy can't tell
   Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
 - **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
-- **Answer it options...:** what Answer it asks (Claude, Codex or the chat window you picked, each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, and whether it presses Submit after a choice, which is off to start with (see [Answer it](#answer-it)).
+- **Answer it options...:** what Answer it asks (Claude, Codex or the chat window you picked, each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, whether it presses Submit after a choice (off to start with), and how it types an answer (see [Answer it](#answer-it)).
 
 The dark line at the bottom of the window says what the last action did, or why it didn't.
 
@@ -151,12 +151,14 @@ Choose The chat window I picked under Answer it options, or install neither CLI.
 2. Sends the chat a picture of the question with a blue number beside each choice, and a message that asks it to end its reply with one line: a short code, the number, a bar and the choice's words, like `k7qx 3 | Strongly agree`. For several choices it's `k7qx 1, 4 | Red, Blue`, and for a box to type in, `k7qx 5: the text k7qx`.
 3. Waits up to 2 minutes for that line, reading the chat's window, so the line must be in view there. You can use the mouse and keyboard while it waits; before it brings the question back, it waits for them to be still.
 4. Checks the line before it does anything: the number must be there, and the words must name that choice better than any other, so a misread number never clicks the choice beside it.
-5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names, clearing any other box in the question that was checked), or types the text into the box. It never presses Enter.
+5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names, clearing any other box in the question that was checked), or types the text into the box, one key at a time. A paste arrives all at once, which a page can see, so it never pastes an answer. It never presses Enter.
 6. Reads the page again to check the choice shows as chosen.
 
 ### Submit, and when it stops
 
 **Submit is off to start with.** With Press Submit after a choice on (in Answer it options), it presses the page's Submit button after a choice, but only when the page has exactly one button named Submit, Next, Continue, Done or Finish, and no choices or boxes outside what it copies (so it never sends a form with other questions unanswered). It never presses Submit after a typed answer: check what it typed, then submit it yourself.
+
+**Typing is quick to start with.** Under When it types an answer, Like a person typing adds the pauses and the odd corrected key a page sees from someone at a keyboard. Quick keystrokes is the same keys, just faster.
 
 It stops, says why, and clicks nothing when:
 
@@ -259,6 +261,7 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 | `paste.keep_cursor`, `paste.go_back` | `true` or `false`. | Advanced, Keep my cursor; Go back |
 | `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`, `answer`). | Shortcuts tab |
 | `answer.submit` | Answer it presses Submit after a choice: `true` or `false`. | Answer it options, Press Submit after a choice |
+| `answer.type_like` | How a typed answer goes in: `"fast"` (quick keystrokes) or `"human"` (like a person typing). | Answer it options, When it types an answer |
 | `answer.backend` | What Answer it asks: `"auto"` (Claude if it's here, else Codex, else the chat), `"claude"`, `"codex"` or `"chat"`. | Answer it options, Ask with |
 | `answer.about` | About me: up to 1000 characters sent with each question to Claude or Codex. | Answer it options, About me |
 | `answer.recent` | The last instruction used on each site, for the box's grey words (the newest 20 sites). | The instruction box |
