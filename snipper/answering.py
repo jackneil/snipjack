@@ -61,8 +61,9 @@ class AnswerRun:
     """One press of Answer it. app is the App; the run ends itself (end), and app.answering is it
     while it runs."""
 
-    def __init__(self, app, went_wrong):
+    def __init__(self, app, went_wrong, *, from_panel=False):
         self.app, self.went_wrong = app, went_wrong
+        self.from_panel = from_panel
         self.timers, self.hidden, self.ended, self.stopped = [], [], False, False
         self.question = self.chat = self.area = self.fixed = None
         self.marks, self.tree, self.scale = [], False, 1.0
@@ -184,7 +185,7 @@ class AnswerRun:
                 pass
         self.timers.clear()
         app = self.app
-        showing_panel = alert or (app.panel in self.hidden and self.stopped)
+        showing_panel = alert or (app.panel in self.hidden and (self.from_panel or self.stopped))
         for undo in (lambda s: self.end_ask(s, restore_front=not showing_panel),
                      self.end_paste, self.put_cursor_back, self.put_picture_back,
                      lambda _status: plat.release_pages()):
@@ -220,7 +221,7 @@ class AnswerRun:
                 app.show_panel(status)
                 return
             self.say(status)
-            if panel in self.hidden and self.stopped:
+            if showing_panel:
                 app.show_panel()
             if flash and self.area is not None:
                 app.flash(self.area, flash)

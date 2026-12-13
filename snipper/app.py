@@ -167,6 +167,7 @@ class App:
         self.shortcut_texts = {}
         self.taken = {}  # action -> combo another app held when we tried to claim it
         self.capture = None  # the Change shortcut window, while it's open
+        self.capture_registered = None  # Windows delivers registered keys through the hotkey queue
         self.capture_note = None
         self.notebook = None
         self.tab_names = []
@@ -286,6 +287,9 @@ class App:
         tray = {"menu": self.tray_rows(), "tooltip": self.names["tooltip"],
                 "class_name": self.names["tray_class"], "icon": self.icon}
         self.hotkeys = plat.start_hotkeys(bindings, self.events.put, tray)
+        if not MAC:
+            # Only WM_HOTKEY can choose a shortcut. Tray clicks and second launches also queue actions.
+            self.hotkeys.on_hotkey = lambda action: self.events.put(("hotkey", action))
         self.tray = self.hotkeys.tray
         self.taken = {action: combo for action, combo in bindings if combo in self.hotkeys.failed}
         self.report_hotkeys(self.hotkeys.failed, bad)
@@ -311,14 +315,15 @@ class App:
         if self.hotkeys is not None:
             self.hotkeys.stop()
 
-    def tray_rows(self):
+    def tray_rows(self, hotkeys=None):
         last, checked = self.settings()["updates"].get("last"), None
         try:
             checked = datetime.fromtimestamp(last) if isinstance(last, (int, float)) and last > 0 else None
         except (OSError, OverflowError, ValueError):  # a time no clock can show: leave the line out
             pass
         versions = core.version_rows(__version__, self.update[0] if self.update else None, self.update_note, checked)
-        return core.tray_menu(self.settings()["hotkeys"], watching=self.watching, versions=versions,
+        return core.tray_menu(self.settings()["hotkeys"] if hotkeys is None else hotkeys,
+                              watching=self.watching, versions=versions,
                               answering=self.answering is not None)
 
     # -- new versions --
@@ -872,7 +877,7 @@ class App:
             return
         image = self._clip_or_gone(stem)
         if image is not None:
-            self.paste(image=image, remember=False)
+            self.paste(image=image, remember=False, from_panel=True)
 
     def history_delete(self, stem):
         core.delete_history(self.history_dir, stem)
@@ -933,13 +938,13 @@ class App:
     # it. The area is looked at afresh once it settles. Stopping cancels every timer the watch set
     # and ends a send under way; it stops by itself after max_sends.
 
-    def toggle_watch(self):
+    def toggle_watch(self, from_panel=False):
         if self.watching:
             self.stop_watch("Stopped watching.")
         else:
-            self.start_watch()
+            self.start_watch(from_panel=from_panel)
 
-    def start_watch(self):
+    def start_watch(self, from_panel=False):
         """Start watching, or say in plain words why it can't: nothing to copy, no paste spot, the
         paste spot's window isn't open or is showing another tab with what it copies in it too
         (core.other_tab), or the window it copies is the one it pastes into. Windows
@@ -987,11 +992,12 @@ class App:
             message=str(settings.get("message") or ""), paste=core.paste_options(settings), interval=interval,
             cooldown=cooldown, threshold=threshold, max_sends=max_sends, detector=core.ChangeDetector(threshold),
             sent=0, last=None, last_at=None, sent_at=None, adopt_until=None, failures=0, errors=0,
-            paused=None, rebase=False, timers=set(), cancelled=False, job=None, send_note=None)
+            paused=None, rebase=False, timers=set(), cancelled=False, job=None, send_note=None, restore_panel=False)
         self.session, self.watching, self.watch_sent = session, True, 0
         wait = FLASH_SETTLE_MS if box is not None and self._clear_cards([box]) else 0
         if box is not None and self.panel is not None and self.panel.state() == "normal" and self._covers(box):
             plat.withdraw_now(self.panel)  # it would cover the area
+            session.restore_panel = from_panel
             wait = WITHDRAW_SETTLE_MS
         if self.tray is not None:
             self.tray.set_state(icon=plat.make_icon(self.folder, watching=True),
@@ -1004,6 +1010,7 @@ class App:
         """Stop the watch: every timer it set is cancelled, and a send under way ends now (the
         mouse and the clipboard picture go back as after any paste)."""
         session, self.session, self.watching = self.session, None, False
+        show_now = session is not None and session.restore_panel and session.job is None
         if session is not None:
             session.cancelled = True
             for timer in list(session.timers):
@@ -1020,7 +1027,10 @@ class App:
         self.watch_button.set("Watch for changes")
         self.watch_text.set(why)
         self.status.set(why)
-        self._refresh_panel()
+        if show_now:
+            self.show_panel()
+        else:
+            self._refresh_panel()
 
     def _watch_current(self, session):
         """True while session is the watch that's on."""
@@ -1289,11 +1299,67 @@ class App:
     def change_shortcut(self, action):
         """Open the small window that takes the next key combination for action."""
         current = self.settings()["hotkeys"].get(action)
+
+        def chosen(combo):
+            owner = core.hotkey_clash(self.settings()["hotkeys"], action, combo)
+            if not MAC and owner and self.hotkeys and self.hotkeys.held().get(owner) == combo:
+                self._offer_reassignment(action, combo, owner)
+            else:
+                self.set_shortcut(action, combo)
+
         self._capture_keys(
             "Change shortcut", f'Press the new shortcut for "{core.ACTION_NAMES[action]}".',
             f"Hold {core.modifier_words()} and press a letter, a number or an F key. Esc keeps the old one.",
-            f"Now: {core.display_hotkey_or_off(current)}", lambda combo: self.set_shortcut(action, combo),
+            f"Now: {core.display_hotkey_or_off(current)}", chosen,
             lambda: self.status.set(f'"{core.ACTION_NAMES[action]}" keeps {core.display_hotkey_or_off(current)}.'))
+
+    def _offer_reassignment(self, action, combo, owner):
+        """Choose both shortcuts before changing either one."""
+        name, other = core.ACTION_NAMES[action], core.ACTION_NAMES[owner]
+        shown = core.display_hotkey(combo)
+        before = self.hotkeys.held()
+        previous = before.get(action)
+
+        def cancel():
+            self.status.set("Kept both shortcuts.")
+
+        if not self.confirm(f'{core.clash_message(combo, owner)}\n\nUse {shown} for "{name}" instead? '
+                            f'Choose a new shortcut for "{other}" in the next window.'):
+            return cancel()
+
+        def ask(note):
+            hint = f'Press {core.display_hotkey(previous)} to swap, or choose another shortcut. ' if previous else ""
+            self._capture_keys("Replace shortcut", f'Press a new shortcut for "{other}".',
+                               hint + "Esc keeps both shortcuts.", note, replace, cancel)
+
+        def replace(replacement):
+            hotkeys = self.settings()["hotkeys"]
+            conflict = core.hotkey_clash(hotkeys, action, replacement)
+            if conflict:
+                return ask(core.clash_message(replacement, conflict) + " Try another shortcut.")
+            if self.hotkeys.held() != before or core.canonical_hotkey(hotkeys.get(owner)) != combo:
+                self.status.set("The shortcuts changed. Try again.")
+                return
+            problem = self.hotkeys.rebind(action, replacement, swap_with=owner)
+            if problem and self.hotkeys.held().get(action) != combo:
+                return ask(problem + " Try another shortcut.")
+            hotkeys.update({action: combo, owner: replacement})
+            if not self.save(hotkeys=hotkeys):
+                # Reverse the exchange if the settings file could not be written.
+                rollback = self.hotkeys.rebind(owner, previous or replacement, swap_with=action)
+                if not rollback and not previous:
+                    rollback = self.hotkeys.rebind(action, "")
+                if rollback:
+                    self._hotkeys_changed(self.hotkeys.held())
+                    self.status.set("Couldn't save or restore both shortcuts. The Shortcuts tab shows the keys in use.")
+                return
+            self.taken.pop(action, None)
+            self.keys_text.set(core.taken_message(list(self.taken.values())))
+            self._hotkeys_changed()
+            self.status.set(f'"{name}" is now {shown}. "{other}" is now {core.display_hotkey(replacement)}.')
+            self._refresh_panel()
+
+        ask(f'{shown} will go to "{name}".')
 
     def change_paste_key(self, name):
         """Take the next key press for the paste's send key (name "send_key"), or add one to the keys
@@ -1332,6 +1398,7 @@ class App:
         closes it instead. bare: a key press for a paste to send, which needs no modifier."""
         if self.capture is not None:
             self.capture.lift()
+            self.capture.focus_force()
             return
         px, look = self.px, self._look()
         win = tk.Toplevel(self.advanced_win if bare and self.advanced_win else (self.panel or self.root), bg=ui.FACE)
@@ -1350,7 +1417,12 @@ class App:
 
         def close():
             self.capture = None
+            self.capture_registered = None
             win.destroy()
+
+        def accept(combo):
+            close()
+            chosen(combo)
 
         def press(event):
             keysym = plat.event_keysym(event)
@@ -1365,8 +1437,7 @@ class App:
                 if problem:
                     self.capture_note.set(problem)
                 else:
-                    close()
-                    chosen(combo)
+                    accept(combo)
             return "break"  # keep Alt and F10 away from Tk's menu keys
 
         def release(event):
@@ -1375,8 +1446,11 @@ class App:
 
         win.bind("<KeyPress>", press)
         win.bind("<KeyRelease>", release)
+        win.bind("<FocusOut>", lambda _event: held.clear())
         win.protocol("WM_DELETE_WINDOW", close)
         self.capture = win
+        if not bare and not MAC:
+            self.capture_registered = accept
         win.update_idletasks()
         if self.panel is not None and self.panel.state() == "normal":
             win.geometry(f"+{self.panel.winfo_rootx() + px(40)}+{self.panel.winfo_rooty() + px(60)}")
@@ -1428,15 +1502,16 @@ class App:
             self.save(hotkeys=dict(hotkeys, **moved))
             self._hotkeys_changed()
 
-    def _hotkeys_changed(self):
+    def _hotkeys_changed(self, hotkeys=None):
         """Show the current shortcuts everywhere they're listed: the tab, the buttons, the tray menu."""
-        hotkeys = self.settings()["hotkeys"]
+        if hotkeys is None:
+            hotkeys = self.settings()["hotkeys"]
         for action, shown in self.shortcut_texts.items():
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
         for action, shown in self.key_texts.items():
             shown.set(core.button_keys(hotkeys, action))
         if self.tray is not None:
-            self.tray.set_menu(self.tray_rows())
+            self.tray.set_menu(self.tray_rows(hotkeys))
 
     # -- the event loop --
 
@@ -1456,7 +1531,14 @@ class App:
         finally:
             self.root.after(50, self._poll)
 
-    def run(self, action):
+    def run(self, action, *, from_panel=False):
+        if isinstance(action, tuple) and action[0] == "hotkey":
+            action = action[1]
+            if self.capture_registered and self.capture.focus_get() == self.capture:
+                combo = self.hotkeys.held().get(action)
+                if combo:
+                    self.capture_registered(combo)
+                return
         if isinstance(action, tuple):  # news from a helper thread, never dropped for being busy
             if self.picking or self.busy or self.capture is not None or self.answering is not None:
                 # held until the paste, send, pick or answer is done: the news can open the window or quit
@@ -1475,7 +1557,7 @@ class App:
             return
         if action == "answer" and self.capture is None:  # stopping must work even mid-send
             try:
-                self.toggle_answer()
+                self.toggle_answer(from_panel=from_panel)
             except Exception:
                 log.error(traceback.format_exc())
                 if self.answering is not None:
@@ -1491,7 +1573,7 @@ class App:
             return
         if action == "watch":  # stopping must work even mid-send
             try:
-                self.toggle_watch()
+                self.toggle_watch(from_panel=from_panel)
             except Exception:
                 log.error(traceback.format_exc())
                 self.stop_watch(WENT_WRONG)
@@ -1500,7 +1582,7 @@ class App:
             return
         try:
             {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
-             "paste": self.paste, "panel": self.show_panel, "show": self.show_picks,
+             "paste": lambda: self.paste(from_panel=from_panel), "panel": self.show_panel, "show": self.show_picks,
              "text": self.copy_text, "history": self.show_history}[action]()
         except Exception:
             log.error(traceback.format_exc())
@@ -1514,7 +1596,7 @@ class App:
         self.status.set("Answer it is running." + (self.answering.stop_words("to stop it first")
                                                    or " Stop it from the tray menu first."))
 
-    def toggle_answer(self):
+    def toggle_answer(self, from_panel=False):
         """Answer it (answering.AnswerRun), or stop the one under way."""
         if self.answering is not None:
             self.answering.stop()
@@ -1525,7 +1607,7 @@ class App:
             plat.beep()
             self.show_panel("Answer it doesn't run while a watch is on. Stop watching first.")
             return
-        self.answering = AnswerRun(self, WENT_WRONG)
+        self.answering = AnswerRun(self, WENT_WRONG, from_panel=from_panel)
         self.answer_button.set("Stop answering")
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
@@ -2016,7 +2098,7 @@ class App:
             finish()
         self._hide_panel_then(read, rects=[box])
 
-    def paste(self, image=None, on_done=None, remember=True, session=None, options=None, message=None):
+    def paste(self, image=None, on_done=None, remember=True, session=None, options=None, message=None, *, from_panel=False):
         """Copy what's picked (or send the given picture), then paste it the way the paste settings
         say (core.paste_steps: click the spot, keys, the picture or its words, the message, the send
         key or a new line). on_done(pasted) runs at the end, whichever way it ends. remember=False
@@ -2063,7 +2145,7 @@ class App:
                               window=None, where=core.window_words(target), point=None, back=None, mouse_back=False,
                               activated=False, pasted=False, text_put=False, seq=None, clip=None, words=None,
                               pasted_image=None, front_before=None, area_top=None, timers=[], ended=False,
-                              cancelled=False, complete=False, reading=None, held_back=False)
+                              cancelled=False, complete=False, reading=None, held_back=False, from_panel=from_panel)
         self.job = job
         if session is not None:
             session.job = job
@@ -2383,9 +2465,10 @@ class App:
             if alert:
                 plat.beep()
                 self.reshow = True
-            elif job.pasted and job.session is None:
-                # a paste that landed leaves the screen to the window it went to: this app's own
-                # window, hidden for the paste, stays hidden (a watch send still brings it back)
+            elif job.from_panel and self.panel is not None and self.panel.state() == "normal":
+                self.reshow = True  # the destination may have covered the panel without us hiding it
+            elif job.pasted and job.session is None and not job.from_panel:
+                # A background paste leaves the screen to the destination. A button returns to Snip.
                 self.reshow = False
         except Exception:
             log.error(traceback.format_exc())
@@ -2403,9 +2486,12 @@ class App:
                 self.picking = self.busy = False
                 log.error(traceback.format_exc())
         try:
-            if job.activated and (job.session is not None or job.options["go_back"]):
+            if job.session is not None and job.session.cancelled and job.session.restore_panel:
+                # A watch stopped mid-send must let the last key land before taking focus.
+                self.show_panel()
+            elif job.activated and (job.session is not None or job.options["go_back"]) and not (job.from_panel and reshown):
                 self._give_back(job)
-            elif reshown and job.pasted and plat.ui["hand_back"]:
+            elif reshown and job.pasted and not job.from_panel and plat.ui["hand_back"]:
                 plat.activate(job.window, timeout=0.5)  # showing the window again took the front from the paste's
         except Exception:
             log.error(traceback.format_exc())
@@ -2825,7 +2911,7 @@ class App:
 
         look.words(f, text="3", kind="step").grid(row=5, column=0, sticky="nw", padx=(0, px(14)), pady=(px(10), 0))
         ui.Button(f, look, text="Copy and paste now", kind="go", tall=True, keys=self._keys("paste"),
-                  command=lambda: self.run("paste")).grid(row=5, column=1, columnspan=2, sticky="we", pady=(px(12), 0))
+                  command=lambda: self.run("paste", from_panel=True)).grid(row=5, column=1, columnspan=2, sticky="we", pady=(px(12), 0))
         look.rule(f).grid(row=6, column=0, columnspan=3, sticky="we", pady=px(12))
 
         more = tk.Frame(f, bg=ui.FACE)  # the rest of what it does, each with its shortcut
@@ -2835,7 +2921,7 @@ class App:
                                                  (self.watch_button, "watch"), (self.answer_button, "answer"))):
             more.grid_columnconfigure(column, weight=1, uniform="more")
             name = {"text": text} if isinstance(text, str) else {"textvariable": text}
-            ui.Button(more, look, keys=self._keys(action), stack=True, command=lambda a=action: self.run(a),
+            ui.Button(more, look, keys=self._keys(action), stack=True, command=lambda a=action: self.run(a, from_panel=True),
                       **name).grid(row=0, column=column, sticky="we", padx=(px(8) if column else 0, 0))
         self.watch_label = tk.Frame(f, bg=ui.FACE)
         self.watch_label.grid(row=8, column=1, columnspan=2, sticky="w", pady=(px(8), 0))

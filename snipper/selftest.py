@@ -605,6 +605,13 @@ class SelfTest:
     def wait_idle(self, seconds=5):
         self.pump(seconds, until=lambda: not self.app.busy)
 
+    def press_snip_button(self, text):
+        self.app.show_panel()
+        self.app.notebook.select(0)
+        self.pump(0.2)
+        next(w for w in ui.descendants(self.app.panel)
+             if isinstance(w, ui.Button) and w.title.cget("text") == text).invoke()
+
     # -- running it --
 
     def run(self):
@@ -911,6 +918,13 @@ class SelfTest:
         check("a paste made with the window open over its spot lands, and the window stays out of the way after",
               len(target.pastes) == 1 and app.panel.state() == "withdrawn",
               (target.pastes, app.panel.state(), app.status.get(), app.trace))
+        target.clear()
+        self.press_snip_button("Copy and paste now")
+        self.wait_idle()
+        check("the paste button brings the panel back after pasting over its spot",
+              len(target.pastes) == 1 and app.trace.get("panel_aside") and app.panel.state() == "normal",
+              (target.pastes, app.panel.state(), app.status.get(), app.trace))
+        app.panel.withdraw()
         app.panel.geometry(f"+{where}")
         decoy.win.destroy()
 
@@ -1638,7 +1652,7 @@ class SelfTest:
         app.type_waits = lambda low, _high: min(low, 5)  # the gaps are tested in the doctests; here they only slow it down
 
         def ask(form, reply, area_of, before_reply=None, submit=False, hook=None, prepare=None, cli=None,
-                backend="chat", box=None, window_pick=False, prompt=None, instruction=""):
+                backend="chat", box=None, window_pick=False, prompt=None, instruction="", button=False):
             """One press of Answer it on the survey in form, the chat replying with reply(code)
             (chunks; None: no reply); the copy area is area_of() and the paste spot the chat. hook:
             the page's tree (a Survey method), None for none; prepare() runs before the press.
@@ -1668,7 +1682,10 @@ class SelfTest:
             else:
                 app.save(spot=None, target=None)
             app.trace.pop("answer_instruction", None)
-            app.hotkeys.fake("answer")
+            if button:
+                self.press_snip_button("Answer it")
+            else:
+                app.hotkeys.fake("answer")
             pump(3, until=lambda: app.answering is not None)
             seen = {"button": app.answer_button.get(), "box": False}
             pump(3, until=lambda: app.answering is None or app.frame.at is not None)
@@ -1842,11 +1859,14 @@ class SelfTest:
             check("...the orb says Done when it's filled in, and is gone a moment later",
                   last_words == (True, "Done", "done") and app.orb.top is None, (last_words, app.orb.top))
             ask("form", None, entry_area, hook=survey.controls, backend="codex",
-                cli=cli_answer([1], text="twice a week, more in summer, and some winters too"))
+                cli=cli_answer([1], text="twice a week, more in summer, and some winters too"), button=True)
             check("...the stand-in Codex's text, read from its reply file, is typed into the box",
                   survey.entry.get() == "twice a week, more in summer, and some winters too"
                   and app.status.get().startswith("Typed the answer into 1."),
                   (survey.entry.get(), app.status.get()), needs=both)
+            check("the Answer it button brings the panel back when done",
+                  app.panel.state() == "normal", (app.panel.state(), app.status.get()))
+            app.panel.withdraw()
             ask("form", None, radio_area, hook=survey.one_question, backend="claude",
                 cli=cli_answer([2], Survey.CHOICES[0]))
             check("...a CLI's words that don't fit its number click nothing, and the reason names it",
@@ -2670,7 +2690,49 @@ class SelfTest:
         pump(1, until=lambda: app.capture is None)
         check("Esc in the Change window keeps the old shortcut",
               app.capture is None and app.settings()["hotkeys"]["again"] == again, app.status.get())
+        if WINDOWS:
+            try:
+                self.check_reassignment(old)
+            finally:
+                app.confirm = app._ask
         app.set_shortcut("pick", old)
+
+    def check_reassignment(self, free):
+        """Use the registered key path: Windows sends WM_HOTKEY instead of a Tk key press."""
+        app, pump = self.app, self.pump
+        before = app.hotkeys.held()
+        questions = []
+
+        def request(agree):
+            app.confirm = lambda question: questions.append(question) or agree
+            app.change_shortcut("answer")
+            first = app.capture
+            app.hotkeys.fake("pick")
+            pump(1, until=lambda: app.capture is not first)
+
+        request(False)
+        self.check("using Pick for Answer it asks first and No changes nothing",
+                   questions and core.clash_message(NEW_COMBO, "pick") in questions[0] and "Answer it" in questions[0]
+                   and app.capture is None and app.hotkeys.held() == before and app.settings()["hotkeys"] == before,
+                   (questions, app.status.get()))
+        request(True)
+        self.key(app.capture, "Escape")
+        self.check("Esc while choosing the replacement keeps both shortcuts",
+                   app.capture is None and app.hotkeys.held() == before and app.settings()["hotkeys"] == before,
+                   app.status.get())
+        request(True)
+        app.hotkeys.fake("answer")
+        pump(1, until=lambda: app.capture is None)
+        swapped = dict(before, answer=NEW_COMBO, pick=before["answer"])
+        self.check("choosing the previous Answer it shortcut swaps the registrations and the saved keys",
+                   app.hotkeys.held() == swapped == app.settings()["hotkeys"]
+                   and app.shortcut_texts["answer"].get() == core.display_hotkey(NEW_COMBO), app.status.get())
+        request(True)
+        for key in ("Control_L", "Alt_L", "Shift_L", free.split("+")[-1].upper()):
+            self.key(app.capture, key)
+        restored = dict(before, pick=free)
+        self.check("choosing a free replacement moves both shortcuts together",
+                   app.hotkeys.held() == restored == app.settings()["hotkeys"], app.status.get())
 
     def section_panel(self):
         """Every tab of the window, at this screen's scaling and at 200 percent."""

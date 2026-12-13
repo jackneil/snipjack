@@ -1772,6 +1772,7 @@ class Hotkeys:
     def __init__(self, bindings, on_action, tray=None):
         self.bindings = list(bindings)
         self.on_action = on_action
+        self.on_hotkey = on_action
         self.tray_spec = tray
         self.failed = []
         self.tray = None
@@ -1816,7 +1817,7 @@ class Hotkeys:
             self._ready.put(failed)
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY and msg.wParam in self._ids:
-                self.on_action(self._ids[msg.wParam])
+                self.on_hotkey(self._ids[msg.wParam])
             elif msg.message == WM_CONTROL and not msg.hWnd:
                 self._serve()
             else:
@@ -1832,14 +1833,17 @@ class Hotkeys:
         is dropped."""
         while True:
             try:
-                action, combo, reply, given_up = self._requests.get_nowait()
+                action, combo, swap_with, reply, given_up = self._requests.get_nowait()
             except queue.Empty:
                 return
             with self._lock:
                 if given_up.is_set():
                     continue
                 try:
-                    reply.put(self._rebind_here(action, combo))
+                    if swap_with is None:
+                        reply.put(self._rebind_here(action, combo))
+                    else:
+                        reply.put(self._swap_here(action, combo, swap_with))
                 except Exception:
                     log.error(traceback.format_exc())
                     reply.put("The shortcut couldn't be changed: something went wrong.")
@@ -1849,6 +1853,7 @@ class Hotkeys:
         if not combo:
             if old is not None:
                 user32.UnregisterHotKey(None, old)
+                self._ids.pop(old, None)
                 del self._current[action]
                 self._combos.pop(action, None)
             return None
@@ -1866,13 +1871,28 @@ class Hotkeys:
             self._ids.pop(old, None)
         return None
 
-    def rebind(self, action, combo, timeout=2.0):
+    def _swap_here(self, action, replacement, owner):
+        """Keep the contested shortcut registered throughout. First secure the replacement
+        (a no-op for a straight swap), then exchange the actions behind the two Windows IDs."""
+        if action == owner or owner not in self._current or not replacement:
+            return "The shortcuts changed. Try again."
+        problem = self._rebind_here(action, replacement)
+        if problem:
+            return problem
+        first, second = self._current[action], self._current[owner]
+        self._ids[first], self._ids[second] = owner, action
+        self._current[action], self._current[owner] = second, first
+        self._combos[action], self._combos[owner] = self._combos[owner], self._combos[action]
+        return None
+
+    def rebind(self, action, combo, timeout=2.0, *, swap_with=None):
         """Move action to combo ("" turns it off). Runs on the hotkey thread, which must own the
         registration, and waits for it. None when done; a plain reason when not (the old one stays).
         When it times out, the request is dropped if the thread hasn't started it, or waited for
-        if it has, so held() afterwards is what the thread really holds."""
+        if it has, so held() afterwards is what the thread really holds. With swap_with, that
+        action gets combo and its existing registration goes to action in the same request."""
         reply, given_up = queue.Queue(), threading.Event()
-        self._requests.put((action, combo, reply, given_up))
+        self._requests.put((action, combo, swap_with, reply, given_up))
         if self.tray is not None:
             user32.PostMessageW(self.tray.hwnd, WM_CONTROL, 0, 0)
         else:
@@ -2291,7 +2311,20 @@ def overlay_visible(top, show):
 
 
 def event_keysym(event):
-    """Tk's keysym is the key on Windows."""
+    """Use the same virtual key as RegisterHotKey for letters and top-row digits.
+    Tk reports the resulting symbol for Shift+1 or a non-Latin layout.
+
+    >>> from types import SimpleNamespace
+    >>> event_keysym(SimpleNamespace(keycode=0x31, keysym="exclam"))
+    '1'
+    >>> event_keysym(SimpleNamespace(keycode=0x41, keysym="Cyrillic_ef"))
+    'a'
+    >>> event_keysym(SimpleNamespace(keycode=0x72, keysym="F3"))
+    'F3'
+    """
+    vk = event.keycode
+    if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
+        return chr(vk).lower()
     return event.keysym
 
 

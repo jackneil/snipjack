@@ -201,7 +201,7 @@ These work from any app.
 | Answer it | Ctrl+Alt+Shift+Q | Control+Option+Shift+Q |
 | Open the window | Ctrl+Alt+P | Control+Option+P |
 
-To change one, click it or its Change button on the Shortcuts tab and press the new keys, holding Ctrl, Alt or Win (Control, Option or Command on a Mac). If another app already uses those keys, or another SnipJack shortcut does, the old shortcut stays and the line at the bottom says why. If a shortcut can't be claimed when the app starts, a line on the window says which.
+To change one, click it or its Change button on the Shortcuts tab and press the new keys, holding Ctrl, Alt or Win (Control, Option or Command on a Mac). On Windows, if another SnipJack action already uses those keys, SnipJack asks whether to move them. Choose Yes, then press a replacement for the other action. Press the first action's old shortcut to swap them, or Esc to keep both unchanged. If another app holds a shortcut, SnipJack keeps the old one. If a shortcut can't be claimed when the app starts, a line on the window says which.
 
 ## Settings
 

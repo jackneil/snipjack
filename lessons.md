@@ -1,0 +1,2 @@
+- [1x] When a shortcut already belongs to another action, name that action, ask before reassigning it, and let the user choose its replacement without losing either binding on cancel.
+- [1x] When asked to publish SnipJack, ship all supported downloads and the combined checksums on the latest GitHub Release. Verify that an installed copy can see the update.
