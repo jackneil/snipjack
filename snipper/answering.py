@@ -22,6 +22,7 @@ the instruction, the About me note or the CLI's reply.
 """
 import contextlib
 import io
+from collections import Counter
 import logging
 import sys
 import threading
@@ -51,14 +52,14 @@ SAME_PICTURE = 0.0025  # how much of the question may change while the chat answ
 # measured at this width: one word changed is 0.7% of a 512 by 422 window on Windows and 0.32% on a
 # Retina Mac; an unchanged Chrome quiz with minor focus/hover/timer shift can read up to 0.14%
 SAME_THUMB = 320
-# how much of the rows of the picked choices (answer.choice_rows) may change, whichever Before it
-# clicks says. An estimate, not yet a measurement: a row is a twentieth to a tenth of a window's
+# how much of the rows of the picked choices (answer.choice_rows) may change, whatever answer.recheck
+# says. An estimate, not yet a measurement: a row is a twentieth to a tenth of a window's
 # height, so the window figures above read 10 to 20 times larger in it (one changed word 3% or more
 # on a Retina Mac), while unchanged text reads near 0. The log gives each run's figure, to tune it by.
 SAME_ROW = 0.02
 CHANGED_ELSEWHERE = (" Something outside the choice it picked changed: a timer, a progress bar or the question "
-                     "itself. If it was a timer or a bar, turn on Let a countdown or a progress bar move in Answer it "
-                     "options; it still stops when the page's words change.")
+                     "itself. If it was a timer or a bar, open Answer it options on the Snip tab and turn on Let a "
+                     "countdown or a progress bar move. It still stops if the words or the rows it clicks change.")
 ALERT_NOTE_S = 10.0  # how long a note by the menu says why a run stopped, when no window or card shows it
 NEAR = 20  # rect units around a fallback click whose picture must change
 MARGIN = 16  # picture pixels of margin round a small part before it's read
@@ -85,6 +86,7 @@ class AnswerRun:
         self.wait = self.deadline = None
         self.texts, self.reads, self.got = [], 0, None
         self.fresh, self.picked, self.clear, self.steps, self.done_steps = [], [], [], [], []
+        self.submitted = None  # the Submit button's label, once it's pressed
         self.near_before = self.back = self.acting_since = self.quiet_by = self.read_at = None
         self.typed = False
         self.typing = []  # (key, wait_ms) left to press, while a box is being typed into
@@ -187,7 +189,8 @@ class AnswerRun:
         """What it already clicked or typed, for a status that ends the run partway."""
         if not self.done_steps:
             return ""
-        return f" It had already acted on {answer._numbers(self.done_steps)}."
+        pressed = f" and pressed {self.submitted}" if self.submitted else ""
+        return f" It had already acted on {answer._numbers(self.done_steps)}{pressed}."
 
     def suggestion(self):
         """The original, checked choices, even when the final on-screen check failed.
@@ -792,7 +795,7 @@ class AnswerRun:
             if whole_area:
                 self.page_changed = True
                 return self.end(CHANGED + CHANGED_ELSEWHERE, alert=True, note="the question's picture changed")
-            # set to its words and choices: a timer or a bar may move, another question's words may not
+            # answer.recheck "choices": a timer or a bar may move, another question's words may not
             return self.work(lambda: self.same_words(before, after), self.words_checked)
         self.picture_checked()
 
@@ -804,14 +807,16 @@ class AnswerRun:
 
     @staticmethod
     def same_words(before, after):
-        """On the worker: whether OCR reads the same words, digits aside, in both pictures. With no
-        text reader it raises, and the run ends saying so (guarded), with nothing clicked."""
-        keys = [answer.words_key(text for _top, _left, text in core.ocr_lines(plat.ocr_words(img)))
+        """On the worker: (whether OCR reads the same words in both pictures, as answer.words_key
+        compares them; how many words one has and the other hasn't). With no text reader it raises,
+        and the run ends saying so (guarded), with nothing clicked."""
+        keys = [Counter(answer.words_key(text for _top, _left, text in core.ocr_lines(plat.ocr_words(img))))
                 for img in (before, after)]
-        return keys[0] == keys[1]
+        return keys[0] == keys[1], sum(((keys[0] - keys[1]) + (keys[1] - keys[0])).values())
 
-    def words_checked(self, same):
-        log.info(f"answer: outside the picked rows, the words read the same: {same}")
+    def words_checked(self, found):
+        same, differ = found
+        log.info(f"answer: the words read the same: {same} ({differ} differ)")  # a count, never the words
         if not same:
             self.page_changed = True
             return self.end(CHANGED, alert=True, note="the question's words changed")
@@ -1016,7 +1021,10 @@ class AnswerRun:
         if not plat.click(x, y, expect=self.question["id"]):
             return self.end(f"{words} Couldn't press {button['label']}: something covered it. Press it yourself.",
                             alert=True, note=note + ", no Submit: covered")
-        # the press is only posted (a Mac's is handled later): the end puts the cursor and the window
-        # back, so it waits, as every other click is waited after, or the window could take the press
+        # the press is only posted (a Mac's is handled later): the end can bring this app's window
+        # back, so it waits, as every other click is waited after, or the window could take the press.
+        # It's counted now, so a stop in the wait still says Submit went.
+        self.submitted = button["label"]
+        log.info(f"answer: pressed {button['label']} at {x}, {y}")
         self.later(CONFIRM_MS, lambda: self.end(f"{words} Pressed {button['label']}.", result="Answer entered",
                                                 note=note + ", Submit pressed"))

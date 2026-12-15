@@ -2223,13 +2223,24 @@ class SelfTest:
             app.save_answer_options()
             options.close()
             saved = app.settings()["answer"]
+            # opened again, the timer box shows the saved setting, and taking it off saves the whole-area check:
+            # a box shown off while "choices" is saved would be written back as "area" by any other toggle
+            app.answer_recheck_var.set(False)
+            app.open_answer_options()
+            pump(5, until=lambda: app.answer_options.states)
+            ticked = app.answer_recheck_var.get()
+            app.answer_recheck_var.set(False)
+            app.save_answer_options()
+            app.answer_options.close()
             check("...About me holds at most 1000 characters, counted under it, and saves with Instruction, prompt, "
-                  "Codex, Submit, typing like a person and checking only the choices' rows when the window closes",
+                  "Codex, Submit, typing like a person and letting a countdown move when the window closes; opened "
+                  "again the countdown box is ticked, and unticked it saves the whole-area check",
                   held == core.ABOUT_MAX and counted == "1000 of 1000" and len(saved["about"]) == core.ABOUT_MAX
                   and saved["instruction"] == "Pick the best choice" and saved["prompt"] is True
                   and saved["backend"] == "codex" and saved["submit"] is True and saved["type_like"] == "human"
-                  and saved["recheck"] == "choices",
-                  (held, counted, len(saved["about"]), saved))
+                  and saved["recheck"] == "choices" and ticked is True
+                  and app.settings()["answer"]["recheck"] == "area",
+                  (held, counted, len(saved["about"]), saved, ticked, app.settings()["answer"]["recheck"]))
 
             if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
                 base = float(self.root.tk.call("tk", "scaling"))
@@ -2875,6 +2886,8 @@ class SelfTest:
         if not plat.ui["display_scaling"]:  # macOS scales a Retina screen itself; Tk's scaling leaves text as is
             fits = all(width <= SMALL_MAC[0] and height <= SMALL_MAC[1] - 60
                        for width, height in (seen["100"]["size"], seen["100"]["options"]))
+            print(f"NOTE at 100 percent the window is {seen['100']['size']} and Answer it options "
+                  f"{seen['100']['options']}; at most {SMALL_MAC[0]} x {SMALL_MAC[1] - 60} fits", flush=True)
             check("the window and the Answer it options window fit the smallest Mac screen, 1280 x 800", fits, seen)
             return
         fits = all(width <= SCREEN_AT_200[0] and height <= SCREEN_AT_200[1] - 80

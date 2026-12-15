@@ -16,6 +16,8 @@ ALPHABET = "acdehkmnprtwxy34679"  # no 0/o, 1/l/i, 2/z, 5/s, 8/b, g/9, f/t pairs
 MAX_MARKS = 30
 COLUMN = 40  # picture pixels: how far a wrapped line of a typed answer may start from its first line
 CLEAR_LEAD = 0.15  # how much better the best label must fit the chat's words than the next one
+# a countdown's unit right after its number (1m, 5 s, 2 min, 59 secs): kept as the number alone
+COUNTDOWN_UNITS = re.compile(r"(?<![a-z])(\d+)\s?(?:[smhd]|secs?|mins?|hrs?)\b")
 
 
 def make_code(rng=random):
@@ -629,9 +631,10 @@ def without_boxes(img, marks, origin, scale=1.0):
 def words_key(texts):
     """The words of a page's lines, for telling a page that moved on from one where only a timer
     ticked: lower case, without digits or punctuation, in no order. A countdown (0:45, 12 s left,
-    80%) reads the same; another question's words don't. A lone letter is left out: OCR reads a
-    radio's circle as an O one time and not the next, and a countdown's units come and go (1m 5s,
-    then 59s).
+    80%) reads the same; another question's words don't. Two things that come and go by themselves
+    are left out too: a countdown's units (1m 5s, then 59s) and a lone o, which is how OCR reads a
+    radio's circle one time and not the next. Any other single letter counts: vitamin C isn't
+    vitamin A.
 
     >>> words_key(["Time left: 0:45", "Which is blue?", "True", "False"]) == words_key(
     ...     ["Time left: 0:12", "Which is blue?", "True", "False"])
@@ -640,12 +643,15 @@ def words_key(texts):
     False
     >>> words_key(["Question 3 of 10", "80%"])
     ('of', 'question')
-    >>> words_key(["O Blue", "1m 5s left"]) == words_key(["Blue", "59s left"])
+    >>> words_key(["O Blue", "1m 5s left"]) == words_key(["Blue", "59s left"]) == words_key(["Blue", "0 min 59 sec left"])
     True
+    >>> words_key(["Which vitamin is C?"]) == words_key(["Which vitamin is A?"])
+    False
     """
     words = []
     for text in texts:
-        words += [w for w in "".join(c if c.isalpha() else " " for c in text.lower()).split() if len(w) > 1]
+        text = COUNTDOWN_UNITS.sub(r"\1", text.lower())
+        words += [w for w in "".join(c if c.isalpha() else " " for c in text).split() if w != "o"]
     return tuple(sorted(words))
 
 

@@ -134,9 +134,16 @@ class AnswerOptions:
 
         box, inside = look.box(page, "AFTER IT ANSWERS")
         box.pack(fill="x", pady=(px(8), 0))
+        # first, as in a run: it checks the question held still before it clicks, then clicks, then submits
+        app.answer_recheck_var.set(app.settings()["answer"]["recheck"] == "choices")
+        look.check(inside, TIMER_OPTION, app.answer_recheck_var, app.save_answer_options).pack(anchor="w")
+        look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
+                   text="Numbers, colors and pictures may then change. Its words and the rows it clicks may "
+                        "not.").pack(anchor="w", pady=(px(2), 0))
+
         app.answer_submit_var.set(bool(app.settings()["answer"]["submit"]))
         look.check(inside, "Press Submit after a choice", app.answer_submit_var, app.save_answer_options).pack(
-            anchor="w")
+            anchor="w", pady=(px(8), 0))
         look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
                    text="Only when the page has one Submit, Next, Continue, Done or Finish button, and never after "
                         "a typed answer.").pack(anchor="w", pady=(px(2), 0))
@@ -150,12 +157,6 @@ class AnswerOptions:
                    text="A paste arrives all at once, which a page can see. Keystrokes arrive one at a time. Like a "
                         "person adds the pauses and the odd corrected key a page sees from someone at a keyboard. "
                         "It still never presses Enter.").pack(anchor="w", pady=(px(2), 0))
-
-        app.answer_recheck_var.set(app.settings()["answer"]["recheck"] == "choices")
-        look.check(inside, TIMER_OPTION, app.answer_recheck_var, app.save_answer_options).pack(anchor="w", pady=(px(8), 0))
-        look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
-                   text="It still stops if the page's words or the rows it clicks change.").pack(
-            anchor="w", pady=(px(2), 0))
 
         look.words(page, kind="small", fg=ui.MUTED, wrap=wrap, text=PRIVACY).pack(anchor="w", pady=(px(10), 0))
         bottom = tk.Frame(page, bg=ui.FACE)
