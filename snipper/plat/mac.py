@@ -72,7 +72,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste",
     "press_enter", "press_keys", "type_char", "move_pointer", "click", "cursor", "idle_seconds", "last_injected", "screen_locked",
-    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "frame_open", "frame_visible", "frame_close",
+    "set_cursor", "reduce_motion", "beep", "flash", "flash_alpha", "unflash", "frame_open", "frame_visible", "frame_close",
     "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "default_instance", "claim_instance", "signal_show", "serve_show",
@@ -1536,17 +1536,33 @@ def beep():
 
 
 def flash(rect, text=None):
-    """A see-through panel that never takes focus or clicks: plain white over rect, or a small card
-    of text centered on it. Returns it, as the handle."""
-    from AppKit import (NSBackingStoreBuffered, NSColor, NSFont, NSMakeRect, NSPanel, NSTextAlignmentCenter,
-                        NSTextField, NSWindowCollectionBehaviorCanJoinAllSpaces, NSWindowStyleMaskBorderless,
-                        NSWindowStyleMaskNonactivatingPanel)
+    """A see-through panel that never takes focus or clicks: white with a red border over rect, or
+    a dark rounded card of text centered on it. Returns it, as the handle."""
+    from AppKit import (NSBackingStoreBuffered, NSColor, NSFont, NSMakeRect, NSPanel, NSScreen,
+                        NSTextAlignmentCenter, NSTextField, NSWindowCollectionBehaviorCanJoinAllSpaces,
+                        NSWindowStyleMaskBorderless, NSWindowStyleMaskNonactivatingPanel)
+    from Quartz import CGColorCreateGenericRGB
     left, top, right, bottom = rect
     if text is None:
-        frame = (left, top, right - left, bottom - top)
+        frame = (left, top, max(4, right - left), max(4, bottom - top))
     else:
-        width, height = 380, 56
-        frame = ((left + right - width) // 2, (top + bottom - height) // 2, width, height)
+        font = NSFont.systemFontOfSize_weight_(13, 0.23)  # semibold
+        label = NSTextField.wrappingLabelWithString_(text)
+        label.setFont_(font)
+        label.setTextColor_(NSColor.colorWithSRGBRed_green_blue_alpha_(0xF4 / 255, 0xF2 / 255, 0xEC / 255, 1.0))
+        label.setAlignment_(NSTextAlignmentCenter)
+        label.setPreferredMaxLayoutWidth_(380)
+        fit = label.fittingSize()
+        width = max(120, min(420, int(round(fit.width)) + 32))
+        height = max(36, int(round(fit.height)) + 20)
+        screens = [ns_to_top_left((s.frame().origin.x, s.frame().origin.y, s.frame().size.width, s.frame().size.height),
+                                  _primary_height()) for s in NSScreen.screens()]
+        x, y = (left + right - width) // 2, (top + bottom - height) // 2
+        if screens:
+            s = screen_for(rect, [(*r, 1.0) for r in screens])
+            x = min(max(x, s[0] + 8), s[0] + s[2] - width - 8)
+            y = min(max(y, s[1] + 8), s[1] + s[3] - height - 8)
+        frame = (x, y, width, height)
     (x, y), (w, h) = top_left_to_ns(frame, _primary_height())
     panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
         NSMakeRect(x, y, w, h), NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
@@ -1554,21 +1570,43 @@ def flash(rect, text=None):
     panel.setReleasedWhenClosed_(False)
     panel.setLevel_(FLASH_LEVEL)
     panel.setIgnoresMouseEvents_(True)
-    panel.setHasShadow_(False)
     panel.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces)
     if text is None:
-        panel.setBackgroundColor_(NSColor.whiteColor())
-        panel.setAlphaValue_(110 / 255)
+        panel.setHasShadow_(False)
+        panel.setOpaque_(False)
+        panel.setBackgroundColor_(NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.35))
+        view = panel.contentView()
+        if view is not None:
+            view.setWantsLayer_(True)
+            layer = view.layer()
+            if layer is not None:
+                layer.setBorderWidth_(3.0)
+                layer.setBorderColor_(CGColorCreateGenericRGB(0xE0 / 255, 0x1B / 255, 0x4C / 255, 0.95))
     else:
-        panel.setBackgroundColor_(NSColor.windowBackgroundColor())
-        panel.setAlphaValue_(240 / 255)
-        label = NSTextField.labelWithString_(text)
-        label.setFont_(NSFont.boldSystemFontOfSize_(15))
-        label.setAlignment_(NSTextAlignmentCenter)
-        label.setFrame_(NSMakeRect(8, (h - 22) / 2, w - 16, 22))
+        panel.setHasShadow_(True)
+        panel.setOpaque_(False)
+        panel.setBackgroundColor_(NSColor.clearColor())
+        view = panel.contentView()
+        if view is not None:
+            view.setWantsLayer_(True)
+            layer = view.layer()
+            if layer is not None:
+                layer.setBackgroundColor_(CGColorCreateGenericRGB(0x17 / 255, 0x19 / 255, 0x1C / 255, 0.96))
+                layer.setCornerRadius_(12.0)
+                layer.setMasksToBounds_(True)
+                layer.setBorderWidth_(1.0)
+                layer.setBorderColor_(CGColorCreateGenericRGB(0x55 / 255, 0x5B / 255, 0x65 / 255, 1.0))
+        label.setFrame_(NSMakeRect(16, (h - fit.height) / 2, w - 32, fit.height))
         panel.contentView().addSubview_(label)
+        panel.invalidateShadow()
     panel.orderFrontRegardless()
     return panel
+
+
+def flash_alpha(handle, fraction):
+    """Set a flash panel's opacity as a fraction (0.0 to 1.0)."""
+    if handle is not None:
+        handle.setAlphaValue_(max(0.0, min(1.0, float(fraction))))
 
 
 def unflash(handle):
@@ -1611,6 +1649,10 @@ def frame_open(rect, color, width):
             r, g, b = (int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
             layer.setBorderWidth_(float(width))
             layer.setBorderColor_(CGColorCreateGenericRGB(r, g, b, 1.0))
+            layer.setShadowColor_(CGColorCreateGenericRGB(0.0, 0.0, 0.0, 1.0))
+            layer.setShadowOpacity_(0.55)
+            layer.setShadowRadius_(2.0)
+            layer.setShadowOffset_((0.0, 0.0))
     panel.orderFrontRegardless()
     NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.02))
     return panel
@@ -2655,7 +2697,7 @@ def overlay_shown(top, screen, kind):
         window.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
                                       | NSWindowCollectionBehaviorFullScreenAuxiliary)
         window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
-        _round_layer(window, min(14.0, screen[3] / 2.0), "#555b65", shadow=False)
+        _round_layer(window, min(14.0, screen[3] / 2.0), "#555b65", shadow=True)
         window.orderFrontRegardless()
         return
     if kind == "card":

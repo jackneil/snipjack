@@ -2227,6 +2227,26 @@ def delete_history(folder, stem):
     return True
 
 
+def history_text(folder, stem):
+    """Saved OCR text beside clip stem, or None when absent or empty.
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> _ = (folder / "20261205-180102-345Z-0000.txt").write_text("Hello\\n", encoding="utf-8")
+    >>> history_text(folder, "20261205-180102-345Z-0000"), history_text(folder, "20261205-180102-345Z-0001")
+    ('Hello', None)
+    >>> history_text(folder, "../settings") is None
+    True
+    """
+    if _history_key(stem) is None:
+        return None
+    try:
+        text = (Path(folder) / f"{stem}.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text or None
+
+
 def prune_history(folder, keep):
     """Delete all but the newest keep clips; returns the ones deleted."""
     old = list_history(folder)[max(0, keep):]
@@ -2505,6 +2525,25 @@ def drag_box(start, end, origin=(0, 0), min_size=3):
     return left + origin[0], top + origin[1], right + origin[0], bottom + origin[1]
 
 
+def picker_is_click(start, end, threshold=6):
+    """True when press-to-release stayed within threshold pixels on both axes (a click, not an
+    accidental thin drag).
+
+    >>> picker_is_click((100, 100), (105, 102)), picker_is_click((100, 100), (106, 100)), picker_is_click((100, 100), (110, 101))
+    (True, False, False)
+    """
+    return max(abs(end[0] - start[0]), abs(end[1] - start[1])) < threshold
+
+
+def drag_dimensions_text(rect):
+    """Live W x H label while dragging an area in the picker.
+
+    >>> drag_dimensions_text((10, 20, 330, 260))
+    '320 × 240'
+    """
+    return f"{rect[2] - rect[0]} × {rect[3] - rect[1]}"
+
+
 def absolute_coords(x, y, screen):
     """A screen point as the 0..65535 numbers a synthetic absolute mouse event takes across the
     whole virtual screen. Windows maps n back to left + floor(n * width / 65536), so round up.
@@ -2656,6 +2695,35 @@ def tag_spot(box, monitors, room=40, inset=16):
     if below is None or below[3] - bottom > room:
         return x, bottom + 10, "nw"
     return (max(left, home[0]) if home else left) + inset, (max(top, home[1]) if home else top) + inset, "nw"
+
+
+def spot_tag_placement(spot, screen, label_w, label_h, offset=28, margin=12):
+    """Where Show what's picked puts its blue tag for spot, kept inside screen=(l, t, r, b).
+
+    >>> scr = (0, 0, 1920, 1080)
+    >>> spot_tag_placement((500, 500), scr, 240, 28)
+    (528, 472, 'sw')
+    >>> spot_tag_placement((1800, 500), scr, 240, 28)
+    (1772, 472, 'se')
+    >>> spot_tag_placement((500, 20), scr, 240, 28)
+    (528, 48, 'nw')
+    >>> spot_tag_placement((1850, 20), scr, 240, 28)
+    (1822, 48, 'ne')
+    """
+    sx, sy = spot
+    sl, st, sr, sb = screen
+    candidates = (
+        (sx + offset, sy - offset, "sw", sx + offset, sy - offset - label_h),
+        (sx - offset, sy - offset, "se", sx - offset - label_w, sy - offset - label_h),
+        (sx + offset, sy + offset, "nw", sx + offset, sy + offset),
+        (sx - offset, sy + offset, "ne", sx - offset - label_w, sy + offset),
+    )
+    for ax, ay, anchor, bx, by in candidates:
+        if sl + margin <= bx and bx + label_w <= sr - margin and st + margin <= by and by + label_h <= sb - margin:
+            return ax, ay, anchor
+    x = min(max(sx + offset, sl + margin), max(sl + margin, sr - margin - label_w))
+    y = min(max(sy + offset, st + margin), max(st + margin, sb - margin - label_h))
+    return x, y, "nw"
 
 
 def find_screen(rect, monitors):
@@ -3016,6 +3084,94 @@ def spot_text(spot, target):
         return "Not picked yet"
     words = window_words(target)
     return f"{words[:1].upper()}{words[1:]} at {spot[0]}, {spot[1]}"
+
+
+def spot_hover_hint(window, previous_target, source_window_id=None):
+    """Live preview (text, warning) while hovering in Pick paste spot mode.
+
+    >>> spot_hover_hint(None, None)
+    ('Click inside an app window', True)
+    >>> spot_hover_hint({"exe": "Raycast", "layer": 3, "title": "Raycast"}, None)
+    ("Floating window (can't paste here)", True)
+    >>> spot_hover_hint({"id": 7, "exe": "WINWORD.EXE", "title": "Notes - Word"}, None)
+    ("The WINWORD window 'Notes - Word' · Add it under the last one", False)
+    >>> spot_hover_hint({"id": 7, "exe": "chrome.exe", "title": "Quiz - Google Chrome"}, None, source_window_id=7)
+    ("The Chrome window 'Quiz' · same window as Copy from", True)
+    """
+    if window is None:
+        return "Click inside an app window", True
+    if window.get("layer", 0) != 0:
+        return "Floating window (can't paste here)", True
+    words = window_words(window)
+    text = words[:1].upper() + words[1:]
+    if source_window_id is not None and window.get("id") == source_window_id:
+        return f"{text} · same window as Copy from", True
+    guess = kind_for_new_spot(previous_target, window)
+    if guess is not None:
+        text = f"{text} · {KIND_NAMES[guess]}"
+    return text, False
+
+
+def watch_pill_text(sent, paused=None):
+    """Short status for the on-screen Watch pill.
+
+    >>> watch_pill_text(0), watch_pill_text(3), watch_pill_text(1, "Paused: the window it pastes into is covering the area.")
+    ('Watching', 'Watching · 3 sent', 'Paused: covered')
+    >>> watch_pill_text(2, "Waiting to send: someone is using the keyboard or mouse.")
+    'Waiting to send'
+    """
+    if paused:
+        low = paused.lower()
+        if low.startswith("waiting to send"):
+            return "Waiting to send"
+        if "locked" in low:
+            return "Paused: screen locked"
+        if "minimized" in low or "hidden" in low:
+            return "Paused: minimized"
+        if "covering" in low or "covers" in low or "on the screen" in low:
+            return "Paused: covered"
+        return "Paused"
+    return f"Watching · {sent} sent" if sent else "Watching"
+
+
+def answer_summary(answer_settings, backend_name):
+    """One-line summary beside Answer it options... on the Snip tab.
+
+    >>> answer_summary({"submit": False, "prompt": False}, "Claude")
+    'Answer it: Claude · Submit off'
+    >>> answer_summary({"submit": True, "prompt": True}, "Chat window")
+    'Answer it: Chat window · Ask before each run · Submit on'
+    """
+    parts = [backend_name]
+    if answer_settings.get("prompt"):
+        parts.append("Ask before each run")
+    parts.append("Submit on" if answer_settings.get("submit") else "Submit off")
+    return "Answer it: " + " · ".join(parts)
+
+
+def status_tone(text, watching=False):
+    """Semantic tone for the status bar dot: 'idle', 'watch', 'error', 'warn', or 'ok'.
+
+    >>> [status_tone(""), status_tone("Watching: 1 sent", True), status_tone("Didn't paste: x"), status_tone("Paused: x"), status_tone("Copied.")]
+    ['idle', 'watch', 'error', 'warn', 'ok']
+    >>> [status_tone("The paste spot's window wasn't in front, so nothing was pasted."), status_tone("Pasted 10x10 into Notepad, but the message was skipped."), status_tone("The question changed while it was being answered, so nothing was clicked."), status_tone("You were using the keyboard or mouse, so it didn't click."), status_tone("Stopped watching after 3 tries: x")]
+    ['error', 'warn', 'error', 'warn', 'error']
+    """
+    if not (text or "").strip():
+        return "watch" if watching else "idle"
+    low = text.strip().lower()
+    if low.startswith(("didn't", "couldn't", "can't", "stopped watching:", "stopped watching. something went wrong",
+                       "stopped watching after 3 tries:", "the paste spot", "the question's window",
+                       "the question changed", "the update", "something went wrong", "something covered",
+                       "no text found", "no words", "no choices", "no window")):
+        return "error"
+    if (low.startswith(("paused:", "waiting to send", "cancelled", "stopped", "you were using",
+                        "answer it", "not usable", "nothing ", "check "))
+            or (low.startswith("pasted ") and ", but " in low)):
+        return "warn"
+    if watching:
+        return "watch"
+    return "ok"
 
 
 def button_keys(hotkeys, action):

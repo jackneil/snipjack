@@ -18,7 +18,7 @@ from tkinter import font as tkfont, messagebox, ttk
 from types import SimpleNamespace
 
 import certifi
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageTk
 
 from . import APP_NAME, REPO, __version__, asker, core, plat, ui
 from . import update as updater
@@ -89,11 +89,21 @@ class App:
         self.last_flash = None
         self.last_flash_text = None
         self.flashing = None  # the flash on screen now, if any
+        self.flash_timers = []
         self.trace = {}  # what the paste sent and when, for the self-test
         self.test_hook = None  # the self-test's hand in the paste, called before each keystroke
         self.shown = None
+        self.shown_timer = None
+        self.shown_status = ""
+        self.shown_reshow = False
+        self.shown_rehide = []
+        self._copy_timers = {}
+        self._hover_fonts = {}
         self.testing = testing  # in the self-test, the picker only takes the test's own events
         self.status = tk.StringVar(master=root, value="")
+        self.status_shown = tk.StringVar(master=root, value="Ready")
+        self.status_strips = []  # (lamp_frame, status_label) tuples across windows
+        self.status.trace_add("write", lambda *_a: self._sync_status())
         self.keys_text = tk.StringVar(master=root, value="")
         self.area_text = tk.StringVar(master=root)
         self.spot_text = tk.StringVar(master=root)
@@ -109,8 +119,8 @@ class App:
         self.advanced_win = None  # the Advanced paste settings window, when it's open
         self.message_var = tk.StringVar(master=root)
         self.history_dir = self.folder / core.HISTORY_DIR
-        self.history_win = self.history_inner = None
-        self.history_images, self.history_cells = [], 0
+        self.history_win = self.history_inner = self.preview_win = None
+        self.history_images, self.history_cells, self.preview_image = [], 0, None
         self.history_count = tk.StringVar(master=root)
         self.history_on_var = tk.BooleanVar(master=root)
         self.history_keep_var = tk.StringVar(master=root)
@@ -159,6 +169,7 @@ class App:
         asker.warm()  # where the CLIs are, learned off the Tk thread before the first press
         self.asker_hook = None  # the self-test's stand-in for a CLI: its work folder -> the command run in its place
         self.orb = Orb(root, self.px, lambda: self.answering.stop() if self.answering is not None else None)
+        self.watch_orb = Orb(root, self.px, lambda: self.stop_watch("Stopped watching."))
         self.frame = AreaFrame(root, self.px)
         self.answer_wait_s = ANSWER_WAIT_S  # how long the chat gets to answer; the self-test shortens it
         self.type_waits = None  # how long between typed keys; the self-test shortens it
@@ -173,7 +184,9 @@ class App:
         self.tab_names = []
         self.look = None  # the fonts, styles and drawn pictures, for one display scaling
         self.key_texts = {}  # action -> the shortcut its button shows
-        self.map_canvas = self.lamp = self.watch_lamp = self.status_label = None
+        self.map_canvas = self.map_frame = self.lamp = self.watch_lamp = self.status_label = None
+        self.watch_btn = self.answer_btn = None
+        self.answer_summary_var = tk.StringVar(master=root, value="")
         self.map_picks = (None, None)  # the copy area and paste spot the Snip tab's picture shows
         self.recent, self.recent_images = None, []  # the History tab's row of the newest clips
         root.after(50, self._poll)
@@ -240,7 +253,8 @@ class App:
         for it off the screen, or isn't answering, is taken from the screen instead, when nothing
         covers it (for the reasons in fallback)."""
         if picked.kind != "window":
-            return plat.grab(picked.rect)
+            with self.watch_orb.hidden(picked.rect):
+                return plat.grab(picked.rect)
         try:
             return plat.grab_window(picked.window)
         except core.WindowNotDrawn as error:
@@ -248,7 +262,8 @@ class App:
             if rect is None:
                 raise
             self._clear_cards([rect])
-            return plat.grab(rect)
+            with self.watch_orb.hidden(rect):
+                return plat.grab(rect)
 
     def _uncovered(self, window_id):
         """The window's frame when no other window is over any of it, this app's own included (a
@@ -312,6 +327,10 @@ class App:
             self.stop_watch("Stopped watching.")
         if self.answering is not None:  # a CLI call under way is killed, its work folder with it
             self.answering.stop()
+        self.watch_orb.close()
+        self.orb.close()
+        self._clear_shown(restore=False)
+        self._clear_flash()
         if self.hotkeys is not None:
             self.hotkeys.stop()
 
@@ -642,7 +661,7 @@ class App:
             self._fill_recent()
 
     def _fill_recent(self, most=4):
-        """The newest few clips, small, on the History tab. A click on one opens the clip history."""
+        """The newest few clips, small, on the History tab. A click copies that clip."""
         px, look, strip = self.px, self.look, self.recent
         for child in strip.winfo_children():
             child.destroy()
@@ -663,10 +682,58 @@ class App:
             tile.pack_propagate(False)
             picture = tk.Label(tile, image=photo, bg=ui.FIELD, bd=0, cursor="hand2")
             picture.pack(expand=True)
-            look.words(cell, text=core.history_label(stem), kind="keys", fg=ui.MUTED).pack(anchor="w", pady=(px(3), 0))
+            base_caption = core.history_label(stem)
+            if core.history_text(self.history_dir, stem):
+                base_caption = f"{base_caption} · Text"
+            caption = look.words(cell, text=base_caption, kind="keys", fg=ui.MUTED)
+            caption.pack(anchor="w", pady=(px(3), 0))
             for part in (tile, picture):
-                part.bind("<Button-1>", lambda _event: self.run("history"))
+                part.bind("<Enter>", lambda _e, t=tile: t.configure(highlightbackground=ui.BLUE))
+                part.bind("<Leave>", lambda _e, t=tile: t.configure(highlightbackground=ui.RULE))
+                part.bind("<Button-1>", lambda _e, s=stem, c=caption, orig=base_caption: self._recent_copy(s, c, orig))
         strip.configure(height=1)  # with nothing in it, a frame would keep the size it had
+
+    def _bind_underline(self, widget):
+        normal = widget.cget("font")
+        hover = self._hover_fonts.get(normal)
+        if hover is None:
+            hover = tkfont.Font(root=self.root, font=normal)
+            hover.configure(underline=True)
+            self._hover_fonts[normal] = hover
+        widget.bind("<Enter>", lambda _e, w=widget, f=hover: w.configure(font=f))
+        widget.bind("<Leave>", lambda _e, w=widget, f=normal: w.configure(font=f))
+
+    def _flash_copied(self, widget, restore_text, *, label_fg=ui.MUTED):
+        if widget is None or not widget.winfo_exists():
+            return
+        prev = self._copy_timers.pop(widget, None)
+        if prev is not None:
+            try:
+                self.root.after_cancel(prev)
+            except tk.TclError:
+                pass
+        if isinstance(widget, ui.Button):
+            widget.set_text("Copied")
+            widget.set_kind("outline")
+
+            def undo(w=widget, text=restore_text):
+                self._copy_timers.pop(w, None)
+                if w.winfo_exists():
+                    w.set_text(text)
+                    w.set_kind("plain")
+        else:
+            widget.configure(text="Copied", fg=ui.GREEN)
+
+            def undo(w=widget, text=restore_text, fg=label_fg):
+                self._copy_timers.pop(w, None)
+                if w.winfo_exists():
+                    w.configure(text=text, fg=fg)
+        self._copy_timers[widget] = self.root.after(1200, undo)
+
+    def _recent_copy(self, stem, caption, original):
+        self.history_copy(stem)
+        if self.status.get().startswith("Copied"):
+            self._flash_copied(caption, original, label_fg=ui.MUTED)
 
     def open_advanced(self):
         """The Advanced paste settings window: what most people never change, for apps that need a
@@ -758,8 +825,13 @@ class App:
         ui.Button(bottom, look, text="Reset advanced settings", command=self.reset_advanced).pack(side="left")
         strip = tk.Frame(win, bg=ui.INK, padx=px(20), pady=px(9))
         strip.pack(fill="x", side="bottom")
-        look.words(strip, textvariable=self.status, fg=ui.ON_INK, bg=ui.INK, wrap=wrap).pack(side="left")
+        adv_lamp = tk.Frame(strip, bg=ui.LAMP_ON, width=px(8), height=px(8))
+        adv_status = look.words(strip, textvariable=self.status_shown, fg=ui.ON_INK, bg=ui.INK, wrap=wrap - px(18))
+        adv_status.pack(side="left")
+        self.status_strips.append((adv_lamp, adv_status))
+        self._sync_status()
         win.protocol("WM_DELETE_WINDOW", win.withdraw)
+        win.bind("<Escape>", lambda _e: win.withdraw())
         self.advanced_win = win
         win.update_idletasks()
         if self.panel is not None and self.panel.state() == "normal":
@@ -785,6 +857,13 @@ class App:
         open_folder = ui.Button(bar, look, text="Open folder", command=lambda: self.open_folder(self.history_dir))
         ui.Button(bar, look, text="Clear all", command=self.history_clear).pack(side="right")
         open_folder.pack(side="right", padx=px(6))
+        strip = tk.Frame(win, bg=ui.INK, padx=px(18), pady=px(8))
+        strip.pack(fill="x", side="bottom")
+        hist_lamp = tk.Frame(strip, bg=ui.LAMP_ON, width=px(8), height=px(8))
+        hist_status = look.words(strip, textvariable=self.status_shown, fg=ui.ON_INK, bg=ui.INK, wrap=px(760))
+        hist_status.pack(side="left")
+        self.status_strips.append((hist_lamp, hist_status))
+        self._sync_status()
         canvas = tk.Canvas(win, highlightthickness=0, bd=0, bg=ui.FACE)
         scroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
@@ -794,6 +873,7 @@ class App:
         canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / plat.ui["wheel_step"]), "units"))
+        win.bind("<Escape>", lambda _e: win.withdraw())
         self.history_win, self.history_inner = win, inner
         self._fill_history()
         win.focus_force()
@@ -821,17 +901,29 @@ class App:
             thumb.thumbnail((px(236), px(152)))
             photo = ImageTk.PhotoImage(thumb)
             self.history_images.append(photo)
-            tile = tk.Frame(cell, bg=ui.FIELD, width=px(244), height=px(160), highlightthickness=max(1, px(1)),
-                            highlightbackground=ui.RULE)
+            tile = tk.Frame(cell, bg=ui.FIELD, width=px(244), height=px(160), cursor="hand2",
+                            highlightthickness=max(1, px(1)), highlightbackground=ui.RULE)
             tile.pack()
             tile.pack_propagate(False)
-            tk.Label(tile, image=photo, bg=ui.FIELD, bd=0).pack(expand=True)
-            look.words(cell, text=core.history_label(stem), kind="keys", fg=ui.MUTED).pack(
-                anchor="w", pady=(px(5), px(3)))
+            picture_lbl = tk.Label(tile, image=photo, bg=ui.FIELD, bd=0, cursor="hand2")
+            picture_lbl.pack(expand=True)
+            for part in (tile, picture_lbl):
+                part.bind("<Enter>", lambda _e, t=tile: t.configure(highlightbackground=ui.BLUE))
+                part.bind("<Leave>", lambda _e, t=tile: t.configure(highlightbackground=ui.RULE))
+                part.bind("<Button-1>", lambda _e, s=stem: self.preview_clip(s))
+            meta = tk.Frame(cell, bg=ui.FACE)
+            meta.pack(fill="x", pady=(px(5), px(3)))
+            look.words(meta, text=core.history_label(stem), kind="keys", fg=ui.MUTED).pack(side="left")
+            if core.history_text(self.history_dir, stem):
+                text_link = look.words(meta, text="Copy text", kind="keys", fg=ui.BLUE, cursor="hand2")
+                text_link.pack(side="right")
+                self._bind_underline(text_link)
+                text_link.bind("<Button-1>", lambda _e, s=stem, w=text_link: self.history_copy_text(s, w))
             buttons = tk.Frame(cell, bg=ui.FACE)
             buttons.pack(fill="x")
-            ui.Button(buttons, look, text="Copy", small=True,
-                      command=lambda s=stem: self.history_copy(s)).pack(side="left")
+            copy_btn = ui.Button(buttons, look, text="Copy", small=True)
+            copy_btn.command = lambda s=stem, b=copy_btn: self.history_copy(s, b)
+            copy_btn.pack(side="left")
             ui.Button(buttons, look, text="Paste to spot", small=True,
                       command=lambda s=stem: self.history_paste(s)).pack(side="left", padx=px(6))
             ui.Button(buttons, look, text="Delete", small=True, kind="quiet",
@@ -854,7 +946,7 @@ class App:
                 self._fill_history()
             return None
 
-    def history_copy(self, stem):
+    def history_copy(self, stem, button=None):
         if self.answering is not None:
             self._answering_busy()
             return
@@ -868,6 +960,70 @@ class App:
             self.status.set("Couldn't copy: the clipboard was busy. Try again.")
             return
         self.status.set(f"Copied the clip from {core.history_label(stem)}.")
+        self._flash_copied(button, "Copy")
+
+    def history_copy_text(self, stem, label=None, button=None):
+        if self.answering is not None:
+            self._answering_busy()
+            return
+        text = core.history_text(self.history_dir, stem)
+        if text is None:
+            self.status.set("No saved text for that clip.")
+            return
+        try:
+            plat.text_to_clipboard(text)
+        except OSError:
+            log.error(traceback.format_exc())
+            self.status.set("Couldn't copy: the clipboard was busy. Try again.")
+            return
+        self.status.set(f"Copied text from {core.history_label(stem)}.")
+        self._flash_copied(label, "Copy text", label_fg=ui.BLUE)
+        self._flash_copied(button, "Copy text")
+
+    def preview_clip(self, stem):
+        """Open a zoom preview of a saved clip, with its OCR text when present."""
+        image = self._clip_or_gone(stem)
+        if image is None:
+            return
+        if self.preview_win is not None and self.preview_win.winfo_exists():
+            self.preview_win.destroy()
+        px, look = self.px, self._look()
+        text = core.history_text(self.history_dir, stem)
+        win = self.preview_win = tk.Toplevel(self.root, bg=ui.FACE)
+        win.title(f"Clip · {core.history_label(stem)}")
+        page = tk.Frame(win, bg=ui.FACE, padx=px(16), pady=px(14))
+        page.pack(fill="both", expand=True)
+        sw, sh = plat.primary_size()
+        max_w, max_h = max(px(320), int(sw * 0.72)), max(px(200), int(sh * (0.52 if text else 0.68)))
+        shown = image.copy()
+        if shown.width > max_w or shown.height > max_h:
+            shown.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+        self.preview_image = ImageTk.PhotoImage(shown, master=self.root)
+        frame = tk.Frame(page, bg=ui.FIELD, highlightthickness=max(1, px(1)), highlightbackground=ui.RULE)
+        frame.pack()
+        tk.Label(frame, image=self.preview_image, bg=ui.FIELD, bd=0).pack(padx=px(4), pady=px(4))
+        if text:
+            box, inside = look.box(page, "SAVED TEXT")
+            box.pack(fill="x", pady=(px(10), 0))
+            txt = tk.Text(inside, height=min(6, max(2, len(text.splitlines()))), width=1, wrap="word",
+                          font=look.text, bg=ui.FIELD, fg=ui.INK, relief="flat", bd=0)
+            txt.pack(fill="x")
+            txt.insert("1.0", text)
+            txt.configure(state="disabled")
+        bottom = tk.Frame(page, bg=ui.FACE)
+        bottom.pack(fill="x", pady=(px(12), 0))
+        copy_btn = ui.Button(bottom, look, text="Copy", small=True)
+        copy_btn.command = lambda s=stem, b=copy_btn: self.history_copy(s, b)
+        copy_btn.pack(side="left")
+        if text:
+            text_btn = ui.Button(bottom, look, text="Copy text", small=True)
+            text_btn.command = lambda s=stem, b=text_btn: self.history_copy_text(s, button=b)
+            text_btn.pack(side="left", padx=(px(6), 0))
+        ui.Button(bottom, look, text="Paste to spot", small=True,
+                  command=lambda s=stem: (win.destroy(), self.history_paste(s))).pack(side="left", padx=(px(6), 0))
+        ui.Button(bottom, look, text="Close", small=True, command=win.destroy).pack(side="right")
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.focus_force()
 
     def history_paste(self, stem):
         if self.answering is not None:
@@ -1006,10 +1162,21 @@ class App:
         self._watch_show(session)
         self._watch_later(session, wait, self._watch_look)
 
-    def stop_watch(self, why):
+    @staticmethod
+    def _watch_area(session):
+        if session is None:
+            return None
+        if session.box is not None:
+            return tuple(session.box)
+        live = plat.window_info(session.source["id"]) if session.source else None
+        rect = (live or session.source or {}).get("rect")
+        return tuple(rect) if rect else None
+
+    def stop_watch(self, why, *, unexpected=False):
         """Stop the watch: every timer it set is cancelled, and a send under way ends now (the
         mouse and the clipboard picture go back as after any paste)."""
         session, self.session, self.watching = self.session, None, False
+        last_area = self._watch_area(session)
         show_now = session is not None and session.restore_panel and session.job is None
         if session is not None:
             session.cancelled = True
@@ -1025,8 +1192,16 @@ class App:
             self.tray.set_state(icon=self.icon, tooltip=self.names["tooltip"])
             self.tray.set_menu(self.tray_rows())
         self.watch_button.set("Watch for changes")
+        if getattr(self, "watch_btn", None) is not None:
+            self.watch_btn.set_kind("plain")
         self.watch_text.set(why)
         self.status.set(why)
+        (log.warning if unexpected else log.info)(f"watch: {why}")
+        panel_open = self.panel is not None and self.panel.winfo_exists() and self.panel.state() == "normal"
+        if unexpected and not show_now and not panel_open and last_area is not None:
+            self.watch_orb.finish(last_area, "Watch stopped", detail=why, ok=False, sticky=True)
+        else:
+            self.watch_orb.close()
         if show_now:
             self.show_panel()
         else:
@@ -1049,7 +1224,7 @@ class App:
                 step(session)
             except Exception:
                 log.error(traceback.format_exc())
-                self.stop_watch(f"Stopped watching. {WENT_WRONG}")
+                self.stop_watch(f"Stopped watching. {WENT_WRONG}", unexpected=True)
         holder.append(self.root.after(int(ms), fire))
         session.timers.add(holder[0])
 
@@ -1058,8 +1233,18 @@ class App:
         if session.send_note:  # the last send didn't do all it was meant to: say what it did
             said = f"{said}. {session.send_note}"
         self.watch_button.set("Stop watching")
+        if getattr(self, "watch_btn", None) is not None:
+            self.watch_btn.set_kind("active_green")
         self.watch_text.set(said)
         self.status.set(said)
+        area = self._watch_area(session)
+        if area is not None:
+            pill = core.watch_pill_text(session.sent, session.paused)
+            mode = "paused" if session.paused else "watching"
+            if self.watch_orb.top is not None and self.watch_orb.state == mode:
+                self.watch_orb.say(pill, area=area)
+            else:
+                self.watch_orb.show(area, pill, mode=mode, show_elapsed=False)
         if self.tray is not None:
             self.tray.set_state(tooltip=f"{self.names['title']}: watching, {session.sent} sent")
         self._refresh_panel()
@@ -1069,6 +1254,9 @@ class App:
             session.paused = why
             self.watch_text.set(why)
             self.status.set(why)
+            area = self._watch_area(session)
+            if area is not None:
+                self.watch_orb.show(area, core.watch_pill_text(session.sent, why), mode="paused", show_elapsed=False)
             self._refresh_panel()
 
     def _watch_resume(self, session):
@@ -1087,7 +1275,7 @@ class App:
             log.error(traceback.format_exc())
             session.errors += 1
             if session.errors >= 3:
-                self.stop_watch(f"Stopped watching. {WENT_WRONG}")
+                self.stop_watch(f"Stopped watching. {WENT_WRONG}", unexpected=True)
                 again = False
         finally:
             if again and self._watch_current(session):
@@ -1113,12 +1301,12 @@ class App:
         try:
             image = self._watch_grab(session)
         except core.PermissionNeeded as reason:
-            self.stop_watch(f"Stopped watching: {reason}")
+            self.stop_watch(f"Stopped watching: {reason}", unexpected=True)
             return False
         except core.WindowNotDrawn as error:
             said = core.window_not_drawn(session.source, error.why)
             if error.why == "closed":
-                self.stop_watch(f"Stopped watching: {said}")
+                self.stop_watch(f"Stopped watching: {said}", unexpected=True)
                 return False
             self._watch_pause(session, f"Paused: {said}")
             return True
@@ -1153,7 +1341,8 @@ class App:
             return window
         live = plat.window_info(session.target["id"])
         if live is None or not core.same_window_kind(live, session.target):
-            self.stop_watch(f"Stopped watching: {core.window_words(session.target)} it pastes into closed.")
+            self.stop_watch(f"Stopped watching: {core.window_words(session.target)} it pastes into closed.",
+                            unexpected=True)
             return None
         title = core.normalize_title(live.get("title"))
         now = time.monotonic()
@@ -1166,7 +1355,7 @@ class App:
         stopped = f"Stopped watching: {core.window_words(session.target)} it pastes into changed to '{title}'."
         if self._copies_from(session.picked, live, self.own_windows()):  # maybe a switch to another tab
             stopped = f"{stopped} {core.TAB_HIDDEN}"
-        self.stop_watch(stopped)
+        self.stop_watch(stopped, unexpected=True)
         return None
 
     def _watch_grab(self, session):
@@ -1174,7 +1363,8 @@ class App:
         (its title may change as its app works). Raises as grab_picked does, and
         core.WindowNotDrawn("closed") once that window is gone."""
         if session.box is not None:
-            return plat.grab(session.box)
+            with self.watch_orb.hidden(session.box):
+                return plat.grab(session.box)
         live = plat.window_info(session.source["id"])
         if live is None or not core.same_window_kind(live, session.source):
             raise core.WindowNotDrawn("closed")
@@ -1223,9 +1413,12 @@ class App:
         the area."""
         if session.picked.kind == "screen" and self._on_screen(window, session.box):
             return TARGET_ON_SCREEN
-        mine = self.own_windows()
+        watch_ids = {plat.tk_window_id(w) for w in self.watch_orb.orb_windows() if w.winfo_exists()}
+        mine = self.own_windows() - watch_ids
         for point in core.box_points(session.box):
             under = plat.window_at(*point)
+            if under is not None and under["id"] in watch_ids:
+                under = self._window_under(point, watch_ids)
             if under is None:
                 continue
             if under["id"] == window["id"]:
@@ -1253,13 +1446,14 @@ class App:
             self._watch_show(session)
             if session.sent >= session.max_sends:
                 n = session.sent
-                self.stop_watch(f"Stopped watching after {n} send{'' if n == 1 else 's'}. Start it again to keep going.")
+                self.stop_watch(f"Stopped watching after {n} send{'' if n == 1 else 's'}. Start it again to keep going.",
+                                unexpected=True)
                 return
             self._watch_later(session, WATCH_SETTLE_MS, self._watch_rebase)
             return
         session.failures += 1
         if session.failures >= 3:
-            self.stop_watch(f"Stopped watching after 3 tries: {self.status.get()}")
+            self.stop_watch(f"Stopped watching after 3 tries: {self.status.get()}", unexpected=True)
             return
         self._watch_later(session, session.interval * 1000, self._watch_look)
 
@@ -1276,7 +1470,7 @@ class App:
             try:
                 thumb = core.thumbnail(self._watch_grab(session))
             except core.PermissionNeeded as reason:
-                self.stop_watch(f"Stopped watching: {reason}")
+                self.stop_watch(f"Stopped watching: {reason}", unexpected=True)
                 return
             except (OSError, core.WindowNotDrawn):
                 return
@@ -1562,6 +1756,8 @@ class App:
             (self.get_update if action == "get_update" else self.check_now)(from_menu=True)
             return
         if action == "answer" and self.capture is None:  # stopping must work even mid-send
+            if self.shown is not None:
+                self._clear_shown(restore=False, bring_back=True)
             try:
                 self.toggle_answer(from_panel=from_panel)
             except Exception:
@@ -1578,6 +1774,8 @@ class App:
             self._answering_busy()
             return
         if action == "watch":  # stopping must work even mid-send
+            if self.shown is not None:
+                self._clear_shown(restore=False, bring_back=True)
             try:
                 self.toggle_watch()
             except Exception:
@@ -1586,6 +1784,8 @@ class App:
             return
         if self.picking or self.busy:
             return
+        if self.shown is not None and action != "show":
+            self._clear_shown(restore=False, bring_back=action in ("panel", "history"))
         try:
             {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
              "paste": lambda: self.paste(from_panel=from_panel), "panel": self.show_panel, "show": self.show_picks,
@@ -1614,8 +1814,11 @@ class App:
             self.show_panel("Answer it doesn't run while a watch is on. Stop watching first.")
             return
         self.orb.close()
+        self.watch_orb.close()
         self.answering = AnswerRun(self, WENT_WRONG, from_panel=from_panel)
         self.answer_button.set("Stop answering")
+        if getattr(self, "answer_btn", None) is not None:
+            self.answer_btn.set_kind("active_blue")
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows())
         self.answering.guarded(self.answering.start)
@@ -1639,6 +1842,7 @@ class App:
         self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get()),
                               prompt=bool(self.answer_prompt_var.get()),
                               type_like=type_like if type_like in core.TYPE_LIKE else "fast"))
+        self._refresh_panel()
 
     def open_answer_options(self):
         """The Answer it options window: what it asks, About me, Submit."""
@@ -1662,8 +1866,9 @@ class App:
         """Get this app's own windows (the window, the clip history, Advanced paste settings) and any
         flash still showing out of the way of what we copy or click; they come back when the action
         is done (_done)."""
-        self.reshow = False
-        self.rehide = []
+        self.reshow = self.shown_reshow
+        self.rehide = [w for w in self.shown_rehide if w.winfo_exists()]
+        self.shown_reshow, self.shown_rehide = False, []
         wait = FLASH_SETTLE_MS if self._clear_cards(rects) else 0  # a message card left on the area would be copied too
         if self.panel is not None and self.panel.state() == "normal" and (
                 rects is None or any(self._covers(rect) for rect in rects)):
@@ -1698,17 +1903,29 @@ class App:
         """Take down the flash on screen (only if it is still handle, when given); True if there was one."""
         if self.flashing is None or (handle is not None and handle != self.flashing):
             return False
+        for timer in self.flash_timers:
+            try:
+                self.root.after_cancel(timer)
+            except tk.TclError:
+                pass
+        self.flash_timers.clear()
         plat.unflash(self.flashing)
         self.flashing = None
         return True
 
     def _clear_cards(self, rects=None):
         """Before a picture of rects (any of them; None: the whole screen), take down this app's
-        cards that would be in it: the flash, and a note by the menu if its corner overlaps.
-        True if one was up (wait FLASH_SETTLE_MS before the picture)."""
+        cards that would be in it: the flash, show-what's-picked, a finished orb, and a note by the
+        menu if its corner overlaps. True if one was up (wait FLASH_SETTLE_MS before the picture)."""
         flash = self._clear_flash()
+        if self.shown is not None:
+            self._clear_shown(restore=False, bring_back=True)
+            flash = True
         if self.orb.visible() and self.orb.state != "working":
             self.orb.close()
+            flash = True
+        if self.watch_orb.visible() and self.watch_orb.state not in ("watching", "paused"):
+            self.watch_orb.close()
             flash = True
         if self.note is None:
             return flash
@@ -1825,6 +2042,16 @@ class App:
         self.save(spot={"x": point[0], "y": point[1]}, target=target)
         return target
 
+    @staticmethod
+    def _pill_image(root, width, height, radius, fill, outline=None, outline_width=1):
+        """Rounded rectangle PhotoImage drawn at 4x scale for smooth edges."""
+        big = 4
+        img = Image.new("RGBA", (width * big, height * big), (0, 0, 0, 0))
+        ImageDraw.Draw(img).rounded_rectangle(
+            (0, 0, width * big - 1, height * big - 1), radius=radius * big,
+            fill=fill, outline=outline, width=outline_width * big if outline else 0)
+        return ImageTk.PhotoImage(img.resize((width, height), Image.LANCZOS), master=root)
+
     def overlay(self, mode, hint, chosen):
         """Freeze the screen; mode 'box' picks what to copy, 'point' takes a click. One window covers
         each of plat.overlay_screens() (all monitors at once on Windows, each display on a Mac). In
@@ -1834,30 +2061,96 @@ class App:
         'box' mode and the point in 'point' mode, or None when cancelled; crop(rect) is rect cut
         from the frozen screen, or None when the screen couldn't be frozen."""
         self.picking = True
+        px = self.px
         frozen = plat.permissions()["screen"]
         # listed before the overlay is up, or the overlay would be the window under the mouse
         mine = self.own_windows()
-        windows = [w for w in plat.windows_front_to_back() if w["id"] not in mine] if mode == "box" else []
+        windows = [w for w in plat.windows_front_to_back() if w["id"] not in mine]
+        monitors = plat.monitors() or [(*plat.virtual_screen()[:2],
+                                        plat.virtual_screen()[0] + plat.virtual_screen()[2],
+                                        plat.virtual_screen()[1] + plat.virtual_screen()[3])]
+        previous_target = self.saved_spot()[1] if mode == "point" else None
+        source_win_id = None
+        prev_pick_rect = None
+        prev_spot = None
+        if mode == "box":
+            prev_pick_rect = self.picked_now().rect
+        else:
+            prev_spot = self.current_spot()[0]
+            picked_src = self.picked_now()
+            if picked_src.kind == "window" and picked_src.window:
+                source_win_id = picked_src.window.get("id")
+            elif picked_src.kind == "area" and picked_src.rect:
+                pr = picked_src.rect
+                under_src = self._window_under(((pr[0] + pr[2]) // 2, (pr[1] + pr[3]) // 2), mine)
+                source_win_id = under_src.get("id") if under_src else None
         self.front = plat.remember_front()
-        hint_x, hint_y = plat.primary_size()[0] // 2, plat.ui["hint_y"]
-        start, state, info, tops, outlines = {}, {"done": False, "hovered": None}, {}, [], {}
-        red = "#ff2d55"
+        start, state, info, tops, outlines = {}, {"done": False, "hovered": None, "hid_prev": False}, {}, [], {}
+        point_ui, drag_ui, overlay_images, cutout_items = {}, {}, [], {}
+        pending_cutout, cutout_jobs, last_cutout = {}, {}, {}
+        red, blue = ui.RED_ON_INK, ui.BLUE_ON_INK
         self.overlay_tops = tops
 
         def crop(box):
-            for (left, top_, width, height, scale), shot in info.values():
+            for (left, top_, width, height, scale), shot, _seen in info.values():
                 if left <= box[0] < left + width and top_ <= box[1] < top_ + height:
                     if shot is None:
                         return None
                     return shot.crop(tuple(round((v - o) * scale) for v, o in zip(box, (left, top_, left, top_))))
             return None
 
+        def apply_cutout(canvas):
+            cutout_jobs.pop(canvas, None)
+            if state["done"] or not canvas.winfo_exists():
+                return
+            rect = pending_cutout.pop(canvas, None)
+            if rect == last_cutout.get(canvas):
+                return
+            last_cutout[canvas] = rect
+            item, _ref = cutout_items.get(canvas, (None, None))
+            if item is None:
+                return
+            if rect is None:
+                canvas.itemconfigure(item, state="hidden")
+                return
+            (left, top_, width, height, _scale), _shot, seen = info[canvas]
+            if seen is None:
+                return
+            x0 = max(0, min(width, rect[0] - left))
+            y0 = max(0, min(height, rect[1] - top_))
+            x1 = max(0, min(width, rect[2] - left))
+            y1 = max(0, min(height, rect[3] - top_))
+            if x1 <= x0 or y1 <= y0:
+                canvas.itemconfigure(item, state="hidden")
+                return
+            photo = ImageTk.PhotoImage(seen.crop((x0, y0, x1, y1)), master=self.root)
+            cutout_items[canvas] = (item, photo)
+            canvas.coords(item, x0, y0)
+            canvas.itemconfigure(item, image=photo, state="normal")
+
+        def schedule_cutout(canvas, rect=None):
+            if canvas not in cutout_items:
+                return
+            if rect == last_cutout.get(canvas) and canvas not in pending_cutout:
+                return
+            pending_cutout[canvas] = rect
+            if canvas not in cutout_jobs:
+                cutout_jobs[canvas] = canvas.after_idle(lambda c=canvas: apply_cutout(c))
+
         def finish(result):
             if state["done"]:
                 return
             state["done"] = True
+            for c, job in list(cutout_jobs.items()):
+                try:
+                    c.after_cancel(job)
+                except tk.TclError:
+                    pass
+            cutout_jobs.clear()
             for top in tops:
                 top.destroy()
+            overlay_images.clear()
+            cutout_items.clear()
             self.overlay_tops = []
             self.canvas = None
             if not self.reshow:
@@ -1875,50 +2168,189 @@ class App:
             width, height = info[canvas][0][2:4]
             return min(max(event.x, 0), width - 1 + edge), min(max(event.y, 0), height - 1 + edge)
 
-        def press_(event, canvas, rect, origin):
+        def press_(event, canvas, rect, halo, origin):
             if theirs(event):
                 return
             start.clear()
-            start.update(x=event.x, y=event.y, canvas=canvas, rect=rect, origin=origin)
+            start.update(x=event.x, y=event.y, canvas=canvas, rect=rect, halo=halo, origin=origin)
             if mode == "box":
                 canvas.coords(rect, event.x, event.y, event.x, event.y)
+                canvas.coords(halo, event.x, event.y, event.x, event.y)
+                canvas.itemconfigure(rect, state="normal")
+                canvas.itemconfigure(halo, state="normal")
+
+        def clamp_badge(bx, by, bw, bh, mon_local):
+            ml, mt, mr, mb = mon_local
+            return max(ml + px(6), min(bx, mr - bw - px(6))), max(mt + px(6), min(by, mb - bh - px(6)))
 
         def hover(canvas, x=None, y=None):
-            """Outline the window under (x, y) on canvas and name it; take every outline down when
-            x is None."""
-            left, top_ = info[canvas][0][:2]
-            window = core.window_under(windows, x + left, y + top_) if x is not None else None
-            key = (canvas, window["id"]) if window else None
+            """Outline the window or monitor under (x, y) on canvas and name it; take every outline
+            down when x is None."""
+            left, top_, width, height, _scale = info[canvas][0]
+            if x is None:
+                if state["hovered"] is None:
+                    return
+                state["hovered"] = None
+                for each, items in outlines.items():
+                    for item in items:
+                        each.itemconfigure(item, state="hidden")
+                    schedule_cutout(each, None)
+                return
+            sx, sy = x + left, y + top_
+            window = core.window_under(windows, sx, sy)
+            mon = None if window else core.screen_under(monitors, sx, sy)
+            key = (canvas, "win", window["id"]) if window else ((canvas, "scr", mon) if mon else None)
             if key == state["hovered"]:
                 return
             state["hovered"] = key
             for each, items in outlines.items():
-                for item in items:
-                    each.itemconfigure(item, state="hidden")
-            if window is None:
-                return
+                if each is not canvas:
+                    for item in items:
+                        each.itemconfigure(item, state="hidden")
+                    schedule_cutout(each, None)
             frame, backing, label = outlines[canvas]
-            x0, y0, x1, y1 = (v - o for v, o in zip(window["rect"], (left, top_, left, top_)))
-            canvas.coords(frame, x0 + 2, y0 + 2, x1 - 2, y1 - 2)
-            canvas.itemconfigure(label, text=core.source_text({"kind": "window", "window": window}, None),
-                                 state="normal")
-            canvas.coords(label, max(x0, 0) + 14, max(y0, 0) + 12)
+            if window is None and mon is None:
+                for item in (frame, backing, label):
+                    canvas.itemconfigure(item, state="hidden")
+                schedule_cutout(canvas, None)
+                return
+            if window is not None:
+                x0, y0, x1, y1 = (v - o for v, o in zip(window["rect"], (left, top_, left, top_)))
+                inset = max(2, px(2))
+                canvas.coords(frame, x0 + inset, y0 + inset, x1 - inset, y1 - inset)
+                text = core.source_text({"kind": "window", "window": window}, None)
+                badge_fill = ui.RED
+                schedule_cutout(canvas, window["rect"])
+            else:
+                x0, y0, x1, y1 = (v - o for v, o in zip(mon, (left, top_, left, top_)))
+                inset = max(3, px(3))
+                canvas.coords(frame, x0 + inset, y0 + inset, x1 - inset, y1 - inset)
+                idx = [tuple(m) for m in monitors].index(mon) + 1
+                size = f"{mon[2] - mon[0]} × {mon[3] - mon[1]}"
+                text = f"Whole screen ({size}) · click or press S" if len(monitors) == 1 else f"Screen {idx} ({size}) · click or press S"
+                badge_fill = ui.INK
+                schedule_cutout(canvas, mon)
+            canvas.itemconfigure(label, text=text, state="normal")
+            canvas.coords(label, 0, 0)
             bx0, by0, bx1, by1 = canvas.bbox(label)
-            canvas.coords(backing, bx0 - 8, by0 - 4, bx1 + 8, by1 + 4)
+            pad_x, pad_y = px(8), px(4)
+            bw, bh = (bx1 - bx0) + 2 * pad_x, (by1 - by0) + 2 * pad_y
+            active_mon = mon or core.screen_under(monitors, sx, sy) or (left, top_, left + width, top_ + height)
+            mon_local = (active_mon[0] - left, active_mon[1] - top_, active_mon[2] - left, active_mon[3] - top_)
+            tx, ty = clamp_badge(max(x0, mon_local[0]) + px(14), max(y0, mon_local[1]) + px(12),
+                                 bw + 2 * pad_x, bh + 2 * pad_y, mon_local)
+            canvas.coords(label, tx, ty)
+            bx0, by0, bx1, by1 = canvas.bbox(label)
+            canvas.coords(backing, bx0 - pad_x, by0 - pad_y, bx1 + pad_x, by1 + pad_y)
+            canvas.itemconfigure(backing, fill=badge_fill, outline=red if window is None else "",
+                                 width=max(1, px(1)) if window is None else 0)
             for item in (frame, backing, label):
                 canvas.itemconfigure(item, state="normal")
                 canvas.tag_raise(item)
             canvas.tag_raise("hint")
 
+        point_cache = {}
+
+        def hover_point(canvas, x, y):
+            left, top_, width, height, _scale = info[canvas][0]
+            cx = min(max(x, 0), max(0, width - 1))
+            cy = min(max(y, 0), max(0, height - 1))
+            sx, sy = cx + left, cy + top_
+            window = core.window_under(windows, sx, sy)
+            mon = core.screen_under(monitors, sx, sy) or (left, top_, left + width, top_ + height)
+            for each, items in point_ui.items():
+                if each is not canvas:
+                    for item in items:
+                        each.itemconfigure(item, state="hidden")
+                    schedule_cutout(each, None)
+            p_frame, p_ring, p_h, p_v, p_bg, p_fg = point_ui[canvas]
+            win_id = window["id"] if window is not None else None
+            if window is not None:
+                x0, y0, x1, y1 = (v - o for v, o in zip(window["rect"], (left, top_, left, top_)))
+                inset = max(2, px(2))
+                canvas.coords(p_frame, x0 + inset, y0 + inset, x1 - inset, y1 - inset)
+                canvas.itemconfigure(p_frame, state="normal")
+                canvas.tag_raise(p_frame)
+                if state["hovered"] != (canvas, "pt", win_id):
+                    state["hovered"] = (canvas, "pt", win_id)
+                    schedule_cutout(canvas, window["rect"])
+            else:
+                canvas.itemconfigure(p_frame, state="hidden")
+                if state["hovered"] is not None:
+                    state["hovered"] = None
+                    schedule_cutout(canvas, None)
+            r = px(12)
+            canvas.coords(p_ring, x - r, y - r, x + r, y + r)
+            canvas.coords(p_h, x - r - px(6), y, x + r + px(6), y)
+            canvas.coords(p_v, x, y - r - px(6), x, y + r + px(6))
+            pad_x, pad_y = px(9), px(5)
+            cached = point_cache.get(canvas)
+            if cached is None or cached[0] != win_id:
+                tip, is_warn = core.spot_hover_hint(window, previous_target, source_win_id)
+                canvas.itemconfigure(p_fg, text=tip, fill="#ffbc66" if is_warn else ui.ON_INK, state="normal")
+                canvas.coords(p_fg, 0, 0)
+                tx0, ty0, tx1, ty1 = canvas.bbox(p_fg)
+                bw, bh = (tx1 - tx0) + 2 * pad_x, (ty1 - ty0) + 2 * pad_y
+                point_cache[canvas] = (win_id, bw, bh, is_warn)
+                canvas.itemconfigure(p_bg, outline="#ffbc66" if is_warn else blue, state="normal")
+            else:
+                _, bw, bh, _is_warn = cached
+            mon_local = (mon[0] - left, mon[1] - top_, mon[2] - left, mon[3] - top_)
+            bx = x + px(18) if x + px(18) + bw <= mon_local[2] - px(8) else x - px(18) - bw
+            by = y + px(18) if y + px(18) + bh <= mon_local[3] - px(8) else y - px(18) - bh
+            bx, by = clamp_badge(bx, by, bw, bh, mon_local)
+            canvas.coords(p_fg, bx + pad_x, by + pad_y)
+            canvas.coords(p_bg, bx, by, bx + bw, by + bh)
+            for item in (p_ring, p_h, p_v, p_bg, p_fg):
+                canvas.itemconfigure(item, state="normal")
+                canvas.tag_raise(item)
+            canvas.tag_raise("hint")
+
         def drag(event, canvas):
-            if theirs(event) or mode != "box":
+            if theirs(event):
+                return
+            if mode == "point":
+                hover_point(canvas, event.x, event.y)
                 return
             if start.get("canvas") is canvas:
                 end = inside(event, canvas, edge=1)
                 canvas.coords(start["rect"], start["x"], start["y"], *end)
-                if core.drag_box((start["x"], start["y"]), end, (0, 0)) is not None:
+                hx0, hx1 = sorted((start["x"], end[0]))
+                hy0, hy1 = sorted((start["y"], end[1]))
+                canvas.coords(start["halo"], hx0 - 1, hy0 - 1, hx1 + 1, hy1 + 1)
+                drag_rect = core.drag_box((start["x"], start["y"]), end, start["origin"])
+                if drag_rect is not None:
                     hover(canvas)  # an area is being dragged: no window outlined
-            elif windows and not start:
+                    if not state["hid_prev"]:
+                        canvas.itemconfigure("prev", state="hidden")
+                        state["hid_prev"] = True
+                    schedule_cutout(canvas, drag_rect)
+                    left, top_, width, height, _scale = info[canvas][0]
+                    cx = min(max(end[0], 0), max(0, width - 1)) + left
+                    cy = min(max(end[1], 0), max(0, height - 1)) + top_
+                    mon = core.screen_under(monitors, cx, cy) or (left, top_, left + width, top_ + height)
+                    mon_local = (mon[0] - left, mon[1] - top_, mon[2] - left, mon[3] - top_)
+                    s_bg, s_fg = drag_ui[canvas]
+                    canvas.itemconfigure(s_fg, text=core.drag_dimensions_text(drag_rect), state="normal")
+                    canvas.coords(s_fg, 0, 0)
+                    tx0, ty0, tx1, ty1 = canvas.bbox(s_fg)
+                    pad_x, pad_y = px(8), px(4)
+                    bw, bh = (tx1 - tx0) + 2 * pad_x, (ty1 - ty0) + 2 * pad_y
+                    bx = end[0] + px(10) if end[0] + px(10) + bw <= mon_local[2] - px(6) else end[0] - px(10) - bw
+                    by = end[1] + px(10) if end[1] + px(10) + bh <= mon_local[3] - px(6) else end[1] - px(10) - bh
+                    bx, by = clamp_badge(bx, by, bw, bh, mon_local)
+                    canvas.coords(s_fg, bx + pad_x, by + pad_y)
+                    canvas.coords(s_bg, bx, by, bx + bw, by + bh)
+                    for item in (start["halo"], start["rect"], s_bg, s_fg):
+                        canvas.itemconfigure(item, state="normal")
+                        canvas.tag_raise(item)
+                    canvas.tag_raise("hint")
+                else:
+                    schedule_cutout(canvas, None)
+                    for item in drag_ui[canvas]:
+                        canvas.itemconfigure(item, state="hidden")
+                    canvas.itemconfigure(start["halo"], state="hidden")
+            elif not start:
                 hover(canvas, event.x, event.y)
 
         def release(event, canvas):
@@ -1929,16 +2361,25 @@ class App:
                 x, y = inside(event, canvas)
                 finish((x + ox, y + oy))
                 return
-            box = core.drag_box((start["x"], start["y"]), inside(event, canvas, edge=1), (ox, oy))
+            end = inside(event, canvas, edge=1)
+            box = core.drag_box((start["x"], start["y"]), end, (ox, oy))
             if box is not None:
                 finish({"kind": "area", "rect": box})
                 return
             x, y = inside(event, canvas)
-            if max(abs(x - start["x"]), abs(y - start["y"])) >= 3:  # a drag too thin to be an area
-                finish(None)
+            if not core.picker_is_click((start["x"], start["y"]), (x, y), threshold=max(6, px(6))):
+                # An accidental thin drag stays in the picker instead of cancelling it.
+                canvas.itemconfigure(start["rect"], state="hidden")
+                canvas.itemconfigure(start["halo"], state="hidden")
+                for item in drag_ui[canvas]:
+                    canvas.itemconfigure(item, state="hidden")
+                canvas.itemconfigure("prev", state="normal")
+                state["hid_prev"] = False
+                start.clear()
+                hover(canvas, x, y)
                 return
             window = core.window_under(windows, x + ox, y + oy)
-            screen = None if window else core.screen_under(plat.monitors(), x + ox, y + oy)
+            screen = None if window else core.screen_under(monitors, x + ox, y + oy)
             if window is not None:
                 finish({"kind": "window", "window": window})
             elif screen is not None:
@@ -1949,7 +2390,7 @@ class App:
         def whole_screen(event):
             if theirs(event):
                 return
-            screen = core.screen_under(plat.monitors(), *plat.cursor())
+            screen = core.screen_under(monitors, *plat.cursor())
             if screen is not None:
                 finish({"kind": "screen", "rect": screen})
 
@@ -1971,30 +2412,62 @@ class App:
             canvas = tk.Canvas(top, width=width, height=height, highlightthickness=0, cursor="crosshair",
                                bg="black")
             canvas.pack()
-            info[canvas] = (screen, shot)
+            seen = None
             if shot is not None:  # on a Retina display the picture has more pixels than the window has points
                 seen = shot if shot.size == (width, height) else shot.resize((width, height), Image.Resampling.BILINEAR)
-                canvas.photo = ImageTk.PhotoImage(seen)
+                dimmed = ImageEnhance.Brightness(seen).enhance(0.68)
+                canvas.photo = ImageTk.PhotoImage(dimmed, master=self.root)
                 canvas.create_image(0, 0, image=canvas.photo, anchor="nw")
+                cutout_items[canvas] = (canvas.create_image(0, 0, anchor="nw", state="hidden"), None)
             else:
                 top.attributes("-alpha", 0.35)
-            hx, hy = hint_x - left, hint_y - top_y
-            if 0 <= hx < width and 0 <= hy < height:
-                label = canvas.create_text(hx, hy, fill="white", font=(plat.ui["font"], plat.ui["hint_size"]),
-                                           text=hint, tags="hint")
-                x0, y0, x1, y1 = canvas.bbox(label)
-                canvas.tag_lower(canvas.create_rectangle(x0 - 12, y0 - 6, x1 + 12, y1 + 6,
-                                                         fill="#222", outline="", tags="hint"), label)
+            info[canvas] = (screen, shot, seen)
+            if mode == "box" and prev_pick_rect and core.rects_overlap(
+                    prev_pick_rect, (left, top_y, left + width, top_y + height)):
+                px0, py0, px1, py1 = (v - o for v, o in zip(prev_pick_rect, (left, top_y, left, top_y)))
+                canvas.create_rectangle(px0, py0, px1, py1, outline="#d4dbe5", width=max(1, px(1)),
+                                        dash=(6, 4), tags="prev")
+            elif mode == "point" and prev_spot and core.on_monitors(prev_spot, [(left, top_y, left + width, top_y + height)]):
+                sx0, sy0 = prev_spot[0] - left, prev_spot[1] - top_y
+                pr = px(14)
+                canvas.create_oval(sx0 - pr, sy0 - pr, sx0 + pr, sy0 + pr, outline=blue,
+                                   width=max(1, px(2)), dash=(4, 4), tags="prev")
+            for ml, mt, mr, mb in monitors:
+                hx, hy = (ml + mr) // 2 - left, mt + px(plat.ui["hint_y"]) - top_y
+                if 0 <= hx < width and 0 <= hy < height:
+                    label = canvas.create_text(hx, hy, fill=ui.ON_INK,
+                                               font=(plat.ui["font"], plat.ui["hint_size"]), text=hint, tags="hint")
+                    x0, y0, x1, y1 = canvas.bbox(label)
+                    pw, ph = (x1 - x0) + px(28), (y1 - y0) + px(14)
+                    pill = self._pill_image(self.root, pw, ph, ph // 2, ui.INK, ui.SCREEN_EDGE, max(1, px(1)))
+                    overlay_images.append(pill)
+                    canvas.tag_lower(canvas.create_image(hx, hy, image=pill, anchor="center", tags="hint"), label)
             if mode == "box":
                 outlines[canvas] = (
-                    canvas.create_rectangle(0, 0, 0, 0, outline=red, width=3, state="hidden"),
-                    canvas.create_rectangle(0, 0, 0, 0, fill=red, outline="", state="hidden"),
-                    canvas.create_text(0, 0, fill="white", anchor="nw", state="hidden",
+                    canvas.create_rectangle(0, 0, 0, 0, outline=red, width=max(2, px(3)), state="hidden"),
+                    canvas.create_rectangle(0, 0, 0, 0, fill=ui.RED, outline="", state="hidden"),
+                    canvas.create_text(0, 0, fill=ui.ON_INK, anchor="nw", state="hidden",
                                        font=(plat.ui["font"], plat.ui["tag_size"], "bold")))
+                drag_ui[canvas] = (
+                    canvas.create_rectangle(0, 0, 0, 0, fill=ui.INK, outline=ui.SCREEN_EDGE,
+                                            width=max(1, px(1)), state="hidden"),
+                    canvas.create_text(0, 0, fill=ui.ON_INK, anchor="nw", state="hidden",
+                                       font=(plat.ui["font"], plat.ui["small_size"], "bold")))
                 for key in ("<KeyPress-s>", "<KeyPress-S>"):
                     top.bind(key, whole_screen)
-            rect = canvas.create_rectangle(0, 0, 0, 0, outline=red, width=2)
-            canvas.bind("<ButtonPress-1>", lambda e, c=canvas, r=rect, o=(left, top_y): press_(e, c, r, o))
+            else:
+                point_ui[canvas] = (
+                    canvas.create_rectangle(0, 0, 0, 0, outline=blue, width=max(2, px(3)), state="hidden"),
+                    canvas.create_oval(0, 0, 0, 0, outline=blue, width=max(2, px(2)), state="hidden"),
+                    canvas.create_line(0, 0, 0, 0, fill=blue, width=max(1, px(2)), state="hidden"),
+                    canvas.create_line(0, 0, 0, 0, fill=blue, width=max(1, px(2)), state="hidden"),
+                    canvas.create_rectangle(0, 0, 0, 0, fill=ui.INK, outline=blue,
+                                            width=max(1, px(1)), state="hidden"),
+                    canvas.create_text(0, 0, fill=ui.ON_INK, anchor="nw", state="hidden",
+                                       font=(plat.ui["font"], plat.ui["small_size"], "bold")))
+            halo = canvas.create_rectangle(0, 0, 0, 0, outline=ui.INK, width=max(1, px(1)), state="hidden")
+            rect = canvas.create_rectangle(0, 0, 0, 0, outline=red, width=max(2, px(2)), state="hidden")
+            canvas.bind("<ButtonPress-1>", lambda e, c=canvas, r=rect, h=halo, o=(left, top_y): press_(e, c, r, h, o))
             canvas.bind("<Motion>", lambda e, c=canvas: drag(e, c))
             canvas.bind("<ButtonRelease-1>", lambda e, c=canvas: release(e, c))
             for button in plat.ui["cancel_buttons"]:
@@ -2202,6 +2675,8 @@ class App:
                 self._paste_end(job, f"Didn't paste: the {'window' if job.picked.kind == 'window' else 'screen'} "
                                      "couldn't be copied just now.", alert=True)
                 return
+            if job.session is None and job.on_done is None and job.picked.rect is not None:
+                self.flash(job.picked.rect)
         job.pasted_image = job.image
         width = job.options["max_width"]
         if width and job.image.width > width:  # the history keeps the whole picture
@@ -2314,6 +2789,13 @@ class App:
             self._paste_end(job, core.not_open_message(job.target), alert=True)
             return False
         job.front_before = plat.foreground_window()
+        if (job.session is not None and job.box is not None and self.watch_orb.top is not None
+                and self.watch_orb.at is not None and not self.watch_orb.see_through
+                and core.rects_overlap(self.watch_orb.at, job.box)):
+            self.watch_orb.see_through = True
+            plat.overlay_visible(self.watch_orb.top, False)
+            time.sleep(0.08)
+            job.hid_watch_orb = True
         if job.session is not None and job.box is not None:
             job.area_top = self._area_top(job.box, exclude={window["id"], *mine})
         if not plat.activate(window):
@@ -2327,6 +2809,12 @@ class App:
             self._paste_end(job, f"Didn't paste: the paste spot in {core.window_words(window)} is off the screen. "
                                  "Move the window back, or pick the spot again.", alert=True)
             return False
+        if (clicks and self.watch_orb.top is not None and self.watch_orb.at is not None
+                and not self.watch_orb.see_through and core.on_monitors(point, [self.watch_orb.at])):
+            self.watch_orb.see_through = True
+            plat.overlay_visible(self.watch_orb.top, False)
+            time.sleep(0.08)
+            job.hid_watch_orb = True
         under = plat.window_at(*point) if clicks else window
         if under is None or under["id"] != window["id"]:
             self.trace.update(covered_by=under and under["id"], own=sorted(self.own_windows()),
@@ -2338,16 +2826,16 @@ class App:
         return True
 
     def side_windows(self):
-        """This app's windows beside the main one (history, Advanced, Answer it options), whether
-        open or not: what a paste or an answer puts out of the way, and never pastes into."""
+        """This app's windows beside the main one (history, preview, Advanced, Answer it options),
+        whether open or not: what a paste or an answer puts out of the way, and never pastes into."""
         options = self.answer_options.win if self.answer_options is not None else None
-        return [win for win in (self.history_win, self.advanced_win, options) if win is not None]
+        return [win for win in (self.history_win, self.preview_win, self.advanced_win, options) if win is not None]
 
     def own_windows(self):
         """Ids of this app's own windows, which a paste never goes to."""
         box = self.answering.box.top if self.answering is not None and self.answering.box is not None else None
         mine = [self.panel, self.capture, *self.side_windows(), *self.overlay_tops, *self.shown_tops,
-                self.orb.top, self.frame.top, box]
+                *self.orb.orb_windows(), *self.watch_orb.orb_windows(), self.frame.top, box]
         return {plat.tk_window_id(w) for w in mine if w is not None and w.winfo_exists()}
 
     def current_spot(self):
@@ -2480,6 +2968,10 @@ class App:
         except Exception:
             log.error(traceback.format_exc())
         finally:
+            if getattr(job, "hid_watch_orb", False):
+                self.watch_orb.see_through = False
+                if self.watch_orb.top is not None:
+                    plat.overlay_visible(self.watch_orb.top, True)
             if self.job is job:
                 self.job = None
             if job.session is not None:
@@ -2544,6 +3036,9 @@ class App:
 
     def show_picks(self, seconds=4):
         """Outline what it copies and ring the paste spot, so the user can see what's picked."""
+        if self.shown is not None:
+            self._clear_shown(restore=True)
+            return
         picked = self.picked_now()
         spot, target = self.current_spot()
         if picked.rect is None and spot is None:
@@ -2552,19 +3047,53 @@ class App:
         self.busy = True
         rects = [picked.rect] if picked.rect else []
         if spot:
-            rects.append(core.ring(spot, 40))
+            rects.append(core.ring(spot, self.px(40)))
         self._hide_panel_then(lambda: self._draw_picks(picked, spot, target, seconds), rects=rects)
 
+    def _clear_shown(self, restore=False, bring_back=False):
+        """Take down the Show what's picked overlay; if restore, finish the action and return panel."""
+        if self.shown_timer is not None:
+            try:
+                self.root.after_cancel(self.shown_timer)
+            except tk.TclError:
+                pass
+            self.shown_timer = None
+        sr, sh = self.shown_reshow, list(self.shown_rehide)
+        if restore or bring_back:
+            self.shown_reshow, self.shown_rehide = False, []
+        if self.shown is None and not self.shown_tops:
+            return
+        tops, self.shown, self.shown_tops = list(self.shown_tops), None, []
+        for top in tops:
+            if top.winfo_exists():
+                top.destroy()
+        if restore:
+            self.reshow = self.reshow or sr
+            for win in sh:
+                if win not in self.rehide:
+                    self.rehide.append(win)
+            if not self.reshow:
+                plat.return_front(self.front)
+            self._done(self.shown_status)
+        elif bring_back:
+            for win in sh:
+                if win.winfo_exists():
+                    win.deiconify()
+            if sr and self.panel is not None and self.panel.winfo_exists():
+                self.panel.deiconify()
+
     def _draw_picks(self, picked, spot, target, seconds):
+        px = self.px
         red, blue = ui.RED, ui.BLUE
         box, monitors = picked.rect, plat.monitors()
         words = {"area": "Copies from here", "window": "Copies this window", "screen": "Copies this screen"}[picked.kind]
         self.front = plat.remember_front()
+        pad_x, pad_y = px(8), px(4)
         tops = []
         for screen in plat.overlay_screens():
             vx, vy, vw, vh, _scale = screen
             top = tk.Toplevel(self.root)
-            key = plat.overlay_window(top, "show")  # this color is see-through and click-through
+            key = plat.overlay_window(top, "show")  # see-through, non-activating, and click-through
             top.geometry(f"{vw}x{vh}+{vx}+{vy}")
             canvas = tk.Canvas(top, width=vw, height=vh, bg=key, highlightthickness=0)
             canvas.pack()
@@ -2573,53 +3102,85 @@ class App:
                 label = canvas.create_text(x, y, text=text, fill="white", anchor=anchor,
                                            font=(plat.ui["font"], plat.ui["tag_size"], "bold"))
                 x0, y0, x1, y1 = canvas.bbox(label)
-                canvas.tag_lower(canvas.create_rectangle(x0 - 8, y0 - 4, x1 + 8, y1 + 4, fill=color, outline=""),
-                                 label)
+                canvas.tag_lower(canvas.create_rectangle(x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y,
+                                                         fill=color, outline=""), label)
 
             if box and core.rects_overlap(box, (vx, vy, vx + vw, vy + vh)):
                 x0, y0, x1, y1 = core.outline_box(box, monitors)
-                canvas.create_rectangle(x0 - vx, y0 - vy, x1 - vx, y1 - vy, outline=red, width=4)
+                canvas.create_rectangle(x0 - vx, y0 - vy, x1 - vx, y1 - vy, outline=red, width=max(2, px(4)))
                 x, y, anchor = core.tag_spot(box, monitors)
                 tag(x - vx, y - vy, words, red, anchor)
-            if spot:
+            if spot and core.rects_overlap(core.ring(spot, px(40)), (vx, vy, vx + vw, vy + vh)):
                 x, y = spot[0] - vx, spot[1] - vy
-                canvas.create_oval(x - 20, y - 20, x + 20, y + 20, outline=blue, width=4)
-                canvas.create_line(x - 32, y, x - 8, y, fill=blue, width=3)
-                canvas.create_line(x + 8, y, x + 32, y, fill=blue, width=3)
-                canvas.create_line(x, y - 32, x, y - 8, fill=blue, width=3)
-                canvas.create_line(x, y + 8, x, y + 32, fill=blue, width=3)
-                right_side = x + 460 < vw
-                tag(x + 28 if right_side else x - 28, y - 28, f"Pastes here: {core.window_words(target)}", blue,
-                    "sw" if right_side else "se")
+                r_ring, r_in, r_out = px(20), px(8), px(32)
+                w_ring, w_arm = max(2, px(4)), max(2, px(3))
+                canvas.create_oval(x - r_ring, y - r_ring, x + r_ring, y + r_ring, outline=blue, width=w_ring)
+                canvas.create_line(x - r_out, y, x - r_in, y, fill=blue, width=w_arm)
+                canvas.create_line(x + r_in, y, x + r_out, y, fill=blue, width=w_arm)
+                canvas.create_line(x, y - r_out, x, y - r_in, fill=blue, width=w_arm)
+                canvas.create_line(x, y + r_in, x, y + r_out, fill=blue, width=w_arm)
+                spot_text = f"Pastes here: {core.window_words(target)}"
+                probe = canvas.create_text(0, 0, text=spot_text, fill="white", anchor="nw",
+                                           font=(plat.ui["font"], plat.ui["tag_size"], "bold"))
+                bx0, by0, bx1, by1 = canvas.bbox(probe)
+                canvas.delete(probe)
+                mon = core.screen_under(monitors, *spot) or (vx, vy, vx + vw, vy + vh)
+                tx, ty, anchor = core.spot_tag_placement(
+                    spot, mon, (bx1 - bx0) + 2 * pad_x, (by1 - by0) + 2 * pad_y,
+                    offset=px(28), margin=px(12))
+                tag(tx - vx, ty - vy, spot_text, blue, anchor)
             plat.overlay_shown(top, screen, "show")
             tops.append((top, canvas))
         first = tops[0][0]
         self.shown, self.shown_tops = first, [top for top, _canvas in tops]
-
-        def close(_event=None):
-            if self.shown is first:
-                self.shown, self.shown_tops = None, []
-                for top, _canvas in tops:
-                    top.destroy()
-                if not self.reshow:
-                    plat.return_front(self.front)
-                self._done(f"Blue ring: pastes there. {picked.why[:1].upper()}{picked.why[1:]}" if picked.why
-                           else "Red box: copies from there. Blue ring: pastes there.")
-
+        self.shown_reshow, self.shown_rehide = self.reshow, list(self.rehide)
+        self.reshow, self.rehide = False, []
+        self.shown_status = (f"Blue ring: pastes there. {picked.why[:1].upper()}{picked.why[1:]}" if picked.why
+                             else "Red box: copies from there. Blue ring: pastes there.")
+        self.busy = False  # click-through and non-blocking: hotkeys work immediately while shown
         for top, canvas in tops:
-            canvas.bind("<Button-1>", close)
-            top.bind("<Escape>", close)
-        self.root.after(int(seconds * 1000), close)
+            canvas.bind("<Button-1>", lambda _e: self._clear_shown(restore=True))
+            top.bind("<Escape>", lambda _e: self._clear_shown(restore=True))
+        self.shown_timer = self.root.after(int(seconds * 1000), lambda: self._clear_shown(restore=True))
 
     def flash(self, box, text=None):
-        """A quick white flash over the copied area, or a short message on it, that never takes focus."""
+        """A quick white flash with a red border over the copied area, or a short dark card on it,
+        that never takes focus."""
         self._clear_flash()
         handle = plat.flash(box, text)
         self.last_flash, self.last_flash_text, self.flashing = handle, text, handle
         if handle:
-            self.root.after(180 if text is None else 1600, lambda: self._clear_flash(handle))
+            if text is None and not plat.reduce_motion():
+                self.flash_timers.append(self.root.after(110, lambda h=handle: self.flashing == h and plat.flash_alpha(h, 0.55)))
+                self.flash_timers.append(self.root.after(160, lambda h=handle: self.flashing == h and plat.flash_alpha(h, 0.22)))
+                self.flash_timers.append(self.root.after(210, lambda h=handle: self._clear_flash(h)))
+            else:
+                self.flash_timers.append(self.root.after(180 if text is None else 1600, lambda h=handle: self._clear_flash(h)))
 
     # -- the window --
+
+    def _sync_status(self):
+        """Keep every status strip's text, muted/bright foreground, and semantic dot in sync."""
+        text = self.status.get()
+        tone = core.status_tone(text, self.watching)
+        self.status_shown.set(text if text.strip() else "Ready")
+        fg = ui.DIM_ON_INK if tone == "idle" else ui.ON_INK
+        dot_fg = {"watch": ui.LAMP_ON, "ok": ui.LAMP_ON, "warn": "#ffbc66", "error": ui.RED_ON_INK}.get(tone)
+        alive = []
+        for lamp, label in self.status_strips:
+            try:
+                if not label.winfo_exists():
+                    continue
+            except tk.TclError:
+                continue
+            alive.append((lamp, label))
+            label.configure(fg=fg)
+            if dot_fg:
+                lamp.configure(bg=dot_fg)
+                lamp.pack(side="left", padx=(0, self.px(10)), before=label)
+            else:
+                lamp.pack_forget()
+        self.status_strips = alive
 
     def _close_panel(self):
         """A deliberate close supersedes any automatic return, including a mid-run reopen."""
@@ -2632,6 +3193,13 @@ class App:
 
     def show_panel(self, status=None):
         self.orb.cancel_handback()
+        if self.watch_orb.visible() and self.watch_orb.state == "stopped":
+            self.watch_orb.close()
+        self.shown_reshow = False
+        rehide, self.shown_rehide = self.shown_rehide, []
+        for win in rehide:
+            if win.winfo_exists():
+                win.deiconify()
         if self.answering is not None:
             self.answering.panel_closed = False
         if status is not None:
@@ -2648,17 +3216,28 @@ class App:
         if self.panel is None:
             return
         box = self.saved_box()
-        source, monitors = self.settings()["source"], plat.monitors()
-        spot, target = self.saved_spot()
+        settings = self.settings()
+        source, monitors = settings["source"], plat.monitors()
+        live_spot, target = self.current_spot()
         self.area_text.set(core.source_text(source, box, monitors))
-        self.spot_text.set(core.spot_text(spot, target))
+        self.spot_text.set(core.spot_text(live_spot, target))
         self._show_paste()
-        self.map_picks = (core.source_rect(source, box, monitors), spot)
+        src_rect = core.source_rect(source, box, monitors)
+        if source["kind"] == "window":
+            live_src = plat.find_window(source["window"], exclude=self.own_windows())
+            if live_src and live_src.get("rect"):
+                src_rect = tuple(live_src["rect"])
+        self.map_picks = (src_rect, live_spot)
         self._draw_map()
-        if self.watching:
-            self.lamp.pack(side="left", padx=(0, self.px(10)), before=self.status_label)
-        else:
-            self.lamp.pack_forget()
+        if getattr(self, "watch_btn", None) is not None and self.watch_btn.winfo_exists():
+            self.watch_btn.set_kind("active_green" if self.watching else "plain")
+        if getattr(self, "answer_btn", None) is not None and self.answer_btn.winfo_exists():
+            self.answer_btn.set_kind("active_blue" if self.answering is not None else "plain")
+        ans = settings["answer"]
+        backend_label = {"auto": "Auto", "claude": "Claude", "codex": "Codex", "chat": "Chat window"}.get(
+            ans.get("backend"), "Auto")
+        self.answer_summary_var.set(core.answer_summary(ans, backend_label))
+        self._sync_status()
         self.watch_lamp.configure(bg=ui.GREEN if self.watching else ui.RULE)
         if self.keys_text.get() and self.keys_text.get() != self.status.get():  # once the status moves on
             self.keys_label.grid()
@@ -2812,6 +3391,7 @@ class App:
         p.title(APP_NAME)
         p.resizable(False, False)
         p.protocol("WM_DELETE_WINDOW", self._close_panel)
+        p.bind("<Escape>", lambda _e: self._clear_shown(restore=True) if self.shown is not None else None)
         p.grid_columnconfigure(0, weight=1)
         wrap, edge = px(560), px(18)
         band = tk.Frame(p, bg=ui.INK, padx=edge)
@@ -2848,9 +3428,11 @@ class App:
         look.words(inside, textvariable=self.keys_text, fg=ui.WARN, bg=ui.FIELD, wrap=wrap - px(30)).pack(side="left")
         strip = tk.Frame(p, bg=ui.INK, padx=edge, pady=px(9))
         strip.grid(row=6, column=0, sticky="we")
-        self.lamp = tk.Frame(strip, bg=ui.LAMP_ON, width=px(8), height=px(8))  # lit, and there, only while watching
-        self.status_label = look.words(strip, textvariable=self.status, fg=ui.ON_INK, bg=ui.INK, wrap=wrap - px(18))
+        self.lamp = tk.Frame(strip, bg=ui.LAMP_ON, width=px(8), height=px(8))
+        self.status_label = look.words(strip, textvariable=self.status_shown, fg=ui.DIM_ON_INK, bg=ui.INK,
+                                       wrap=wrap - px(18))
         self.status_label.pack(side="left")
+        self.status_strips.append((self.lamp, self.status_label))
         self.panel = p
         self._refresh_panel()  # the real words first, so the window is measured as it will be
         p.update_idletasks()
@@ -2867,9 +3449,13 @@ class App:
         height = max(canvas.winfo_height(), int(canvas["height"]))
         found = core.screen_map(plat.monitors(), width - px(16), height - px(16), *self.map_picks)
         left, top = (width - found["size"][0]) // 2, (height - found["size"][1]) // 2
-        for x0, y0, x1, y1 in found["screens"]:
+        multi = len(found["screens"]) > 1
+        for idx, (x0, y0, x1, y1) in enumerate(found["screens"], start=1):
             canvas.create_rectangle(left + x0, top + y0, left + x1 - 1, top + y1 - 1, fill=ui.SCREEN,
                                     outline=ui.SCREEN_EDGE)
+            if multi and (x1 - x0) >= px(20) and (y1 - y0) >= px(18):
+                canvas.create_text(left + x0 + px(4), top + y0 + px(3), text=str(idx), anchor="nw",
+                                   fill="#8c939e", font=(plat.ui["font"], max(7, plat.ui["small_size"] - 1)))
         line = max(1, px(2))
         if found["box"]:
             x0, y0, x1, y1 = found["box"]
@@ -2904,9 +3490,15 @@ class App:
         picture.grid(row=0, column=2, rowspan=3, sticky="nse", padx=(gap, 0), pady=(px(5), 0))
         ui.Button(picture, look, text="Show what's picked", command=lambda: self.run("show")).pack(
             side="bottom", fill="x", pady=(px(8), 0))
-        self.map_canvas = tk.Canvas(picture, width=side, height=px(96), bg=ui.INK, highlightthickness=0, bd=0)
-        self.map_canvas.pack(side="top", fill="both", expand=True)
+        self.map_frame = tk.Frame(picture, bg=ui.INK, padx=max(1, px(1)), pady=max(1, px(1)))
+        self.map_frame.pack(side="top", fill="both", expand=True)
+        self.map_canvas = tk.Canvas(self.map_frame, width=side, height=px(96), bg=ui.INK,
+                                    highlightthickness=0, bd=0, cursor="hand2")
+        self.map_canvas.pack(fill="both", expand=True)
         self.map_canvas.bind("<Configure>", self._draw_map)
+        self.map_canvas.bind("<Button-1>", lambda _e: self.run("show"))
+        self.map_canvas.bind("<Enter>", lambda _e: self.map_frame.configure(bg=ui.BLUE_ON_INK))
+        self.map_canvas.bind("<Leave>", lambda _e: self.map_frame.configure(bg=ui.INK))
 
         box, extras = look.box(f)  # the message and what each paste does, together
         box.grid(row=4, column=1, columnspan=2, sticky="we", pady=(px(16), 0))
@@ -2918,14 +3510,21 @@ class App:
             entry.bind(event, self.save_message)
         look.words(extras, kind="small", fg=ui.MUTED,
                    text="It goes in with the picture. {time} and {date} fill in when it's sent.").pack(anchor="w")
-        look.words(extras, text="EACH PASTE", kind="label", fg=ui.MUTED).pack(anchor="w", pady=(px(10), px(2)))
+        paste_head = tk.Frame(extras, bg=ui.FIELD)
+        paste_head.pack(fill="x", pady=(px(10), px(2)))
+        look.words(paste_head, text="EACH PASTE", kind="label", fg=ui.MUTED).pack(side="left")
+        adv_link = look.words(paste_head, text="Advanced...", kind="small", fg=ui.BLUE, cursor="hand2")
+        adv_link.pack(side="right")
+        self._bind_underline(adv_link)
+        adv_link.bind("<Button-1>", lambda _e: self.open_advanced())
         row = tk.Frame(extras, bg=ui.FIELD)
         row.pack(anchor="w")
         for kind in core.PASTE_KINDS:
             look.radio(row, core.KIND_NAMES[kind], self.kind_var, kind, self.save_kind).pack(
                 side="left", padx=(0, px(14)))
-        self.also_label = look.words(extras, textvariable=self.also_text, kind="small", fg=ui.MUTED,
-                                     wrap=wrap - px(60) - px(40))
+        self.also_label = look.words(extras, textvariable=self.also_text, kind="small", fg=ui.BLUE,
+                                     wrap=wrap - px(60) - px(40), cursor="hand2")
+        self.also_label.bind("<Button-1>", lambda _e: self.open_advanced())
         self.also_label.pack(anchor="w", pady=(px(3), 0))
 
         look.words(f, text="3", kind="step").grid(row=5, column=0, sticky="nw", padx=(0, px(14)), pady=(px(10), 0))
@@ -2936,23 +3535,27 @@ class App:
         more = tk.Frame(f, bg=ui.FACE)  # the rest of what it does, each with its shortcut
         more.grid(row=7, column=1, columnspan=2, sticky="we")
         names = core.ACTION_NAMES  # the same names the Shortcuts tab and the README give them
+        buttons = {}
         for column, (text, action) in enumerate(((names["again"], "again"), (names["text"], "text"),
                                                  (self.watch_button, "watch"), (self.answer_button, "answer"))):
             more.grid_columnconfigure(column, weight=1, uniform="more")
             name = {"text": text} if isinstance(text, str) else {"textvariable": text}
-            ui.Button(more, look, keys=self._keys(action), stack=True, command=lambda a=action: self.run(a, from_panel=True),
-                      **name).grid(row=0, column=column, sticky="we", padx=(px(8) if column else 0, 0))
+            btn = ui.Button(more, look, keys=self._keys(action), stack=True,
+                            command=lambda a=action: self.run(a, from_panel=True), **name)
+            btn.grid(row=0, column=column, sticky="we", padx=(px(8) if column else 0, 0))
+            buttons[action] = btn
+        self.watch_btn, self.answer_btn = buttons["watch"], buttons["answer"]
         self.watch_label = tk.Frame(f, bg=ui.FACE)
         self.watch_label.grid(row=8, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
         self.watch_lamp = tk.Frame(self.watch_label, bg=ui.RULE, width=px(8), height=px(8))
         self.watch_lamp.pack(side="left", padx=(px(2), px(8)))
         look.words(self.watch_label, textvariable=self.watch_text, wrap=wrap - px(60)).pack(side="left")
-        ui.Button(f, look, text="Answer it options...", small=True, command=self.open_answer_options).grid(
-            row=9, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
-        look.words(f, kind="small", fg=ui.MUTED, wrap=wrap - px(60),
-                   text="Answer it frames what you picked, asks Claude or Codex (or the chat window you picked), "
-                        "and fills the answer back in. Set your instruction or Submit in its options."
-                   ).grid(row=10, column=1, columnspan=2, sticky="w", pady=(px(4), 0))
+        ans_row = tk.Frame(f, bg=ui.FACE)
+        ans_row.grid(row=9, column=1, columnspan=2, sticky="we", pady=(px(8), 0))
+        look.words(ans_row, textvariable=self.answer_summary_var, kind="small", fg=ui.MUTED,
+                   wrap=wrap - px(210)).pack(side="left", anchor="w")
+        ui.Button(ans_row, look, text="Answer it options...", small=True,
+                  command=self.open_answer_options).pack(side="right")
 
     def _tab_shortcuts(self, f, wrap):
         px, look = self.px, self.look
@@ -2990,8 +3593,8 @@ class App:
         look.words(inside, textvariable=self.history_count, kind="value", wrap=look.box_wrap(wrap)).grid(
             row=0, column=0, sticky="w", pady=(0, px(4)))
         look.words(inside, wrap=look.box_wrap(wrap),
-                   text="Every copy, paste and watch send is kept here, so you can copy or paste it again. "
-                        "Copied text is kept with its picture.").grid(row=1, column=0, sticky="w")
+                   text="Every copy, paste and watch send is kept here. Click a recent clip to copy it, "
+                        "or open clip history to copy text, preview, or paste again.").grid(row=1, column=0, sticky="w")
         self.recent = tk.Frame(inside, bg=ui.FIELD, height=1)
         self.recent.grid(row=2, column=0, sticky="w", pady=(px(12), 0))
         ui.Button(inside, look, text="Open clip history", command=lambda: self.run("history")).grid(

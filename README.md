@@ -33,12 +33,12 @@ The Windows installer is for you alone, so it never asks for an administrator. I
 
 ## Picking what to copy
 
-Press Ctrl+Alt+A (Control+Option+A on a Mac), or click Pick on the Snip tab. The screen freezes, and a line at the top says what you can do:
+Press Ctrl+Alt+A (Control+Option+A on a Mac), or click Pick on the Snip tab. The screen freezes and dims slightly so the bright cutout under the mouse stands out, with a rounded hint bar near the top of each monitor (and a faint dashed outline where the previous pick was):
 
-- **Drag over an area** to copy that part of the screen.
-- **Click a window** to copy the whole window. As you move the mouse, the window under it is outlined in red with its name.
-- **Click where there's no window** (the desktop), or **press S**, to copy that whole screen.
-- **Esc or a right-click** cancels and keeps what you had.
+- **Drag over an area** to copy that part of the screen, with a live pixel size label beside the cursor.
+- **Click a window** to copy the whole window. As you move the mouse, the window under it lights up and is outlined in red with its name.
+- **Click where there's no window** (the desktop), or **press S**, to copy that whole screen; hovering over the desktop outlines that monitor with its size.
+- **Esc or a right-click** cancels and keeps what you had. (An accidental tiny drag resets without closing the picker.)
 
 ![Picking a window: the window under the mouse is outlined and named](docs/images/picker.png)
 
@@ -57,20 +57,20 @@ If SnipJack moves an open panel out of the way, it brings it back when the actio
 ## The Snip tab
 
 - **1, Copy from:** what it copies (an area's size and place, the window, or the screen) and the Pick button.
-- **2, Paste into:** the paste spot's app and window, and the Pick paste spot button. Click the spot where pastes should go: a chat box, a field, a document. On a Mac, a window that floats over the others (a palette, a launcher) can't be a paste spot, and it says so.
-- **The picture of your screens:** what it copies as a red box and the paste spot as a blue ring. **Show what's picked** outlines them on the real screens for a few seconds; click or press Esc to close it sooner.
+- **2, Paste into:** the paste spot's app and window, and the Pick paste spot button. Click the spot where pastes should go: a chat box, a field, a document. As you move the mouse over windows, a blue crosshair and hint badge show the target window, whether it will switch **Each paste** for that app, or warn if a window floats or is the same window as Copy from. On a Mac, a window that floats over the others (a palette, a launcher) can't be a paste spot, and it says so.
+- **The picture of your screens:** what it copies as a red box and the paste spot as a blue ring. Click the picture or **Show what's picked** to outline them on the real screens for a few seconds without blocking hotkeys or clicks; click **Show what's picked** (or the picture) again, or press Esc in the window, to clear them sooner.
 - **Message to send with it:** an optional line that goes in with the picture, as text. `{time}` and `{date}` fill in when it's sent.
-- **Each paste:** what happens to each paste (see Pasting):
+- **Each paste:** what happens to each paste (see Pasting), with an **Advanced...** link on the right to open Advanced paste settings:
   - **Send it** (to start with): the picture, the message, then Enter, like sending a chat message.
   - **Add it under the last one:** for a document. It goes to the end, pastes the picture, puts the message on the line under it, and starts a new line, so the next paste goes under this one.
   - **Just put it in:** the picture and the message, and no key after.
 
-  Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a line under the choice says what it changes.
+  Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a clickable summary line under the choice opens Advanced paste settings.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
-- **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. While watching, a green light shows beside the line that says how many were sent.
-- **Answer it options...:** what Answer it asks (Claude, Codex or the chat window you picked, each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, whether it presses Submit after a choice (off to start with), and how it types an answer (see [Answer it](#answer-it)).
+- **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. **Stop watching** turns green and **Stop answering** turns blue while active; while watching, a green light also shows beside the line that says how many were sent.
+- **Answer it options...:** shows a one-line summary of the current setup beside the button (Claude, Codex, or Chat window, whether it asks before each run, and Submit on or off). In its window you pick what Answer it asks (each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, whether it presses Submit after a choice (off to start with), and how it types an answer (see [Answer it](#answer-it)).
 
-The dark line at the bottom of the window says what the last action did, or why it didn't.
+The dark line at the bottom of the window shows `Ready` when idle, or a colored status dot beside what the last action did or why it didn't.
 
 ## Pasting
 
@@ -128,7 +128,7 @@ Watch sends only when it's safe to:
 - It waits at least the time you set between sends. A change in that time goes out, once, when the wait is over.
 - While a watched window is minimized or its app isn't answering, or the screen is locked, it pauses, and goes on when it can see again.
 
-It stops, and says why, when the window it pastes into closes or its title changes (a chat that renames itself right after a send is fine), when the window it watches closes, after 100 sends (change that under Settings, Stop after), and when you pick something new to copy or a new paste spot. While it watches, the tray icon (the menu bar icon on a Mac) gets a red dot.
+It stops, and says why, when the window it pastes into closes or its title changes (a chat that renames itself right after a send is fine), when the window it watches closes, after 100 sends (change that under Settings, Stop after), and when you pick something new to copy or a new paste spot. While it watches, the tray icon (the menu bar icon on a Mac) gets a red dot and a small on-screen pill beside what's watched shows Watching, the sent count, or Paused (click the pill to stop watching). If Watch stops unexpectedly while the main window is shut, the pill stays up with the reason until clicked.
 
 ## Answer it
 
@@ -138,8 +138,8 @@ Answer it (Ctrl+Alt+Shift+Q) answers one question on the screen. It asks Claude 
 
 When Claude Code (`claude`) or Codex (`codex`) is installed and signed in, Answer it asks it in the background, with no window and no paste spot. With both installed it asks Claude; pick one under **Answer it options...** on the Snip tab. Install either with its own installer and sign in once in a terminal (`claude`, or `codex login`). On Windows an npm-only install isn't run, since it needs a shell: install the native one. Then each press:
 
-1. Outlines the picked area or window on the screen with a blue frame and a small pill by it (Reading the question, Asking Claude, Filling in). Click the pill, or press the shortcut again, to stop.
-2. Uses your saved instruction from **Answer it options...** right away (or Answer the question when blank). Turn on **Ask what to do before each run** there if you'd rather type per question in a small labeled card beside it (Right arrow or Tab takes the grey suggestion, Enter asks, Esc cancels).
+1. Outlines the picked area or window on the screen with a blue frame and a small pill by it (Reading the question, Asking Claude, Sending to chat, Waiting for the chat, Filling in). After 3 seconds, the pill shows elapsed seconds, and hovering highlights a close mark; click the pill, or press the shortcut again, to stop.
+2. Uses your saved instruction from **Answer it options...** right away (or Answer the question when blank). Turn on **Ask what to do before each run** there if you'd rather type per question in a small labeled card beside it (Right arrow or Tab takes the grey suggestion, Up/Down cycles recent instructions, **Ask** or Enter asks, Esc cancels).
 3. Finds the question's choices and the boxes to type in, and numbers them, as for a chat (below). If the CLI needs one clarification, a small card asks back once; Enter answers it and Esc stops. If it asks a second time, it stops and shows the question.
 4. Checks the reply and fills in the answer the same way as for a chat (steps 4 to 6 below). A card shows which answer was selected.
 
@@ -156,7 +156,7 @@ Choose The chat window I picked under Answer it options, or install neither CLI.
 5. Brings the question back to the front, checks it's still the same question, and clicks the choice (or each box it names, clearing any other box in the question that was checked), or types the text into the box, one key at a time. A paste arrives all at once, which a page can see, so it never pastes an answer. It never presses Enter.
 6. Reads the page again to check the choice shows as chosen.
 
-If SnipJack can't finish, the card stays on screen with the reason. If it checked a choice against the original question, the card includes the number and label so you can finish by hand. If the page changed, check the original suggestion against the current question first. Click the card to dismiss it. Starting another capture also clears it.
+If SnipJack can't finish, the card stays on screen with the reason. If it checked a choice against the original question, the card includes the number and label, highlights the suggested choices in amber when the page is still the same, and offers **Copy** (and **Try again** when a temporary interruption stopped it) so you can finish cleanly. If the page changed, check the original suggestion against the current question first. Click the card to dismiss it. Starting another capture also clears it.
 
 ### Submit, and when it stops
 
@@ -183,9 +183,9 @@ It's for forms and checklists you'd fill in yourself. It checks that it did what
 
 ![The clip history window](docs/images/clip-history.png)
 
-Every copy, paste and watch send is kept. The History tab shows how many there are and the newest few; click one, or Open clip history, to see them all.
+Every copy, paste and watch send is kept. The History tab shows how many there are and the newest few (marked `· Text` when saved text exists); click a recent clip to copy it right away, or click Open clip history to see them all.
 
-The clip history window shows each clip with the time it was taken, and three buttons: **Copy** puts it back on the clipboard, **Paste to spot** pastes it into the paste spot the way Copy and paste now does, and **Delete** removes it. **Open folder** opens the folder the clips are kept in, and **Clear all** deletes them all, after asking.
+The clip history window shows each clip with the time it was taken (and a **Copy text** link when text was saved from Copy as text or a text paste), three buttons (**Copy** puts it back on the clipboard, **Paste to spot** pastes it into the paste spot the way Copy and paste now does, and **Delete** removes it), plus a status line at the bottom. Click a clip thumbnail to open a larger preview with selectable saved text, press **Open folder** to open the clips folder, **Clear all** to delete them all after asking, or press Esc to close the window.
 
 ![The History tab](docs/images/history-tab.png)
 
@@ -230,7 +230,7 @@ Check for updates asks right then and says what it found on the line under the b
 
 ![The Advanced paste settings window](docs/images/advanced-paste.png)
 
-Under Settings, Advanced, the Advanced paste settings button opens a window of settings most people never need. They change what each paste does, on top of the Each paste choice on the Snip tab, and every one saves as you change it. When any of them changes what a paste does, a line under Each paste on the Snip tab says so. Reset advanced settings puts them all back (it keeps the Each paste choice).
+Under Settings, Advanced, or **Advanced...** beside Each paste on the Snip tab, the Advanced paste settings window holds settings most people never need. They change what each paste does, on top of the Each paste choice on the Snip tab, and every one saves as you change it (Esc closes the window). When any of them changes what a paste does, the clickable line under Each paste on the Snip tab says so. Reset advanced settings puts them all back (it keeps the Each paste choice).
 
 | Setting | What it does | Starts at |
 | --- | --- | --- |
