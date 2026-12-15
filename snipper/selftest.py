@@ -201,6 +201,10 @@ class Survey:
         self.win.configure(bg="white")
         big, small = (plat.ui["font"], 20), (plat.ui["font"], 14)
         self.drawn = tk.Frame(self.win, bg="white", padx=24, pady=16)
+        # a bar with no words over the choices, white until a check colors it: a page's countdown or
+        # progress bar, which moves by itself and which OCR doesn't number
+        self.bar = tk.Frame(self.drawn, bg="white", height=10)
+        self.bar.pack(fill="x", pady=(0, 6))
         self.rows, self.chosen, self.clicks = {}, None, []
         for name in self.CHOICES:
             row = tk.Frame(self.drawn, bg="white")
@@ -247,6 +251,7 @@ class Survey:
         for name, (dot, words) in self.rows.items():
             dot.delete("chosen")
             words.configure(text=name)
+        self.bar.configure(bg="white")
         self.color.set("")
         for tick in self.ticks.values():
             tick.set(False)
@@ -1806,6 +1811,51 @@ class SelfTest:
                   survey.clicks == [] and "question changed" in app.status.get(),
                   (survey.clicks, app.status.get()), needs=both)
 
+            def tick():  # the bar over the choices changes color while the chat answers, like a countdown
+                survey.bar.configure(bg="#2e7d32")
+            app.panel.withdraw()
+            ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area, before_reply=tick)
+            check("Before it clicks set to the whole area: a bar over the choices that moves by itself stops it, and "
+                  "the reason says how to let it click",
+                  survey.clicks == [] and "question changed" in app.status.get()
+                  and "Only around the choices it clicks" in app.status.get(),
+                  (survey.clicks, app.status.get()), needs=both)
+            check("...and a shortcut run that stops with an alert leaves a shut window shut",
+                  app.panel.state() == "withdrawn", (app.panel.state(), app.status.get()))
+            app.save(answer=dict(app.settings()["answer"], recheck="choices"))
+            ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area, before_reply=tick)
+            check("set to Only around the choices it clicks, that bar no longer stops it: it clicks the choice",
+                  survey.clicks == ["Blue"] and app.status.get() == "Picked 2, Blue.",
+                  (survey.clicks, app.status.get()), needs=both)
+            ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area,
+                before_reply=lambda: survey.rows["Blue"][1].configure(text="Purple"))
+            check("...but the row of the choice it picked changing still stops it before any click",
+                  survey.clicks == [] and "question changed" in app.status.get(),
+                  (survey.clicks, app.status.get()), needs=both)
+            app.save(answer=dict(app.settings()["answer"], recheck="area"))
+
+            real_own_front, looked = plat.own_front, []
+
+            def elsewhere_once():  # the shortcut is pressed while another app's window has the front
+                if not looked:
+                    looked.append(True)
+                    return False
+                return real_own_front()
+            app.show_panel()
+            pump(0.3)
+            plat.own_front = elsewhere_once
+            try:
+                ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area)
+            finally:
+                plat.own_front = real_own_front
+            pump(0.5)
+            check("Answer it from a shortcut with the window open behind another app's: it comes back open, and the "
+                  "question's window keeps the front",
+                  survey.clicks == ["Blue"] and bool(looked) and app.panel.state() == "normal"
+                  and plat.foreground_window() == plat.tk_window_id(survey.win),
+                  (survey.clicks, looked, app.panel.state(), plat.foreground_window(), plat.tk_window_id(survey.win)),
+                  needs=both)
+
             # the tree's path, through the hook: radios 1-3, check boxes 4-6, the box to type in 7
             def radio_area():
                 return Survey.rect(survey.radio_part, pad=6)
@@ -2148,14 +2198,16 @@ class SelfTest:
             app.answer_submit_var.set(True)
             app.answer_prompt_var.set(True)
             app.answer_type_var.set("human")
+            app.answer_recheck_var.set("choices")
             app.save_answer_options()
             options.close()
             saved = app.settings()["answer"]
             check("...About me holds at most 1000 characters, counted under it, and saves with Instruction, prompt, "
-                  "Codex, Submit and typing like a person when the window closes",
+                  "Codex, Submit, typing like a person and checking only the choices' rows when the window closes",
                   held == core.ABOUT_MAX and counted == "1000 of 1000" and len(saved["about"]) == core.ABOUT_MAX
                   and saved["instruction"] == "Pick the best choice" and saved["prompt"] is True
-                  and saved["backend"] == "codex" and saved["submit"] is True and saved["type_like"] == "human",
+                  and saved["backend"] == "codex" and saved["submit"] is True and saved["type_like"] == "human"
+                  and saved["recheck"] == "choices",
                   (held, counted, len(saved["about"]), saved))
 
             if self.shot_path and self.granted["screen"] and plat.ui["display_scaling"]:  # at 200 percent, for the eye
@@ -2185,7 +2237,7 @@ class SelfTest:
             app.answer_wait_s = WAIT_S
             app.type_waits = None
             app.save(answer=dict(app.settings()["answer"], submit=False, prompt=False, instruction="",
-                                 backend="auto", about="", type_like="fast"))
+                                 backend="auto", about="", type_like="fast", recheck="area"))
             chat.clear()
             chat.win.destroy()
             survey.win.destroy()

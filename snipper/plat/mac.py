@@ -80,7 +80,7 @@ __all__ = [
     "update_target", "prepare_update", "start_update", "withdraw_now",
     "ui", "tk_started", "permissions", "request_permission", "tk_window_id", "own_window_class",
     "overlay_screens", "pixel_size", "overlay_window", "overlay_shown", "overlay_visible", "event_keysym",
-    "remember_front", "return_front",
+    "remember_front", "return_front", "own_front", "put_under",
     "watch_clicks", "front_app", "press_combo",
 ]
 
@@ -2761,6 +2761,26 @@ def remember_front():
     if front is None or int(front.processIdentifier()) == os.getpid():
         return None
     return front
+
+
+def own_front():
+    """True when this app is the active one (one of its windows has the keyboard). A menu bar app
+    is only active once its own window was clicked or brought forward, never from a shortcut alone."""
+    from AppKit import NSApplication
+    return bool(NSApplication.sharedApplication().isActive())
+
+
+def put_under(toplevel, window_id):
+    """Order a window of this app just under another window (the window server's number), taking
+    the keyboard from no one: Tk brings a window it shows again to the front."""
+    if not window_id:
+        return
+    try:
+        window = _nswindow(toplevel)
+        if window is not None:
+            window.orderWindow_relativeTo_(-1, int(window_id))  # NSWindowBelow
+    except Exception:
+        log.error(traceback.format_exc())
 
 
 def return_front(token):

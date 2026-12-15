@@ -626,6 +626,34 @@ def without_boxes(img, marks, origin, scale=1.0):
     return out
 
 
+def choice_rows(marks, numbers, origin, scale, size, margin=4):
+    """The rows of the picture the picked choices sit in, as picture-pixel boxes: the full width of
+    the picture, from just above each picked mark to just below it (margin rect units). A choice's
+    words sit beside its circle or box, so the whole row is what shows the choice changed; a timer
+    or a progress bar in another row is left out. Marks overlapping one row give one box each.
+
+    >>> marks = [{"number": 1, "rect": (110, 130, 120, 140)}, {"number": 2, "rect": (110, 150, 300, 162)}]
+    >>> choice_rows(marks, [2], (100, 100), 2, (400, 200))
+    [(0, 92, 400, 132)]
+    >>> choice_rows(marks, [1, 2], (100, 100), 1, (200, 100))
+    [(0, 26, 200, 44), (0, 46, 200, 66)]
+    >>> choice_rows(marks, [3], (100, 100), 1, (200, 100))  # a number no mark has: no row
+    []
+    """
+    width, height = size
+    by_number = {mark["number"]: mark for mark in marks}
+    rows = []
+    for number in dict.fromkeys(numbers):
+        mark = by_number.get(number)
+        if mark is None:
+            continue
+        top = max(0, round((mark["rect"][1] - margin - origin[1]) * scale))
+        bottom = min(height, round((mark["rect"][3] + margin - origin[1]) * scale))
+        if bottom > top:
+            rows.append((0, top, width, bottom))
+    return rows
+
+
 # ---- what the app needs between the screen and the rules above ----
 
 _GLYPHS = set("oO0○◯●◉□■☐☑☒©®°*•-–")  # a drawn circle or box that OCR reads as a character

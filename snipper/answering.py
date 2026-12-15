@@ -51,6 +51,13 @@ SAME_PICTURE = 0.0025  # how much of the question may change while the chat answ
 # measured at this width: one word changed is 0.7% of a 512 by 422 window on Windows and 0.32% on a
 # Retina Mac; an unchanged Chrome quiz with minor focus/hover/timer shift can read up to 0.14%
 SAME_THUMB = 320
+# how much of the rows of the picked choices (answer.choice_rows) may change, whichever Before it
+# clicks says. A row is about a tenth of a window's height, so the window figures above read about
+# ten times larger there: one changed word is about 3.5% on a Retina Mac and 7% on Windows, and the
+# 0.14% an unchanged quiz can read, were all of it in one row, about 1.5%.
+SAME_ROW = 0.02
+CHANGED_ELSEWHERE = (" Only something away from the choice it picked changed, like a timer. To let Answer it click "
+                     "anyway, choose Only around the choices it clicks under Before it clicks in Answer it options.")
 NEAR = 20  # rect units around a fallback click whose picture must change
 MARGIN = 16  # picture pixels of margin round a small part before it's read
 CHANGED = "The question changed while it was being answered, so nothing was clicked."
@@ -64,12 +71,15 @@ class AnswerRun:
     def __init__(self, app, went_wrong, *, from_panel=False):
         self.app, self.went_wrong = app, went_wrong
         self.from_panel = from_panel
+        # how the window was when Answer it was pressed (app.panel_look): shut stays shut, on top
+        # comes back on top, open behind another window comes back behind it
+        self.panel_was = "front" if from_panel else app.panel_look()
         self.panel_closed = False
         self.filled = False
         self.timers, self.hidden, self.ended, self.stopped = [], [], False, False
         self.question = self.chat = self.area = self.fixed = None
         self.marks, self.tree, self.scale = [], False, 1.0
-        self.sent = self.marked = self.code = self.paste_job = None
+        self.sent = self.marked = self.code = self.paste_job = self.sent_origin = None
         self.wait = self.deadline = None
         self.texts, self.reads, self.got = [], 0, None
         self.fresh, self.picked, self.clear, self.steps, self.done_steps = [], [], [], [], []
@@ -200,16 +210,18 @@ class AnswerRun:
         else:
             told = status
         app = self.app
-        showing_panel = not self.panel_closed and (alert or app.panel in self.hidden)
+        # the window comes back only if this run took it down, the way it was before (an alert
+        # never opens a shut one: the card by the question, or a note by the menu, says why)
+        returning = (self.panel_was or "front") if not self.panel_closed and app.panel in self.hidden else None
         log.info(f"answer: ended: {told} (trigger={'button' if self.from_panel else 'shortcut/menu'}, "
-                 f"panel_hidden={app.panel in self.hidden}, panel_return={showing_panel})")
+                 f"panel_was={self.panel_was}, panel_hidden={app.panel in self.hidden}, panel_return={returning})")
         for timer in self.timers:
             try:
                 self.app.root.after_cancel(timer)
             except Exception:
                 pass
         self.timers.clear()
-        for undo in (lambda s: self.end_ask(s, restore_front=not showing_panel),
+        for undo in (lambda s: self.end_ask(s, restore_front=returning != "front"),
                      self.end_paste, self.put_cursor_back, self.put_picture_back,
                      lambda _status: plat.release_pages()):
             try:
@@ -265,8 +277,10 @@ class AnswerRun:
             if alert:
                 plat.beep()
             self.say(status)
-            if showing_panel:
-                app.show_panel()
+            if returning:
+                app.return_panel(returning)
+            elif alert and self.area is None and app.panel_look() != "front":
+                app._show_note(status, 10.0)  # no card by the question to say it, and no window on top
         except Exception:
             log.error(traceback.format_exc())
 
@@ -388,7 +402,9 @@ class AnswerRun:
         or the question could open behind it; it goes away again after when it wasn't open."""
         app = self.app
         was_open = app.panel is not None and app.panel.winfo_exists() and app.panel.state() == "normal"
+        was = self.panel_was
         app.show_panel("Answer it: check where it sends the question.")
+        self.panel_was = was  # shown to ask, not opened by the person: the end puts it back as it was
         own = plat.window_info(plat.tk_window_id(app.panel))
         if own is not None and not MAC:
             plat.activate(own, timeout=0.5)
@@ -445,7 +461,7 @@ class AnswerRun:
         self.area = self.where()
         img = self.grab(self.area)
         self.scale = img.width / max(1, self.area[2] - self.area[0])
-        self.sent = img
+        self.sent, self.sent_origin = img, self.area[:2]
         self.app.frame.show(self.area)
         read = self.reader()
         self.work(lambda: self.look(img, read), self.looked)
@@ -754,14 +770,29 @@ class AnswerRun:
         now = self.grab(self.area)
         before, after = (answer.without_boxes(img, self.marks, self.area[:2], self.scale) for img in (self.sent, now))
         moved = core.picture_change(before, after, SAME_THUMB)
-        log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE})")
-        if moved > SAME_PICTURE:
+        rows = self.rows_changed(before, after)
+        whole_area = self.app.settings()["answer"]["recheck"] == "area"
+        log.info(f"answer: the question's picture changed {moved:.4f} (limit "
+                 f"{SAME_PICTURE if whole_area else 'none'}), its picked rows {rows:.4f} (limit {SAME_ROW})")
+        if rows > SAME_ROW:
             self.page_changed = True
-            return self.end(CHANGED, alert=True, note="the question's picture changed")
+            return self.end(CHANGED, alert=True, note="the rows of the picked choices changed")
+        if whole_area and moved > SAME_PICTURE:
+            self.page_changed = True
+            return self.end(CHANGED + CHANGED_ELSEWHERE, alert=True, note="the question's picture changed")
         if not self.tree:
             self.fresh = self.marks
             return self.when_quiet(self.act_start, again=self.recheck_picture)
         self.work(self.reader(), self.reread)
+
+    def rows_changed(self, before, after):
+        """The most any picked choice's row changed between the picture sent and the one now (0 to
+        1); 1 when the two aren't the same size, as for the whole picture."""
+        if before.size != after.size:
+            return 1.0
+        # where the marks were read: the picture's own rows even if its window moved since
+        boxes = answer.choice_rows(self.marks, self.got["numbers"], self.sent_origin, self.scale, before.size)
+        return max((core.picture_change(before.crop(box), after.crop(box), SAME_THUMB) for box in boxes), default=0.0)
 
     def reread(self, found):
         controls, captcha = found
