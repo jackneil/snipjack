@@ -164,7 +164,7 @@ If SnipJack can't finish, the card stays on screen with the reason. If it checke
 
 **Typing is quick to start with.** Under When it types an answer, Like a person typing adds the pauses and the odd corrected key a page sees from someone at a keyboard. Quick keystrokes is the same keys, just faster.
 
-**It checks everything it copies to start with.** Before it clicks, the question has to look the same as when it was asked, or it stops. A page with a countdown timer or a progress bar never does. Turn on Let a countdown or a progress bar move (in Answer it options) to answer that page: numbers, colors and pictures may change, but it still stops when the page's words change (read again from the screen, in any order) or the rows of the choices it clicks change. So a page that moved on to another question stops it, unless the new question uses exactly the same words, numbers aside.
+**It checks everything it copies to start with.** Before it clicks, the question has to look the same as when it was asked, or it stops. A page with a countdown timer or a progress bar never does. Turn on Let a countdown or a progress bar move (in Answer it options, on the Snip tab) to answer that page: numbers, colors and pictures may change, but it still stops when the words in what it copies change (read again from the screen, in any order) or the rows of the choices it clicks change. So a page that moved on to another question stops it, unless the new question uses exactly the same words, numbers and a timer's units (1m 5s) aside. A question that shows only a new picture with the same words doesn't stop it, so leave this off for a quiz like that.
 
 It stops, says why, and clicks nothing when:
 
@@ -174,7 +174,7 @@ It stops, says why, and clicks nothing when:
 - a choice is cut off at the edge of what it copies;
 - the chat's line doesn't fit the numbered choices, or doesn't come in 2 minutes;
 - Claude or Codex isn't signed in, doesn't answer in 30 seconds, gives an answer that doesn't fit the numbered choices, or asks a second question;
-- the question changed or closed while the chat answered (anywhere in what it copies, or with Let a countdown or a progress bar move on, in its words or the rows it would click);
+- the question changed or closed while the chat answered (anywhere in what it copies; with Let a countdown or a progress bar move turned on, in its words or the rows it would click);
 - you're using the mouse or keyboard when it's about to click (it waits up to 10 seconds for them to be still).
 
 Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, beeps and stays in a card beside the question until you click it (or, when it stopped before reading the question, shows in a note by the menu); the window comes back only if it was open. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. When asking a chat window, the clipboard holds the numbered picture afterwards, as after any paste.
