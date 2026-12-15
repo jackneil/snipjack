@@ -626,6 +626,53 @@ def without_boxes(img, marks, origin, scale=1.0):
     return out
 
 
+def words_key(texts):
+    """The words of a page's lines, for telling a page that moved on from one where only a timer
+    ticked: lower case, without digits or punctuation, in no order. A countdown (0:45, 12 s left,
+    80%) reads the same; another question's words don't.
+
+    >>> words_key(["Time left: 0:45", "Which is blue?", "True", "False"]) == words_key(
+    ...     ["Time left: 0:12", "Which is blue?", "True", "False"])
+    True
+    >>> words_key(["Time left: 0:45", "Which is blue?", "True"]) == words_key(["Time left: 0:45", "Which is red?", "True"])
+    False
+    >>> words_key(["Question 3 of 10", "80%"])
+    ('of', 'question')
+    """
+    words = []
+    for text in texts:
+        words += [w for w in "".join(c if c.isalpha() else " " for c in text.lower()).split() if w]
+    return tuple(sorted(words))
+
+
+def choice_rows(marks, numbers, origin, scale, size, margin=4):
+    """The rows of the picture the picked choices sit in, as picture-pixel boxes: the full width of
+    the picture, from just above each picked mark to just below it (margin rect units). A choice's
+    words sit beside its circle or box, so the whole row is what shows the choice changed; a timer
+    or a progress bar in another row is left out. Marks overlapping one row give one box each.
+
+    >>> marks = [{"number": 1, "rect": (110, 130, 120, 140)}, {"number": 2, "rect": (110, 150, 300, 162)}]
+    >>> choice_rows(marks, [2], (100, 100), 2, (400, 200))
+    [(0, 92, 400, 132)]
+    >>> choice_rows(marks, [1, 2], (100, 100), 1, (200, 100))
+    [(0, 26, 200, 44), (0, 46, 200, 66)]
+    >>> choice_rows(marks, [3], (100, 100), 1, (200, 100))  # a number no mark has: no row
+    []
+    """
+    width, height = size
+    by_number = {mark["number"]: mark for mark in marks}
+    rows = []
+    for number in dict.fromkeys(numbers):
+        mark = by_number.get(number)
+        if mark is None:
+            continue
+        top = max(0, round((mark["rect"][1] - margin - origin[1]) * scale))
+        bottom = min(height, round((mark["rect"][3] + margin - origin[1]) * scale))
+        if bottom > top:
+            rows.append((0, top, width, bottom))
+    return rows
+
+
 # ---- what the app needs between the screen and the rules above ----
 
 _GLYPHS = set("oO0○◯●◉□■☐☑☒©®°*•-–")  # a drawn circle or box that OCR reads as a character

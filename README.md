@@ -52,7 +52,7 @@ Whatever you pick is copied to the clipboard at once, kept in the history, and r
 
 Copying never changes anything on the screen, and a web page you copy can't tell: the picture comes from the system, the way a screenshot does, and the page gets no event for it. On Windows, copying a whole window asks its app to draw it, the same request the app gets whenever its window needs drawing again. If that app isn't answering, SnipJack doesn't wait on it: it copies the window from the screen when nothing covers it, and otherwise says so.
 
-If SnipJack moves an open panel out of the way, it brings it back when the action ends, including when you use a shortcut. During a watch it can stay hidden until you stop watching.
+If SnipJack moves an open panel out of the way, it brings it back when the action ends the way it was, including when you use a shortcut: on top if it was on top, behind your other windows if it was behind them. When Answer it, a copy or a paste stops partway, a shut panel stays shut and the reason shows beside the question or in a note by the menu. During a watch it can stay hidden until you stop watching.
 
 ## The Snip tab
 
@@ -68,7 +68,7 @@ If SnipJack moves an open panel out of the way, it brings it back when the actio
   Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a clickable summary line under the choice opens Advanced paste settings.
 - **3, Copy and paste now:** copies, then pastes the way Each paste says.
 - **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. **Stop watching** turns green and **Stop answering** turns blue while active; while watching, a green light also shows beside the line that says how many were sent.
-- **Answer it options...:** shows a one-line summary of the current setup beside the button (Claude, Codex, or Chat window, whether it asks before each run, and Submit on or off). In its window you pick what Answer it asks (each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, whether it presses Submit after a choice (off to start with), and how it types an answer (see [Answer it](#answer-it)).
+- **Answer it options...:** shows a one-line summary of the current setup beside the button (Claude, Codex, or Chat window, whether it asks before each run, Submit on or off, and Timers allowed when Before it clicks lets them). In its window you pick what Answer it asks (each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, whether it presses Submit after a choice (off to start with), how it types an answer, and what has to look the same before it clicks (see [Answer it](#answer-it)).
 
 The dark line at the bottom of the window shows `Ready` when idle, or a colored status dot beside what the last action did or why it didn't.
 
@@ -164,6 +164,8 @@ If SnipJack can't finish, the card stays on screen with the reason. If it checke
 
 **Typing is quick to start with.** Under When it types an answer, Like a person typing adds the pauses and the odd corrected key a page sees from someone at a keyboard. Quick keystrokes is the same keys, just faster.
 
+**It checks everything it copies to start with.** Before it clicks, the question has to look the same as when it was asked, or it stops. A page with a countdown timer or a progress bar never does. Under Before it clicks, Its words or the choices it clicks lets that page be answered: numbers, colors and pictures may change, but it still stops when the page's words change (read again from the screen, in any order) or the rows of the choices it clicks change. So a page that moved on to another question stops it, unless the new question uses exactly the same words, numbers aside.
+
 It stops, says why, and clicks nothing when:
 
 - what it copies is a whole screen, or the chat's window is over the question or holds it in another tab;
@@ -172,10 +174,10 @@ It stops, says why, and clicks nothing when:
 - a choice is cut off at the edge of what it copies;
 - the chat's line doesn't fit the numbered choices, or doesn't come in 2 minutes;
 - Claude or Codex isn't signed in, doesn't answer in 30 seconds, gives an answer that doesn't fit the numbered choices, or asks a second question;
-- the question changed or closed while the chat answered;
+- the question changed or closed while the chat answered (anywhere in what it copies, or set to Its words or the choices it clicks, in its words or the rows it would click);
 - you're using the mouse or keyboard when it's about to click (it waits up to 10 seconds for them to be still).
 
-Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, brings its window back with a beep. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. When asking a chat window, the clipboard holds the numbered picture afterwards, as after any paste.
+Press Ctrl+Alt+Shift+Q again, or Stop answering in the tray menu, to stop it at any step. Anything that needs you, like Submit it didn't press, beeps and stays in a card beside the question until you click it (or, when it stopped before reading the question, shows in a note by the menu); the window comes back only if it was open. While it runs, Copy and paste now and Watch for changes don't start, and it doesn't start while a watch is on. When asking a chat window, the clipboard holds the numbered picture afterwards, as after any paste.
 
 It's for forms and checklists you'd fill in yourself. It checks that it did what the chat said, not that the chat was right. Tested with Chrome and with SnipJack's own test windows on Windows and macOS.
 
@@ -268,6 +270,7 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 | `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`, `answer`). | Shortcuts tab |
 | `answer.submit` | Answer it presses Submit after a choice: `true` or `false`. | Answer it options, Press Submit after a choice |
 | `answer.type_like` | How a typed answer goes in: `"fast"` (quick keystrokes) or `"human"` (like a person typing). | Answer it options, When it types an answer |
+| `answer.recheck` | What has to stay the same before Answer it clicks: `"area"` (anything in what it copies) or `"choices"` (its words and the rows of the choices it clicks, for a page with a timer). | Answer it options, Before it clicks |
 | `answer.backend` | What Answer it asks: `"auto"` (Claude if it's here, else Codex, else the chat), `"claude"`, `"codex"` or `"chat"`. | Answer it options, Ask with |
 | `answer.about` | About me: up to 1000 characters sent with each question to Claude or Codex. | Answer it options, About me |
 | `answer.recent` | The last instruction used on each site, for the box's grey words (the newest 20 sites). | The instruction box |

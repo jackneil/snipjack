@@ -45,6 +45,8 @@ FLASH_SETTLE_MS = 80  # after taking a flash down, the same
 IDLE_BEFORE_SEND_S = 3.0  # a watch send waits until no one has touched the keyboard or mouse this long
 CHECKING_AT_LEAST_S = 1.0  # "Checking..." stays up this long: GitHub answers faster than it can be read
 NOTE_LONGEST_S = 20.0  # a note by the menu that waits for news (Checking, Downloading) goes by itself after this
+ALERT_NOTE_S = 10.0  # a note by the menu saying why an action stopped, when the window isn't on top to say it
+HANDBACK_MS = 50  # after showing the window behind another, before the front is handed back (as the orb waits)
 # A web chat can title a new conversation after the first message, which renames its window. Measured
 # here (Chrome, a local test page that renames itself 3 s after a paste): the window title follows the
 # page 0.25 to 0.86 s later, 3.25 to 3.86 s after Ctrl+V. A rename seen this long after a watch send ends
@@ -73,7 +75,10 @@ class App:
         self.events = queue.Queue()
         self.picking = False
         self.busy = False
+        # how the window comes back after an action: False (it stays as it is), or panel_look's
+        # "front" (on top, with the keyboard) or "behind" (open, under the window that has the front)
         self.reshow = False
+        self.panel_handback = None  # the timer that gives the front back after showing the window behind
         self.canvas = None
         self.canvas_origin = (0, 0)  # where self.canvas sits on the screen
         self.overlay_tops = []  # the picker's windows, one per display where the OS needs that
@@ -162,6 +167,7 @@ class App:
         self.answer_submit_var = tk.BooleanVar(master=root)
         self.answer_prompt_var = tk.BooleanVar(master=root)
         self.answer_type_var = tk.StringVar(master=root, value="fast")
+        self.answer_recheck_var = tk.StringVar(master=root, value="area")
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
         self.answer_options = None  # the Answer it options window (answeropts.AnswerOptions)
         self.cli_states_hook = None  # the self-test's stand-in for asker.look_up, in that window
@@ -1769,6 +1775,7 @@ class App:
             return
         if self.answering is not None:
             if action == "panel" and self.answering.acting_since is None:
+                self.answering.panel_was = "front"  # opened on purpose: it comes back on top at the end
                 self.show_panel()
                 return
             self._answering_busy()
@@ -1837,11 +1844,13 @@ class App:
         return kind, path
 
     def save_answer_options(self):
-        """Save the options window's choices: Submit, the prompt before each run, how a typed answer goes in."""
-        type_like = self.answer_type_var.get()
+        """Save the options window's choices: Submit, the prompt before each run, how a typed answer goes
+        in, and what must look the same before it clicks."""
+        type_like, recheck = self.answer_type_var.get(), self.answer_recheck_var.get()
         self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get()),
                               prompt=bool(self.answer_prompt_var.get()),
-                              type_like=type_like if type_like in core.TYPE_LIKE else "fast"))
+                              type_like=type_like if type_like in core.TYPE_LIKE else "fast",
+                              recheck=recheck if recheck in core.RECHECK else "area"))
         self._refresh_panel()
 
     def open_answer_options(self):
@@ -1853,14 +1862,15 @@ class App:
     def _done(self, status):
         self.picking = self.busy = False
         self.status.set(status)
+        front = self.front_now() if self.reshow == "behind" else None  # before its own windows can take it
         rehide, self.rehide = self.rehide, []
         for win in rehide:
             if win.winfo_exists():
                 win.deiconify()
         self._refresh_panel()
         if self.reshow:
-            self.reshow = False
-            self.show_panel()
+            look, self.reshow = self.reshow, False
+            self.return_panel(look if look in ("front", "behind") else "front", front)
 
     def _hide_panel_then(self, step, rects=None):
         """Get this app's own windows (the window, the clip history, Advanced paste settings) and any
@@ -1872,8 +1882,12 @@ class App:
         wait = FLASH_SETTLE_MS if self._clear_cards(rects) else 0  # a message card left on the area would be copied too
         if self.panel is not None and self.panel.state() == "normal" and (
                 rects is None or any(self._covers(rect) for rect in rects)):
+            # every action starts here, before its picker or flash can take the front: on top again
+            # only if it was on top now
+            self.reshow = self.panel_look() or "front"
+            log.info(f"window: taken aside, to come back {self.reshow}")
+            self._cancel_panel_handback()
             plat.withdraw_now(self.panel)
-            self.reshow = True
             self.trace["panel_aside"] = True
             wait = WITHDRAW_SETTLE_MS
         for side in self.side_windows():
@@ -2017,7 +2031,7 @@ class App:
             return
         guessed = f" {core.kind_guess_words(guess)}" if guess else ""
         tab_note = core.same_window_note(target) if same else ""
-        shown = self.reshow  # the window comes back with the status line; else the note goes by the menu
+        shown = self.reshow == "front"  # the window comes back on top with the status line; else the note goes by the menu
         self._done(f"Paste spot saved: {core.window_words(target)}.{guessed}{note}" + (f" {tab_note}" if same else ""))
         if same and not shown:
             self._show_note(tab_note, 12.0)
@@ -2153,7 +2167,7 @@ class App:
             cutout_items.clear()
             self.overlay_tops = []
             self.canvas = None
-            if not self.reshow:
+            if self.reshow != "front":  # the window comes back on top only if it was on top
                 plat.return_front(self.front)
             try:
                 chosen(result, crop)
@@ -2960,11 +2974,15 @@ class App:
             if job.text_put:
                 job.text_put = False
                 plat.image_to_clipboard(job.image)
+            if job.from_panel and self.panel is not None and self.panel.state() == "normal":
+                self.reshow = "front"  # the destination may have covered the panel without us hiding it
             if alert:
                 plat.beep()
-                self.reshow = True
-            elif job.from_panel and self.panel is not None and self.panel.state() == "normal":
-                self.reshow = True  # the destination may have covered the panel without us hiding it
+                # no window on top to say why (shut, or coming back behind): a note by the menu does;
+                # a watch and Answer it say it their own way
+                on_top = self.reshow == "front" or (not self.reshow and self.panel_look() == "front")
+                if not on_top and job.session is None and job.on_done is None:
+                    self._show_note(status, ALERT_NOTE_S)
         except Exception:
             log.error(traceback.format_exc())
         finally:
@@ -2990,8 +3008,6 @@ class App:
                 self.show_panel()
             elif job.activated and (job.session is not None or job.options["go_back"]) and not (job.from_panel and reshown):
                 self._give_back(job)
-            elif reshown and job.pasted and not job.from_panel and plat.ui["hand_back"]:
-                plat.activate(job.window, timeout=0.5)  # showing the window again took the front from the paste's
         except Exception:
             log.error(traceback.format_exc())
         if job.on_done:
@@ -3072,7 +3088,7 @@ class App:
             for win in sh:
                 if win not in self.rehide:
                     self.rehide.append(win)
-            if not self.reshow:
+            if self.reshow != "front":
                 plat.return_front(self.front)
             self._done(self.shown_status)
         elif bring_back:
@@ -3185,14 +3201,85 @@ class App:
     def _close_panel(self):
         """A deliberate close supersedes any automatic return, including a mid-run reopen."""
         self.reshow = False
+        self._cancel_panel_handback()
         if self.session is not None:
             self.session.restore_panel = False
         if self.answering is not None:
             self.answering.panel_closed = True
         self.panel.withdraw()
 
+    def panel_look(self):
+        """How the window is now, so an action can leave it the same way: None when it's shut,
+        "front" when it's open and this app has the keyboard, "behind" when it's open under another
+        app's window (Answer it from a shortcut while working in the browser)."""
+        panel = self.panel
+        try:
+            if panel is None or not panel.winfo_exists() or panel.state() != "normal":
+                return None
+        except tk.TclError:
+            return None
+        return "front" if plat.own_front() else "behind"
+
+    def front_now(self):
+        """(the window with the keyboard, the app in front unless it's this one), taken before this
+        app shows its own windows again, for return_panel to hand the front back to. The keyboard
+        can be with no window a person sees, or with this app's own: on Windows the tray's hidden
+        window keeps it after a tray menu. Then the top window of another app a person sees stands
+        in."""
+        mine = self.own_windows()
+        seen = [w["id"] for w in plat.windows_front_to_back() if w["id"] not in mine]
+        window = plat.foreground_window()
+        if window not in seen:
+            window = seen[0] if seen else None
+        return window, plat.remember_front()
+
+    def return_panel(self, look, front=None):
+        """Put the window back the way panel_look found it before an action: "front" comes back on
+        top with the keyboard (show_panel); "behind" comes back open without keeping the front,
+        which goes back to the window that had it (front, from front_now; now when not given: the
+        question, the paste spot); None stays shut."""
+        if look == "front":
+            log.info("window: back on top, as it was")
+            self.show_panel()
+            return
+        if look != "behind" or self.panel is None or not self.panel.winfo_exists():
+            return
+        self._cancel_panel_handback()
+        front_window, front_app = front if front and any(front) else self.front_now()
+        self._refresh_panel()
+        self.panel.deiconify()  # Tk takes the front with it on a Mac, and on Windows when it's allowed to
+
+        def give_back():
+            self.panel_handback = None
+            try:
+                if self.panel is None or not self.panel.winfo_exists() or self.panel.state() != "normal":
+                    return  # shut or taken aside again meanwhile
+                took = plat.own_front()
+                activated = None
+                if took:
+                    info = plat.window_info(front_window) if front_window else None
+                    if info is not None:
+                        activated = plat.activate(info, timeout=0.5)
+                    else:
+                        plat.return_front(front_app)
+                under = plat.put_under(self.panel, front_window)  # it can be on top without the keyboard
+                log.info(f"window: back behind (front window known {front_window is not None}, it took the "
+                         f"front {took}, handed back {activated}, ordered under it {under})")
+            except Exception:  # a finished action stays finished: this only tidies the window order
+                log.error(traceback.format_exc())
+        self.panel_handback = self.root.after(HANDBACK_MS, give_back)
+
+    def _cancel_panel_handback(self):
+        if self.panel_handback is not None:
+            try:
+                self.root.after_cancel(self.panel_handback)
+            except tk.TclError:
+                pass
+            self.panel_handback = None
+
     def show_panel(self, status=None):
         self.orb.cancel_handback()
+        self._cancel_panel_handback()
         if self.watch_orb.visible() and self.watch_orb.state == "stopped":
             self.watch_orb.close()
         self.shown_reshow = False

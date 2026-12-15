@@ -1,6 +1,7 @@
 """The Answer it options window: which helper Answer it asks (Claude, Codex or the chat window
 picked as the paste spot), each marked with what's on this computer, the About me note sent along
-with each question, Submit, and one line on what goes where.
+with each question, Submit, how it types, what must look the same before it clicks, and one line on
+what goes where.
 
 Whether a CLI is here and signed in takes a moment to learn (a status command each, run on a
 worker thread with the scrubbed environment); the window opens at once and fills the marks in.
@@ -148,6 +149,20 @@ class AnswerOptions:
                    text="A paste arrives all at once, which a page can see. Keystrokes arrive one at a time. Like a "
                         "person adds the pauses and the odd corrected key a page sees from someone at a keyboard. "
                         "It still never presses Enter.").pack(anchor="w", pady=(px(2), 0))
+
+        box, inside = look.box(page, "BEFORE IT CLICKS")
+        box.pack(fill="x", pady=(px(8), 0))
+        look.words(inside, kind="small", fg=ui.INK,
+                   text="Stop if this changed while the question was being answered").pack(anchor="w")
+        app.answer_recheck_var.set(app.settings()["answer"]["recheck"])
+        look.radio(inside, "Anything in what it copies", app.answer_recheck_var, "area", app.save_answer_options).pack(
+            anchor="w")
+        look.radio(inside, "Its words or the choices it clicks", app.answer_recheck_var, "choices",
+                   app.save_answer_options).pack(anchor="w")
+        look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
+                   text="Use the second when the page has a countdown timer or a progress bar. Numbers, colors and "
+                        "pictures may then change. It still stops when any words change, or the rows of the choices "
+                        "it clicks.").pack(anchor="w", pady=(px(2), 0))
 
         look.words(page, kind="small", fg=ui.MUTED, wrap=wrap, text=PRIVACY).pack(anchor="w", pady=(px(10), 0))
         bottom = tk.Frame(page, bg=ui.FACE)

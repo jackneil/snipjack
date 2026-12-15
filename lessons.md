@@ -1,4 +1,4 @@
 - [1x] When a shortcut already belongs to another action, name that action, ask before reassigning it, and let the user choose its replacement without losing either binding on cancel.
 - [1x] When asked to publish SnipJack, ship all supported downloads and the combined checksums on the latest GitHub Release. Verify that an installed copy can see the update.
-- [1x] Restore a panel that was open before an action, including shortcuts and tray actions. Respect a deliberate close during the run.
+- [2x] The panel's state after ANY action (Answer it, copy, paste, shortcut, tray, button) equals its state before it, in two parts: open or shut, AND on top or behind another app's window. On top comes back on top; open-but-behind comes back open and stays behind; shut stays shut, even when the action stops with an alert (say why on the card or in a note). "Open" means mapped AND on top to the user: a panel buried behind the browser is not "open" to him. A deliberate close during the run wins. Check it on the Mac too, not just Windows.
 - [1x] When Answer it has a checked choice but can't finish, leave the choice and the reason on screen until dismissed.

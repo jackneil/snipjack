@@ -51,6 +51,15 @@ SAME_PICTURE = 0.0025  # how much of the question may change while the chat answ
 # measured at this width: one word changed is 0.7% of a 512 by 422 window on Windows and 0.32% on a
 # Retina Mac; an unchanged Chrome quiz with minor focus/hover/timer shift can read up to 0.14%
 SAME_THUMB = 320
+# how much of the rows of the picked choices (answer.choice_rows) may change, whichever Before it
+# clicks says. An estimate, not yet a measurement: a row is a twentieth to a tenth of a window's
+# height, so the window figures above read 10 to 20 times larger in it (one changed word 3% or more
+# on a Retina Mac), while unchanged text reads near 0. The log gives each run's figure, to tune it by.
+SAME_ROW = 0.02
+CHANGED_ELSEWHERE = (" Something outside the choice it picked changed: a timer, a progress bar or the question "
+                     "itself. If it was a timer or a bar, choose Its words or the choices it clicks under Before it "
+                     "clicks in Answer it options; it still stops when the page's words change.")
+ALERT_NOTE_S = 10.0  # how long a note by the menu says why a run stopped, when no window or card shows it
 NEAR = 20  # rect units around a fallback click whose picture must change
 MARGIN = 16  # picture pixels of margin round a small part before it's read
 CHANGED = "The question changed while it was being answered, so nothing was clicked."
@@ -64,12 +73,15 @@ class AnswerRun:
     def __init__(self, app, went_wrong, *, from_panel=False):
         self.app, self.went_wrong = app, went_wrong
         self.from_panel = from_panel
+        # how the window was when Answer it was pressed (app.panel_look): shut stays shut, on top
+        # comes back on top, open behind another window comes back behind it
+        self.panel_was = "front" if from_panel else app.panel_look()
         self.panel_closed = False
         self.filled = False
         self.timers, self.hidden, self.ended, self.stopped = [], [], False, False
         self.question = self.chat = self.area = self.fixed = None
         self.marks, self.tree, self.scale = [], False, 1.0
-        self.sent = self.marked = self.code = self.paste_job = None
+        self.sent = self.marked = self.code = self.paste_job = self.sent_origin = None
         self.wait = self.deadline = None
         self.texts, self.reads, self.got = [], 0, None
         self.fresh, self.picked, self.clear, self.steps, self.done_steps = [], [], [], [], []
@@ -200,16 +212,20 @@ class AnswerRun:
         else:
             told = status
         app = self.app
-        showing_panel = not self.panel_closed and (alert or app.panel in self.hidden)
+        # for the self-test, set at the end since a paste starts app.trace afresh
+        app.trace.update(answer_note=note, answer_panel_was=self.panel_was)
+        # the window comes back only if this run took it down, the way it was before (an alert
+        # never opens a shut one: the card by the question, or a note by the menu, says why)
+        returning = (self.panel_was or "front") if not self.panel_closed and app.panel in self.hidden else None
         log.info(f"answer: ended: {told} (trigger={'button' if self.from_panel else 'shortcut/menu'}, "
-                 f"panel_hidden={app.panel in self.hidden}, panel_return={showing_panel})")
+                 f"panel_was={self.panel_was}, panel_hidden={app.panel in self.hidden}, panel_return={returning})")
         for timer in self.timers:
             try:
                 self.app.root.after_cancel(timer)
             except Exception:
                 pass
         self.timers.clear()
-        for undo in (lambda s: self.end_ask(s, restore_front=not showing_panel),
+        for undo in (lambda s: self.end_ask(s, restore_front=returning != "front"),
                      self.end_paste, self.put_cursor_back, self.put_picture_back,
                      lambda _status: plat.release_pages()):
             try:
@@ -258,6 +274,11 @@ class AnswerRun:
                 app.answer_btn.set_kind("plain")
             if app.tray is not None:
                 app.tray.set_menu(app.tray_rows())
+            # no card by the question says why (it stopped before reading it), and no window on top
+            # will: a note by the menu does
+            unseen = alert and self.area is None and (returning or app.panel_look()) != "front"
+            # before this app's own windows come back and can take it
+            front = app.front_now() if returning == "behind" else None
             panel = app.panel
             for win in self.hidden:
                 if win is not panel and win.winfo_exists():
@@ -265,8 +286,10 @@ class AnswerRun:
             if alert:
                 plat.beep()
             self.say(status)
-            if showing_panel:
-                app.show_panel()
+            if returning:
+                app.return_panel(returning, front)
+            if unseen:
+                app._show_note(status, ALERT_NOTE_S)
         except Exception:
             log.error(traceback.format_exc())
 
@@ -410,6 +433,8 @@ class AnswerRun:
             hid = True
         for win in (app.panel, *app.side_windows()):
             if win is not None and win.winfo_exists() and win.state() == "normal":
+                if win is app.panel:
+                    app._cancel_panel_handback()  # an earlier action's hand-back mustn't put it back now
                 plat.withdraw_now(win)
                 hid = True
                 if win not in self.hidden:
@@ -445,7 +470,7 @@ class AnswerRun:
         self.area = self.where()
         img = self.grab(self.area)
         self.scale = img.width / max(1, self.area[2] - self.area[0])
-        self.sent = img
+        self.sent, self.sent_origin = img, self.area[:2]
         self.app.frame.show(self.area)
         read = self.reader()
         self.work(lambda: self.look(img, read), self.looked)
@@ -752,16 +777,55 @@ class AnswerRun:
         self.read_at = time.monotonic()
         self.area = self.where()
         now = self.grab(self.area)
-        before, after = (answer.without_boxes(img, self.marks, self.area[:2], self.scale) for img in (self.sent, now))
+        # both pictures are placed where the marks were read, even if their window moved since
+        before, after = (answer.without_boxes(img, self.marks, self.sent_origin, self.scale) for img in (self.sent, now))
         moved = core.picture_change(before, after, SAME_THUMB)
-        log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE})")
-        if moved > SAME_PICTURE:
+        rows, counted = self.rows_changed(before, after)
+        whole_area = self.app.settings()["answer"]["recheck"] == "area"
+        log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE}"
+                 f"{'' if whole_area else ', then its words'}), its {counted} picked row(s) {rows:.4f} "
+                 f"(limit {SAME_ROW})")
+        if rows > SAME_ROW:
             self.page_changed = True
-            return self.end(CHANGED, alert=True, note="the question's picture changed")
+            return self.end(CHANGED, alert=True, note="the rows of the picked choices changed")
+        if moved > SAME_PICTURE:
+            if whole_area:
+                self.page_changed = True
+                return self.end(CHANGED + CHANGED_ELSEWHERE, alert=True, note="the question's picture changed")
+            # set to its words and choices: a timer or a bar may move, another question's words may not
+            return self.work(lambda: self.same_words(before, after), self.words_checked)
+        self.picture_checked()
+
+    def picture_checked(self):
         if not self.tree:
             self.fresh = self.marks
             return self.when_quiet(self.act_start, again=self.recheck_picture)
         self.work(self.reader(), self.reread)
+
+    @staticmethod
+    def same_words(before, after):
+        """On the worker: whether OCR reads the same words, digits aside, in both pictures. With no
+        text reader it raises, and the run ends saying so (guarded), with nothing clicked."""
+        keys = [answer.words_key(text for _top, _left, text in core.ocr_lines(plat.ocr_words(img)))
+                for img in (before, after)]
+        return keys[0] == keys[1]
+
+    def words_checked(self, same):
+        log.info(f"answer: outside the picked rows, the words read the same: {same}")
+        if not same:
+            self.page_changed = True
+            return self.end(CHANGED, alert=True, note="the question's words changed")
+        self.picture_checked()
+
+    def rows_changed(self, before, after):
+        """(the most any picked choice's row changed between the picture sent and the one now, 0 to
+        1; how many rows). 1 when the pictures aren't the same size or no row could be placed:
+        unsure counts as changed."""
+        if before.size != after.size:
+            return 1.0, 0
+        boxes = answer.choice_rows(self.marks, self.got["numbers"], self.sent_origin, self.scale, before.size)
+        moved = [core.picture_change(before.crop(box), after.crop(box), SAME_THUMB) for box in boxes]
+        return max(moved, default=1.0), len(boxes)
 
     def reread(self, found):
         controls, captcha = found
