@@ -164,7 +164,7 @@ If SnipJack can't finish, the card stays on screen with the reason. If it checke
 
 **Typing is quick to start with.** Under When it types an answer, Like a person typing adds the pauses and the odd corrected key a page sees from someone at a keyboard. Quick keystrokes is the same keys, just faster.
 
-**It checks everything it copies to start with.** Before it clicks, the question has to look the same as when it was asked, or it stops. A page with a countdown timer or a progress bar never does. Under Before it clicks, Its words or the choices it clicks lets that page be answered: numbers, colors and pictures may change, but it still stops when any words change (read again from the screen) or the rows of the choices it clicks change. So a page that moved on to another question stops it, unless the new question has exactly the same words, numbers aside.
+**It checks everything it copies to start with.** Before it clicks, the question has to look the same as when it was asked, or it stops. A page with a countdown timer or a progress bar never does. Under Before it clicks, Its words or the choices it clicks lets that page be answered: numbers, colors and pictures may change, but it still stops when the page's words change (read again from the screen, in any order) or the rows of the choices it clicks change. So a page that moved on to another question stops it, unless the new question uses exactly the same words, numbers aside.
 
 It stops, says why, and clicks nothing when:
 

@@ -799,6 +799,8 @@ class SelfTest:
         pump(0.5)
         check("a different window under the spot gets nothing", not target.pastes, target.pastes)
         check("...and the window says why", app.status.get().startswith("Didn't paste"), app.status.get())
+        app.run("panel")
+        pump(0.3)
         check("the SnipJack window opens", app.panel is not None and app.panel.state() == "normal")
         check("the tray icon shows", app.tray is not None and app.tray.added)
         if app.tray is not None and app.panel is not None:
@@ -1842,8 +1844,9 @@ class SelfTest:
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area,
                 before_reply=lambda: survey.rows["Green"][1].configure(text="Purple"))
             check("...and so do words changing outside it, as when a timed page moves on to a question with the "
-                  "same choices", survey.clicks == [] and "question changed" in app.status.get(),
-                  (survey.clicks, app.status.get()), needs=both)
+                  "same choices", survey.clicks == [] and "question changed" in app.status.get()
+                  and app.trace.get("answer_note") == "the question's words changed",
+                  (survey.clicks, app.status.get(), app.trace.get("answer_note")), needs=both)
             app.save(answer=dict(app.settings()["answer"], recheck="area"))
 
             # the self-test's own windows share this app's process, so another app having the front is

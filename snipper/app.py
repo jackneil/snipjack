@@ -3222,16 +3222,22 @@ class App:
 
     def front_now(self):
         """(the window with the keyboard, the app in front unless it's this one), taken before this
-        app shows its own windows again, for return_panel to hand the front back to."""
-        return plat.foreground_window(), plat.remember_front()
+        app shows its own windows again, for return_panel to hand the front back to. The keyboard
+        can be with no window a person sees, or with this app's own: on Windows the tray's hidden
+        window keeps it after a tray menu. Then the top window of another app a person sees stands
+        in."""
+        mine = self.own_windows()
+        seen = [w["id"] for w in plat.windows_front_to_back() if w["id"] not in mine]
+        window = plat.foreground_window()
+        if window not in seen:
+            window = seen[0] if seen else None
+        return window, plat.remember_front()
 
     def return_panel(self, look, front=None):
         """Put the window back the way panel_look found it before an action: "front" comes back on
         top with the keyboard (show_panel); "behind" comes back open without keeping the front,
         which goes back to the window that had it (front, from front_now; now when not given: the
         question, the paste spot); None stays shut."""
-        trace = self.trace.setdefault("panel_returns", [])
-        trace.append(look)
         if look == "front":
             log.info("window: back on top, as it was")
             self.show_panel()
@@ -3239,7 +3245,7 @@ class App:
         if look != "behind" or self.panel is None or not self.panel.winfo_exists():
             return
         self._cancel_panel_handback()
-        front_window, front_app = front or self.front_now()
+        front_window, front_app = front if front and any(front) else self.front_now()
         self._refresh_panel()
         self.panel.deiconify()  # Tk takes the front with it on a Mac, and on Windows when it's allowed to
 

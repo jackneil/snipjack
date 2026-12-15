@@ -76,7 +76,6 @@ class AnswerRun:
         # how the window was when Answer it was pressed (app.panel_look): shut stays shut, on top
         # comes back on top, open behind another window comes back behind it
         self.panel_was = "front" if from_panel else app.panel_look()
-        app.trace["answer_panel_was"] = self.panel_was  # for the self-test
         self.panel_closed = False
         self.filled = False
         self.timers, self.hidden, self.ended, self.stopped = [], [], False, False
@@ -213,6 +212,8 @@ class AnswerRun:
         else:
             told = status
         app = self.app
+        # for the self-test, set at the end since a paste starts app.trace afresh
+        app.trace.update(answer_note=note, answer_panel_was=self.panel_was)
         # the window comes back only if this run took it down, the way it was before (an alert
         # never opens a shut one: the card by the question, or a note by the menu, says why)
         returning = (self.panel_was or "front") if not self.panel_closed and app.panel in self.hidden else None
@@ -276,7 +277,8 @@ class AnswerRun:
             # no card by the question says why (it stopped before reading it), and no window on top
             # will: a note by the menu does
             unseen = alert and self.area is None and (returning or app.panel_look()) != "front"
-            front = app.front_now()  # before this app's own windows come back and can take it
+            # before this app's own windows come back and can take it
+            front = app.front_now() if returning == "behind" else None
             panel = app.panel
             for win in self.hidden:
                 if win is not panel and win.winfo_exists():
@@ -802,13 +804,10 @@ class AnswerRun:
 
     @staticmethod
     def same_words(before, after):
-        """On the worker: whether OCR reads the same words, digits aside, in both pictures. False
-        when there's no text reader: unsure counts as changed."""
-        try:
-            keys = [answer.words_key(text for _top, _left, text in core.ocr_lines(plat.ocr_words(img)))
-                    for img in (before, after)]
-        except core.OcrUnavailable:
-            return False
+        """On the worker: whether OCR reads the same words, digits aside, in both pictures. With no
+        text reader it raises, and the run ends saying so (guarded), with nothing clicked."""
+        keys = [answer.words_key(text for _top, _left, text in core.ocr_lines(plat.ocr_words(img)))
+                for img in (before, after)]
         return keys[0] == keys[1]
 
     def words_checked(self, same):
