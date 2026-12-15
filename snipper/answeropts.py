@@ -152,17 +152,17 @@ class AnswerOptions:
 
         box, inside = look.box(page, "BEFORE IT CLICKS")
         box.pack(fill="x", pady=(px(8), 0))
-        look.words(inside, kind="small", fg=ui.INK, text="Stop if the question changed while it was answered").pack(
-            anchor="w")
+        look.words(inside, kind="small", fg=ui.INK,
+                   text="Stop if this changed while the question was being answered").pack(anchor="w")
         app.answer_recheck_var.set(app.settings()["answer"]["recheck"])
-        look.radio(inside, "Anywhere in the area", app.answer_recheck_var, "area", app.save_answer_options).pack(
+        look.radio(inside, "Anything in what it copies", app.answer_recheck_var, "area", app.save_answer_options).pack(
             anchor="w")
-        look.radio(inside, "Only around the choices it clicks", app.answer_recheck_var, "choices",
+        look.radio(inside, "Its words or the choices it clicks", app.answer_recheck_var, "choices",
                    app.save_answer_options).pack(anchor="w")
         look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
-                   text="Use the second when the page has a countdown timer, a progress bar or anything else that "
-                        "moves by itself. The rows of the choices it clicks still have to look the same, so a page "
-                        "that moved on to the next question is never clicked.").pack(anchor="w", pady=(px(2), 0))
+                   text="Use the second when the page has a countdown timer or a progress bar. Numbers, colors and "
+                        "pictures may then change. It still stops when any words change, or the rows of the choices "
+                        "it clicks.").pack(anchor="w", pady=(px(2), 0))
 
         look.words(page, kind="small", fg=ui.MUTED, wrap=wrap, text=PRIVACY).pack(anchor="w", pady=(px(10), 0))
         bottom = tk.Frame(page, bg=ui.FACE)

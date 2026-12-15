@@ -211,7 +211,7 @@ monitors, no permissions to ask for, nothing to hand back)
     return_front(token)           Hand it back, when this app still holds the front.
     own_front() -> bool           True when one of this app's own windows has the keyboard (the
                                   window was on top when an action started, not just open).
-    put_under(toplevel, window_id)
+    put_under(toplevel, window_id) -> bool
                                   Order this app's window just under that window, activating none.
 
 Self-test helpers (a platform may leave these out; the self-test then fails the checks that
@@ -2549,7 +2549,9 @@ def remember_front():
 
 
 def own_front():
-    """True when the window with the keyboard belongs to this process.
+    """True when one of this app's own Tk windows has the keyboard. The tray's hidden window
+    doesn't count: a tray icon's menu takes the front for that window before it opens (the usual
+    SetForegroundWindow) and leaves it there after an item is chosen, whatever was on top before.
 
     >>> own_front() in (True, False)
     True
@@ -2559,15 +2561,22 @@ def own_front():
         return False
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(front, ctypes.byref(pid))
-    return pid.value == os.getpid()
+    if pid.value != os.getpid():
+        return False
+    name = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(front, name, 64)
+    return name.value == own_window_class()
 
 
 def put_under(toplevel, window_id):
     """Order a window of this app just under another window, taking the keyboard from no one: a
-    window shown again while another app has the front can land on top of it without the keyboard."""
-    if window_id:
-        user32.SetWindowPos(tk_window_id(toplevel), window_id, 0, 0, 0, 0,
-                            0x0002 | 0x0001 | 0x0010)  # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+    window shown again while another app has the front can land on top of it without the keyboard.
+    True when it was moved. Not under an always-on-top window: placed there, it would turn
+    always-on-top too."""
+    if not window_id or user32.GetWindowLongW(window_id, -20) & 0x00000008:  # GWL_EXSTYLE, WS_EX_TOPMOST
+        return False
+    return bool(user32.SetWindowPos(tk_window_id(toplevel), window_id, 0, 0, 0, 0,
+                                    0x0002 | 0x0001 | 0x0010))  # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
 
 
 def return_front(token):

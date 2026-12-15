@@ -2772,15 +2772,19 @@ def own_front():
 
 def put_under(toplevel, window_id):
     """Order a window of this app just under another window (the window server's number), taking
-    the keyboard from no one: Tk brings a window it shows again to the front."""
+    the keyboard from no one: Tk brings a window it shows again to the front. True when it was
+    ordered."""
     if not window_id:
-        return
+        return False
     try:
         window = _nswindow(toplevel)
-        if window is not None:
-            window.orderWindow_relativeTo_(-1, int(window_id))  # NSWindowBelow
+        if window is None:
+            return False
+        window.orderWindow_relativeTo_(-1, int(window_id))  # NSWindowBelow
+        return True
     except Exception:
         log.error(traceback.format_exc())
+        return False
 
 
 def return_front(token):

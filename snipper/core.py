@@ -3146,11 +3146,15 @@ def answer_summary(answer_settings, backend_name):
     'Answer it: Claude · Submit off'
     >>> answer_summary({"submit": True, "prompt": True}, "Chat window")
     'Answer it: Chat window · Ask before each run · Submit on'
+    >>> answer_summary({"submit": False, "recheck": "choices"}, "Codex")
+    'Answer it: Codex · Submit off · Timers allowed'
     """
     parts = [backend_name]
     if answer_settings.get("prompt"):
         parts.append("Ask before each run")
     parts.append("Submit on" if answer_settings.get("submit") else "Submit off")
+    if answer_settings.get("recheck") == "choices":  # the looser check, kept in sight
+        parts.append("Timers allowed")
     return "Answer it: " + " · ".join(parts)
 
 

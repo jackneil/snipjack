@@ -1026,13 +1026,20 @@ class SelfTest:
         target.win.destroy()
         self.target = None
         pump(0.4)
+        if app.panel is not None:
+            plat.withdraw_now(app.panel)
+        app.notes_said.clear()
         other.text.focus_set()
         app.hotkeys.fake("paste")
         pump(0.3)
         self.wait_idle()
+        pump(0.5)
         check("a paste whose window is gone refuses, rather than paste into another window of that app",
               not other.pastes and app.status.get() == core.not_open_message(gone),
               (other.pastes, app.status.get()), needs=both)
+        check("...from a shortcut with the window shut, it stays shut and a note by the menu says why",
+              (app.panel is None or app.panel.state() == "withdrawn") and app.notes_said == [core.not_open_message(gone)],
+              (app.panel and app.panel.state(), app.notes_said), needs=both)
         other.win.destroy()
 
         # A Mac reports a panel or launcher floating over the ordinary windows with its layer, and
@@ -1815,16 +1822,16 @@ class SelfTest:
                 survey.bar.configure(bg="#2e7d32")
             app.panel.withdraw()
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area, before_reply=tick)
-            check("Before it clicks set to the whole area: a bar over the choices that moves by itself stops it, and "
-                  "the reason says how to let it click",
+            check("Before it clicks set to anything in what it copies: a bar over the choices that moves by itself "
+                  "stops it, and the reason says how to let it click",
                   survey.clicks == [] and "question changed" in app.status.get()
-                  and "Only around the choices it clicks" in app.status.get(),
+                  and "Its words or the choices it clicks" in app.status.get(),
                   (survey.clicks, app.status.get()), needs=both)
             check("...and a shortcut run that stops with an alert leaves a shut window shut",
                   app.panel.state() == "withdrawn", (app.panel.state(), app.status.get()))
             app.save(answer=dict(app.settings()["answer"], recheck="choices"))
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area, before_reply=tick)
-            check("set to Only around the choices it clicks, that bar no longer stops it: it clicks the choice",
+            check("set to Its words or the choices it clicks, that bar no longer stops it: it clicks the choice",
                   survey.clicks == ["Blue"] and app.status.get() == "Picked 2, Blue.",
                   (survey.clicks, app.status.get()), needs=both)
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area,
@@ -1832,17 +1839,25 @@ class SelfTest:
             check("...but the row of the choice it picked changing still stops it before any click",
                   survey.clicks == [] and "question changed" in app.status.get(),
                   (survey.clicks, app.status.get()), needs=both)
+            ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area,
+                before_reply=lambda: survey.rows["Green"][1].configure(text="Purple"))
+            check("...and so do words changing outside it, as when a timed page moves on to a question with the "
+                  "same choices", survey.clicks == [] and "question changed" in app.status.get(),
+                  (survey.clicks, app.status.get()), needs=both)
             app.save(answer=dict(app.settings()["answer"], recheck="area"))
 
+            # the self-test's own windows share this app's process, so another app having the front is
+            # stood in for: the first look, when the shortcut is pressed, says this app hasn't it
             real_own_front, looked = plat.own_front, []
 
-            def elsewhere_once():  # the shortcut is pressed while another app's window has the front
+            def elsewhere_once():
                 if not looked:
                     looked.append(True)
                     return False
                 return real_own_front()
             app.show_panel()
             pump(0.3)
+            app.trace.pop("answer_panel_was", None)
             plat.own_front = elsewhere_once
             try:
                 ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area)
@@ -1851,10 +1866,10 @@ class SelfTest:
             pump(0.5)
             check("Answer it from a shortcut with the window open behind another app's: it comes back open, and the "
                   "question's window keeps the front",
-                  survey.clicks == ["Blue"] and bool(looked) and app.panel.state() == "normal"
-                  and plat.foreground_window() == plat.tk_window_id(survey.win),
-                  (survey.clicks, looked, app.panel.state(), plat.foreground_window(), plat.tk_window_id(survey.win)),
-                  needs=both)
+                  survey.clicks == ["Blue"] and app.trace.get("answer_panel_was") == "behind"
+                  and app.panel.state() == "normal" and plat.foreground_window() == plat.tk_window_id(survey.win),
+                  (survey.clicks, app.trace.get("answer_panel_was"), app.panel.state(), plat.foreground_window(),
+                   plat.tk_window_id(survey.win)), needs=both)
 
             # the tree's path, through the hook: radios 1-3, check boxes 4-6, the box to type in 7
             def radio_area():

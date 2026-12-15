@@ -626,6 +626,25 @@ def without_boxes(img, marks, origin, scale=1.0):
     return out
 
 
+def words_key(texts):
+    """The words of a page's lines, for telling a page that moved on from one where only a timer
+    ticked: lower case, without digits or punctuation, in no order. A countdown (0:45, 12 s left,
+    80%) reads the same; another question's words don't.
+
+    >>> words_key(["Time left: 0:45", "Which is blue?", "True", "False"]) == words_key(
+    ...     ["Time left: 0:12", "Which is blue?", "True", "False"])
+    True
+    >>> words_key(["Time left: 0:45", "Which is blue?", "True"]) == words_key(["Time left: 0:45", "Which is red?", "True"])
+    False
+    >>> words_key(["Question 3 of 10", "80%"])
+    ('of', 'question')
+    """
+    words = []
+    for text in texts:
+        words += [w for w in "".join(c if c.isalpha() else " " for c in text.lower()).split() if w]
+    return tuple(sorted(words))
+
+
 def choice_rows(marks, numbers, origin, scale, size, margin=4):
     """The rows of the picture the picked choices sit in, as picture-pixel boxes: the full width of
     the picture, from just above each picked mark to just below it (margin rect units). A choice's
