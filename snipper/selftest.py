@@ -214,7 +214,9 @@ class Survey:
             dot.pack(side="left", padx=(0, 12))
             words = tk.Label(row, text=name, font=big, bg="white", fg="black")
             words.pack(side="left")
-            for part in (dot, words):
+            # the whole row takes the click, the gap between circle and words too, as a page's label
+            # does: an OCR click lands at the start of the words, give or take the reader's few pixels
+            for part in (row, dot, words):
                 part.bind("<Button-1>", lambda _e, n=name: self.choose(n))
             self.rows[name] = (dot, words)
         self.form = tk.Frame(self.win, bg="white", padx=24, pady=10)
@@ -1748,7 +1750,8 @@ class SelfTest:
                        drawn_area)
             check("Answer it clicks the choice the chat names, read by OCR where there's no tree",
                   survey.clicks == ["Blue"] and app.status.get() == "Picked 2, Blue.",
-                  (survey.clicks, app.status.get()), needs=both)
+                  (survey.clicks, app.status.get(), "dot and words at", *map(Survey.rect, survey.rows["Blue"])),
+                  needs=both)
             check("...its button reads Stop answering while it runs, and Answer it after",
                   seen["button"] == "Stop answering" and app.answer_button.get() == "Answer it",
                   (seen, app.answer_button.get()))
@@ -1824,16 +1827,16 @@ class SelfTest:
                 survey.bar.configure(bg="#2e7d32")
             app.panel.withdraw()
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area, before_reply=tick)
-            check("Before it clicks set to anything in what it copies: a bar over the choices that moves by itself "
-                  "stops it, and the reason says how to let it click",
+            check("checking everything it copies: a bar over the choices that moves by itself stops it, and the "
+                  "reason says how to let it click",
                   survey.clicks == [] and "question changed" in app.status.get()
-                  and "Its words or the choices it clicks" in app.status.get(),
+                  and answeropts.TIMER_OPTION in app.status.get(),
                   (survey.clicks, app.status.get()), needs=both)
             check("...and a shortcut run that stops with an alert leaves a shut window shut",
                   app.panel.state() == "withdrawn", (app.panel.state(), app.status.get()))
             app.save(answer=dict(app.settings()["answer"], recheck="choices"))
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area, before_reply=tick)
-            check("set to Its words or the choices it clicks, that bar no longer stops it: it clicks the choice",
+            check("with Let a countdown or a progress bar move on, that bar no longer stops it: it clicks the choice",
                   survey.clicks == ["Blue"] and app.status.get() == "Picked 2, Blue.",
                   (survey.clicks, app.status.get()), needs=both)
             ask("drawn", lambda code: [f"{code} 2 | Blue"], drawn_area,
@@ -2216,7 +2219,7 @@ class SelfTest:
             app.answer_submit_var.set(True)
             app.answer_prompt_var.set(True)
             app.answer_type_var.set("human")
-            app.answer_recheck_var.set("choices")
+            app.answer_recheck_var.set(True)
             app.save_answer_options()
             options.close()
             saved = app.settings()["answer"]

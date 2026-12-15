@@ -57,8 +57,8 @@ SAME_THUMB = 320
 # on a Retina Mac), while unchanged text reads near 0. The log gives each run's figure, to tune it by.
 SAME_ROW = 0.02
 CHANGED_ELSEWHERE = (" Something outside the choice it picked changed: a timer, a progress bar or the question "
-                     "itself. If it was a timer or a bar, choose Its words or the choices it clicks under Before it "
-                     "clicks in Answer it options; it still stops when the page's words change.")
+                     "itself. If it was a timer or a bar, turn on Let a countdown or a progress bar move in Answer it "
+                     "options; it still stops when the page's words change.")
 ALERT_NOTE_S = 10.0  # how long a note by the menu says why a run stopped, when no window or card shows it
 NEAR = 20  # rect units around a fallback click whose picture must change
 MARGIN = 16  # picture pixels of margin round a small part before it's read
@@ -911,7 +911,8 @@ class AnswerRun:
         if self.app.settings()["answer"]["type_like"] == "human":
             for point in answer.pointer_path(plat.cursor(), (x, y), human=True)[:-1]:
                 plat.move_pointer(*point)
-        log.info(f"answer: click {mark['number']} ({mark['kind']}{', by OCR' if mark.get('read') else ''}) at {x}, {y}")
+        log.info(f"answer: click {mark['number']} ({mark['kind']}"
+                 f"{', by OCR of the line at ' + str(tuple(mark['rect'])) if mark.get('read') else ''}) at {x}, {y}")
         if not plat.click(x, y, expect=self.question["id"]):
             under = plat.window_at(x, y)
             if under is None or under["id"] != self.question["id"]:
@@ -1015,4 +1016,7 @@ class AnswerRun:
         if not plat.click(x, y, expect=self.question["id"]):
             return self.end(f"{words} Couldn't press {button['label']}: something covered it. Press it yourself.",
                             alert=True, note=note + ", no Submit: covered")
-        self.end(f"{words} Pressed {button['label']}.", result="Answer entered", note=note + ", Submit pressed")
+        # the press is only posted (a Mac's is handled later): the end puts the cursor and the window
+        # back, so it waits, as every other click is waited after, or the window could take the press
+        self.later(CONFIRM_MS, lambda: self.end(f"{words} Pressed {button['label']}.", result="Answer entered",
+                                                note=note + ", Submit pressed"))

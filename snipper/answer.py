@@ -629,7 +629,9 @@ def without_boxes(img, marks, origin, scale=1.0):
 def words_key(texts):
     """The words of a page's lines, for telling a page that moved on from one where only a timer
     ticked: lower case, without digits or punctuation, in no order. A countdown (0:45, 12 s left,
-    80%) reads the same; another question's words don't.
+    80%) reads the same; another question's words don't. A lone letter is left out: OCR reads a
+    radio's circle as an O one time and not the next, and a countdown's units come and go (1m 5s,
+    then 59s).
 
     >>> words_key(["Time left: 0:45", "Which is blue?", "True", "False"]) == words_key(
     ...     ["Time left: 0:12", "Which is blue?", "True", "False"])
@@ -638,10 +640,12 @@ def words_key(texts):
     False
     >>> words_key(["Question 3 of 10", "80%"])
     ('of', 'question')
+    >>> words_key(["O Blue", "1m 5s left"]) == words_key(["Blue", "59s left"])
+    True
     """
     words = []
     for text in texts:
-        words += [w for w in "".join(c if c.isalpha() else " " for c in text.lower()).split() if w]
+        words += [w for w in "".join(c if c.isalpha() else " " for c in text.lower()).split() if len(w) > 1]
     return tuple(sorted(words))
 
 

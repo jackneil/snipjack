@@ -18,6 +18,7 @@ PRIVACY = ("The picture of the question, your instruction and About me go to Ant
            "account. Nothing else is sent.")
 LOOKING = "Looking..."
 CHAT_NOTE = "uses the paste spot on the Snip tab"
+TIMER_OPTION = "Let a countdown or a progress bar move"  # answer.recheck "choices" when on, "area" when off
 log = logging.getLogger("snipper")
 POLL_MS = 100  # how often the window looks whether the lookup thread is done
 SAVE_AFTER_MS = 700  # About me is saved this long after the typing stops, and when the window closes
@@ -150,19 +151,11 @@ class AnswerOptions:
                         "person adds the pauses and the odd corrected key a page sees from someone at a keyboard. "
                         "It still never presses Enter.").pack(anchor="w", pady=(px(2), 0))
 
-        box, inside = look.box(page, "BEFORE IT CLICKS")
-        box.pack(fill="x", pady=(px(8), 0))
-        look.words(inside, kind="small", fg=ui.INK,
-                   text="Stop if this changed while the question was being answered").pack(anchor="w")
-        app.answer_recheck_var.set(app.settings()["answer"]["recheck"])
-        look.radio(inside, "Anything in what it copies", app.answer_recheck_var, "area", app.save_answer_options).pack(
-            anchor="w")
-        look.radio(inside, "Its words or the choices it clicks", app.answer_recheck_var, "choices",
-                   app.save_answer_options).pack(anchor="w")
+        app.answer_recheck_var.set(app.settings()["answer"]["recheck"] == "choices")
+        look.check(inside, TIMER_OPTION, app.answer_recheck_var, app.save_answer_options).pack(anchor="w", pady=(px(8), 0))
         look.words(inside, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),
-                   text="Use the second when the page has a countdown timer or a progress bar. Numbers, colors and "
-                        "pictures may then change. It still stops when any words change, or the rows of the choices "
-                        "it clicks.").pack(anchor="w", pady=(px(2), 0))
+                   text="It still stops if the page's words or the rows it clicks change.").pack(
+            anchor="w", pady=(px(2), 0))
 
         look.words(page, kind="small", fg=ui.MUTED, wrap=wrap, text=PRIVACY).pack(anchor="w", pady=(px(10), 0))
         bottom = tk.Frame(page, bg=ui.FACE)
