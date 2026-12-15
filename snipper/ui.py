@@ -30,6 +30,10 @@ BUTTONS = {  # kind -> (edge, fill, text, shortcut text), then the same under th
            (INK, INK, ON_INK, DIM_ON_INK)),
     "outline": ((BLUE, FIELD, BLUE, BLUE), (BLUE, BLUE_TINT, BLUE, BLUE), (BLUE, BLUE, ON_INK, ON_INK)),  # a way out
     "quiet": ((RULE, FACE, STOP, STOP), (STOP, FIELD, STOP, STOP), (STOP, STOP, ON_INK, ON_INK)),  # for Delete
+    "active_green": ((GREEN, "#e6f4ea", GREEN, GREEN), (GREEN, "#d5ecd9", GREEN, GREEN),
+                     (GREEN, GREEN, ON_INK, ON_INK)),
+    "active_blue": ((BLUE, BLUE_TINT, BLUE, BLUE), (BLUE, "#d5e4f7", BLUE, BLUE),
+                    (BLUE, BLUE, ON_INK, ON_INK)),
 }
 
 
@@ -374,6 +378,16 @@ class Button(tk.Frame):
         self._paint()
         if self.command is not None:
             self.command()
+
+    def set_text(self, text):
+        """Update the button's main label text in place."""
+        self.title.configure(text=text)
+
+    def set_kind(self, kind):
+        """Switch the button's visual kind (e.g. plain vs active_green) in place."""
+        self.colors = BUTTONS[kind]
+        self.ring_color = ON_INK if kind == "go" else BLUE
+        self._paint()
 
 
 class Tabs:

@@ -245,7 +245,7 @@ __all__ = [
     "window_at", "window_info", "find_window", "activate", "foreground_window", "modifiers_down", "buttons_down",
     "press_paste", "press_enter", "press_keys", "type_char", "move_pointer", "click",
     "cursor",
-    "set_cursor", "reduce_motion", "beep", "flash", "unflash", "frame_open", "frame_visible", "frame_close",
+    "set_cursor", "reduce_motion", "beep", "flash", "flash_alpha", "unflash", "frame_open", "frame_visible", "frame_close",
     "toast", "untoast", "alert", "ocr", "ocr_words", "page_controls", "release_pages", "uia_ready", "open_folder",
     "start_hotkeys", "Hotkeys", "Tray",
     "claim_instance", "signal_show", "serve_show",
@@ -425,6 +425,16 @@ gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
 gdi32.DeleteDC.argtypes = [wintypes.HDC]
 gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, wintypes.LPVOID,
                             wintypes.LPVOID, wintypes.UINT]
+gdi32.CreateSolidBrush.argtypes = [wintypes.DWORD]
+gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
+gdi32.SetTextColor.argtypes = [wintypes.HDC, wintypes.DWORD]
+gdi32.SetTextColor.restype = wintypes.DWORD
+gdi32.SetBkMode.argtypes = [wintypes.HDC, ctypes.c_int]
+gdi32.SetBkMode.restype = ctypes.c_int
+user32.FillRect.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.HBRUSH]
+user32.FillRect.restype = ctypes.c_int
+user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetClientRect.restype = wintypes.BOOL
 user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
 user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT,
                                        wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
@@ -434,6 +444,8 @@ user32.GetWindowLongW.restype = wintypes.LONG
 dwmapi = ctypes.WinDLL("dwmapi")
 dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
 dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
+dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -1126,46 +1138,211 @@ def beep():
     user32.MessageBeep(0x30)  # MB_ICONEXCLAMATION
 
 
-_flash_fonts = {}  # flash tile -> the font it shows its words in
-_toast_fonts = {}  # toast -> the fonts of its name and its words
+class _PAINTSTRUCT(ctypes.Structure):
+    _fields_ = [("hdc", wintypes.HDC), ("fErase", wintypes.BOOL), ("rcPaint", wintypes.RECT),
+                ("fRestore", wintypes.BOOL), ("fIncUpdate", wintypes.BOOL), ("rgbReserved", ctypes.c_byte * 32)]
+
+
+user32.BeginPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PAINTSTRUCT)]
+user32.BeginPaint.restype = wintypes.HDC
+user32.EndPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PAINTSTRUCT)]
+user32.EndPaint.restype = wintypes.BOOL
+
+_flash_fonts = {}  # flash tile -> tuple of GDI fonts
+_toast_fonts = {}  # toast -> tuple of GDI fonts
+_overlay_paints = {}  # custom-drawn HWND -> paint spec dict
+_flash_alpha_base = {}  # flash HWND -> initial layered alpha (0..255)
+_overlay_classes = set()
+
+
+def _colorref(hex_color):
+    """#RRGGBB as a Win32 COLORREF (0x00BBGGRR).
+
+    >>> hex(_colorref("#17191c")), hex(_colorref("#e01b4c"))
+    ('0x1c1917', '0x4c1be0')
+    """
+    value = hex_color.lstrip("#")
+    r, g, b = int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+    return (b << 16) | (g << 8) | r
+
+
+def _dwm_round(hwnd, border_hex=None):
+    """Apply Windows 11 native rounded corners (with drop shadow) and optional border color."""
+    if not hwnd or sys.getwindowsversion().build < 22000:
+        return False
+    pref = ctypes.c_int(2)  # DWMWCP_ROUND
+    if dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref)) != 0:
+        return False
+    if border_hex:
+        color = ctypes.c_uint(_colorref(border_hex))
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(color), ctypes.sizeof(color))
+    return True
+
+
+def _draw_solid(dc, rect, colorref):
+    brush = gdi32.CreateSolidBrush(colorref)
+    if brush:
+        try:
+            user32.FillRect(dc, ctypes.byref(rect), brush)
+        finally:
+            gdi32.DeleteObject(brush)
+
+
+def _paint_overlay(hwnd, dc):
+    spec = _overlay_paints.get(hwnd)
+    if not spec:
+        return
+    client = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(client)):
+        return
+    w, h = client.right, client.bottom
+    _draw_solid(dc, client, spec["bg"])
+    kind = spec["kind"]
+    if kind == "flash_box":
+        b = min(spec["border"], max(1, w // 3), max(1, h // 3))
+        edge = spec["border_color"]
+        for r in (wintypes.RECT(0, 0, w, b), wintypes.RECT(0, h - b, w, h),
+                  wintypes.RECT(0, 0, b, h), wintypes.RECT(w - b, 0, w, h)):
+            _draw_solid(dc, r, edge)
+        return
+    if spec.get("bar_w"):
+        _draw_solid(dc, wintypes.RECT(0, 0, spec["bar_w"], h), spec["bar_color"])
+    if not spec.get("rounded") and spec.get("edge_color"):
+        e = spec["edge_color"]
+        for r in (wintypes.RECT(0, 0, w, 1), wintypes.RECT(0, h - 1, w, h),
+                  wintypes.RECT(0, 0, 1, h), wintypes.RECT(w - 1, 0, w, h)):
+            _draw_solid(dc, r, e)
+    gdi32.SetBkMode(dc, 1)  # TRANSPARENT
+    for text, font, color, box, flags in spec.get("runs", ()):
+        old_font = gdi32.SelectObject(dc, font) if font else None
+        gdi32.SetTextColor(dc, color)
+        rc = wintypes.RECT(*box)
+        user32.DrawTextW(dc, text, -1, ctypes.byref(rc), flags | 0x800)  # DT_NOPREFIX
+        if old_font:
+            gdi32.SelectObject(dc, old_font)
+
+
+def _overlay_proc(hwnd, msg, wparam, lparam):
+    if msg == 0x0014:  # WM_ERASEBKGND
+        return 1
+    if msg == 0x000F:  # WM_PAINT
+        ps = _PAINTSTRUCT()
+        dc = user32.BeginPaint(hwnd, ctypes.byref(ps))
+        try:
+            _paint_overlay(hwnd, dc)
+        finally:
+            user32.EndPaint(hwnd, ctypes.byref(ps))
+        return 0
+    if msg == 0x0318:  # WM_PRINTCLIENT (for PrintWindow)
+        _paint_overlay(hwnd, wparam)
+        return 0
+    if msg == 0x0002:  # WM_DESTROY
+        _overlay_paints.pop(hwnd, None)
+        _flash_alpha_base.pop(hwnd, None)
+    return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+
+_OVERLAY_WNDPROC = WNDPROC(_overlay_proc)
+
+
+def _ensure_overlay_class(name):
+    if name in _overlay_classes:
+        return True
+    wc = WNDCLASSW(lpfnWndProc=_OVERLAY_WNDPROC, hInstance=kernel32.GetModuleHandleW(None), lpszClassName=name)
+    if user32.RegisterClassW(ctypes.byref(wc)) or ctypes.get_last_error() == 1410:  # ERROR_CLASS_ALREADY_EXISTS
+        _overlay_classes.add(name)
+        return True
+    return False
+
+
+def _text_width(dc, font, text):
+    gdi32.SelectObject(dc, font)
+    rect = wintypes.RECT(0, 0, 0, 0)
+    user32.DrawTextW(dc, text, -1, ctypes.byref(rect), 0x400 | 0x800 | 0x20)  # DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE
+    return rect.right
 
 
 def flash(rect, text=None):
-    """A see-through tile that never takes focus: plain white over rect, or a small card with
-    text centered on rect. Returns its handle or None."""
+    """A see-through tile that never takes focus: white with a red border over rect, or a dark
+    rounded card with text centered on rect. Returns its handle or None."""
+    if not _ensure_overlay_class("SnipJackFlash"):
+        return None
     left, top, right, bottom = rect
     ex_style = 0x08000000 | 0x80 | 0x20 | 0x8 | 0x80000  # noactivate, tool, click-through, topmost, layered
+    dpi = system_dpi()
+    scale = dpi / 96
     if text is None:
-        hwnd = user32.CreateWindowExW(ex_style, "STATIC", None, 0x80000000 | 0x6,  # WS_POPUP | SS_WHITERECT
-                                      left, top, right - left, bottom - top, None, None, None, None)
-        alpha, font = 110, None
+        w, h = max(1, right - left), max(1, bottom - top)
+        hwnd = user32.CreateWindowExW(ex_style, "SnipJackFlash", None, 0x80000000,
+                                      left, top, w, h, None, None, None, None)
+        if not hwnd:
+            return None
+        _overlay_paints[hwnd] = {"kind": "flash_box", "bg": 0x00FFFFFF,
+                                 "border": max(3, round(3 * scale)), "border_color": _colorref("#e01b4c")}
+        alpha = 165
     else:
-        scale = system_dpi() / 96
-        width, height = int(380 * scale), int(56 * scale)
-        x, y = (left + right - width) // 2, (top + bottom - height) // 2
-        hwnd = user32.CreateWindowExW(ex_style, "STATIC", text, 0x80000000 | 0x800000 | 0x1 | 0x200,
-                                      x, y, width, height, None, None, None, None)  # popup, border, centered
-        alpha = 240
-        font = gdi32.CreateFontW(-int(15 * system_dpi() / 72), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
-        if hwnd and font:
-            user32.SendMessageW(hwnd, 0x0030, font, 1)  # WM_SETFONT
-    if not hwnd:
+        font = gdi32.CreateFontW(-int(11 * dpi / 72), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+        dc = user32.GetDC(None)
+        old = gdi32.SelectObject(dc, font)
+        try:
+            max_w = int(380 * scale)
+            text_w = min(max(int(80 * scale), _text_width(dc, font, text) + int(4 * scale)), max_w)
+            text_h = _text_height(dc, font, text, text_w, 0x10)
+        finally:
+            gdi32.SelectObject(dc, old)
+            user32.ReleaseDC(None, dc)
+        pad_x, pad_y, bar_w = int(16 * scale), int(10 * scale), int(4 * scale)
+        width = bar_w + pad_x + text_w + pad_x
+        height = max(int(38 * scale), text_h + 2 * pad_y)
+        top_y = (height - text_h) // 2
+        mons = monitors()
+        mx, my = (left + right) // 2, (top + bottom) // 2
+        mon = next((m for m in mons if m[0] <= mx < m[2] and m[1] <= my < m[3]), mons[0] if mons else None)
+        if mon is not None:
+            sl, st, sr, sb = mon
+        else:
+            vx, vy, vw, vh = virtual_screen()
+            sl, st, sr, sb = vx, vy, vx + vw, vy + vh
+        x = min(max((left + right - width) // 2, sl + 8), sr - width - 8)
+        y = min(max((top + bottom - height) // 2, st + 8), sb - height - 8)
+        hwnd = user32.CreateWindowExW(ex_style, "SnipJackFlash", None, 0x80000000,
+                                      x, y, width, height, None, None, None, None)
+        if not hwnd:
+            if font:
+                gdi32.DeleteObject(font)
+            return None
+        rounded = _dwm_round(hwnd, "#555b65")
+        bar_hex = "#3ddc84" if text.startswith("Copied") else "#58a6ff"
+        _overlay_paints[hwnd] = {
+            "kind": "flash_text", "bg": _colorref("#17191c"), "bar_w": bar_w, "bar_color": _colorref(bar_hex),
+            "rounded": rounded, "edge_color": _colorref("#555b65"),
+            "runs": [(text, font, _colorref("#f4f2ec"),
+                      (bar_w + pad_x, top_y, bar_w + pad_x + text_w, top_y + text_h), 0x10)],
+        }
         if font:
-            gdi32.DeleteObject(font)
-        return None
-    if font:
-        _flash_fonts[hwnd] = font
+            _flash_fonts[hwnd] = (font,)
+        alpha = 248
+    _flash_alpha_base[hwnd] = alpha
     user32.SetLayeredWindowAttributes(hwnd, 0, alpha, 0x2)  # LWA_ALPHA
     user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
     return hwnd
+
+
+def flash_alpha(handle, fraction):
+    """Set a flash tile's opacity as a fraction (0.0 to 1.0) of its initial alpha."""
+    if handle and user32.IsWindow(handle):
+        base = _flash_alpha_base.get(handle, 165)
+        alpha = max(0, min(255, round(base * max(0.0, min(1.0, float(fraction))))))
+        user32.SetLayeredWindowAttributes(handle, 0, alpha, 0x2)
 
 
 def unflash(handle):
     """Take a flash tile down."""
     if handle:
         user32.DestroyWindow(handle)
-        font = _flash_fonts.pop(handle, None)
-        if font:
+        _overlay_paints.pop(handle, None)
+        _flash_alpha_base.pop(handle, None)
+        for font in _flash_fonts.pop(handle, ()):
             gdi32.DeleteObject(font)
 
 
@@ -1192,9 +1369,9 @@ def _text_height(dc, font, text, width, flags):
 
 
 def toast(text):
-    """A note in the bottom right corner of the main monitor, just above the taskbar, the way a
-    notification shows: the app's name over the text, wrapped to fit. It never takes focus and
-    lets clicks through. Returns its handle or None.
+    """A dark rounded note in the bottom right corner of the main monitor, just above the taskbar:
+    the app's name over the text, wrapped to fit. It never takes focus and lets clicks through.
+    Returns its handle or None.
 
     >>> handle = toast("Checking for a newer version of SnipJack...")
     >>> bool(handle) and user32.IsWindowVisible(handle) == 1
@@ -1203,16 +1380,19 @@ def toast(text):
     >>> user32.IsWindow(handle)
     0
     """
+    if not _ensure_overlay_class("SnipJackToast"):
+        return None
     dpi = system_dpi()
     scale = dpi / 96
-    pad, gap, width = int(14 * scale), int(4 * scale), int(340 * scale)
+    pad, gap, bar_w, width = int(14 * scale), int(4 * scale), int(4 * scale), int(350 * scale)
+    text_x, text_w = bar_w + pad, width - bar_w - 2 * pad
     title_font = gdi32.CreateFontW(-int(10 * dpi / 72), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
     body_font = gdi32.CreateFontW(-int(10 * dpi / 72), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
     dc = user32.GetDC(None)
     old = gdi32.SelectObject(dc, body_font)
     try:
-        title_h = _text_height(dc, title_font, APP_NAME, width - 2 * pad, 0x20)  # DT_SINGLELINE
-        body_h = _text_height(dc, body_font, text, width - 2 * pad, 0x10)  # DT_WORDBREAK
+        title_h = _text_height(dc, title_font, APP_NAME, text_w, 0x20)  # DT_SINGLELINE
+        body_h = _text_height(dc, body_font, text, text_w, 0x10)  # DT_WORDBREAK
     finally:
         gdi32.SelectObject(dc, old)
         user32.ReleaseDC(None, dc)
@@ -1222,21 +1402,25 @@ def toast(text):
         area.right, area.bottom = primary_size()
     margin = int(12 * scale)
     ex_style = 0x08000000 | 0x80 | 0x20 | 0x8 | 0x80000  # noactivate, tool, click-through, topmost, layered
-    # the dialog class paints the same face color its labels ask it for, so the card is one color
-    hwnd = user32.CreateWindowExW(ex_style, "#32770", None, 0x80000000 | 0x800000 | 0x02000000,  # popup, border,
-                                  area.right - width - margin, area.bottom - height - margin,  # clip children
+    hwnd = user32.CreateWindowExW(ex_style, "SnipJackToast", None, 0x80000000 | 0x02000000,
+                                  area.right - width - margin, area.bottom - height - margin,
                                   width, height, None, None, None, None)
     if not hwnd:
         gdi32.DeleteObject(title_font)
         gdi32.DeleteObject(body_font)
         return None
-    for words, font, top, tall in ((APP_NAME, title_font, pad, title_h), (text, body_font, pad + title_h + gap, body_h)):
-        label = user32.CreateWindowExW(0, "STATIC", words, 0x40000000 | 0x10000000 | 0x80,  # child, visible, no &
-                                       pad, top, width - 2 * pad, tall, hwnd, None, None, None)
-        if label and font:
-            user32.SendMessageW(label, 0x0030, font, 0)  # WM_SETFONT
+    rounded = _dwm_round(hwnd, "#555b65")
+    _overlay_paints[hwnd] = {
+        "kind": "toast", "bg": _colorref("#17191c"), "bar_w": bar_w, "bar_color": _colorref("#58a6ff"),
+        "rounded": rounded, "edge_color": _colorref("#555b65"),
+        "runs": [
+            (APP_NAME, title_font, _colorref("#f4f2ec"), (text_x, pad, text_x + text_w, pad + title_h), 0x20),
+            (text, body_font, _colorref("#d4dbe5"),
+             (text_x, pad + title_h + gap, text_x + text_w, pad + title_h + gap + body_h), 0x10),
+        ],
+    }
     _toast_fonts[hwnd] = tuple(font for font in (title_font, body_font) if font)
-    user32.SetLayeredWindowAttributes(hwnd, 0, 245, 0x2)  # LWA_ALPHA
+    user32.SetLayeredWindowAttributes(hwnd, 0, 248, 0x2)  # LWA_ALPHA
     user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
     return hwnd
 
@@ -1245,6 +1429,7 @@ def untoast(handle):
     """Take a toast down."""
     if handle:
         user32.DestroyWindow(handle)
+        _overlay_paints.pop(handle, None)
         for font in _toast_fonts.pop(handle, ()):
             gdi32.DeleteObject(font)
 
@@ -2274,27 +2459,47 @@ def pixel_size(rect):
     return rect[2] - rect[0], rect[3] - rect[1]
 
 
+def _apply_overlay_ex(top, hidden=False):
+    flags = getattr(top, "_snipjack_ex_flags", None)
+    if flags is None:
+        return
+    hwnd = tk_window_id(top)
+    if not hwnd:
+        return
+    ex = user32.GetWindowLongW(hwnd, -20)
+    new_ex = (ex | flags | 0x20) if hidden else ((ex & ~0x20) | flags)
+    if new_ex != ex:
+        user32.SetWindowLongW(hwnd, -20, new_ex)
+
+
 def overlay_window(top, kind):
     """Make top a borderless window over everything, before it shows; "show", "orb", "card" and
     "frame" ones are see-through where they're painted the color this returns (and click-through
-    where needed). Setting noactivate/tool styles before deiconify prevents orb/frame from stealing
-    focus on Windows."""
+    where needed). Setting noactivate/tool styles before deiconify prevents orb/frame/show from
+    stealing focus on Windows, and Windows 11 DWM rounding gives orb and card crisp corners and a
+    shadow without colorkey fringes."""
     top.overrideredirect(True)
     top.attributes("-topmost", True)
-    if kind in ("orb", "frame"):
+    key = None
+    if kind in ("orb", "frame", "show", "card"):
         top.update_idletasks()
         hwnd = tk_window_id(top)
-        ex = user32.GetWindowLongW(hwnd, -20)
-        user32.SetWindowLongW(hwnd, -20, ex | 0x08000000 | 0x80 | (0x20 if kind == "frame" else 0))
-    if kind in ("show", "orb", "card", "frame"):
-        key = "#010203"
-        top.attributes("-transparentcolor", key)
-        return key
-    return None
+        if kind in ("orb", "frame", "show"):
+            top._snipjack_ex_flags = 0x08000000 | 0x80 | (0x20 if kind in ("frame", "show") else 0)
+        rounded = False
+        if kind in ("orb", "card"):
+            rounded = _dwm_round(hwnd, "#555b65" if kind == "orb" else "#807d75")
+        if not rounded:
+            key = "#010203"
+            # Set -transparentcolor BEFORE SetWindowLongW because Tk rewrites GWL_EXSTYLE.
+            top.attributes("-transparentcolor", key)
+        _apply_overlay_ex(top)
+    return key
 
 
 def overlay_shown(top, screen, kind):
     """Finish showing an overlay: lift an orb or frame; activate a card."""
+    _apply_overlay_ex(top)
     if kind in ("orb", "frame"):
         top.lift()
     elif kind == "card":
@@ -2307,6 +2512,7 @@ def overlay_shown(top, screen, kind):
 def overlay_visible(top, show):
     """Hide or show an overlay (the orb, the instruction box) without moving focus."""
     top.attributes("-alpha", 1.0 if show else 0.0)
+    _apply_overlay_ex(top, hidden=not show)
     top.update_idletasks()
 
 

@@ -68,6 +68,31 @@ def to_send(typed, offered):
     return typed.strip() or offered
 
 
+def cycle_history(items, index, direction, draft=""):
+    """Step through recent instructions with Up (direction=-1) and Down (direction=1).
+    items is newest-first; index is None while editing draft.
+
+    >>> items = ["Pick blue", "Shortest"]
+    >>> cycle_history(items, None, -1, "my ")
+    (0, 'Pick blue')
+    >>> cycle_history(items, 0, -1, "my ")
+    (1, 'Shortest')
+    >>> cycle_history(items, 1, 1, "my ")
+    (0, 'Pick blue')
+    >>> cycle_history(items, 0, 1, "my ")
+    (None, 'my ')
+    """
+    if not items:
+        return None, draft
+    if direction < 0:
+        nxt = 0 if index is None else min(index + 1, len(items) - 1)
+        return nxt, items[nxt]
+    if index is None or index <= 0:
+        return None, draft
+    nxt = index - 1
+    return nxt, items[nxt]
+
+
 class AskBox:
     """The card. root: the app's Tk root; px(n): n at 100 percent in this screen's units. on_send
     (instruction) and on_cancel() are called once, then it's gone."""
@@ -83,11 +108,18 @@ class AskBox:
         self.checking = None
         self.at = None
         self.front = None
+        self.history = ()
+        self.history_index = None
+        self.draft = ""
+        self._hint_text = KEYS_HINT
 
-    def open(self, area, offered, question=None, title=None, status=None):
+    def open(self, area, offered, question=None, title=None, status=None, history=()):
         """Up by area, offering offered (grey); question: the CLI's question, for an ask-back;
         title & status: header naming who is asked about what when prompting upfront."""
         self.offered = offered if question is None else ""
+        self.history = tuple(dict.fromkeys(h for h in history if isinstance(h, str) and h.strip())) if question is None else ()
+        self.history_index = None
+        self.draft = ""
         px = self.px
         top = self.top = tk.Toplevel(self.root)
         top.withdraw()
@@ -98,6 +130,8 @@ class AskBox:
             top.configure(bg=bg)
         words = tkfont.Font(root=self.root, family=plat.ui["font"], size=plat.ui["text_size"] + 1)
         small = tkfont.Font(root=self.root, family=plat.ui["font"], size=plat.ui["small_size"])
+        display_font = plat.ui["display_font"] if plat.ui["display_font"] in tkfont.families(self.root) else plat.ui["font"]
+        btn_font = tkfont.Font(root=self.root, family=display_font, size=plat.ui["small_size"], weight="bold")
         pad, radius = px(12), px(12)
         width = px(WIDTH)
         canvas = tk.Canvas(top, bg=bg, highlightthickness=0, bd=0)
@@ -116,11 +150,24 @@ class AskBox:
             y = canvas.bbox(self.title_item)[3] + px(6)
         line = words.metrics("linespace")
         entry_h = line + px(10)
+        btn_label = "Send" if question is not None else "Ask"
+        btn_w = max(px(46), btn_font.measure(btn_label) + px(18))
+        entry_w = width - 2 * pad - btn_w - px(6)
         entry = tk.Entry(canvas, font=words, bd=0, relief="flat", bg=ui.FIELD, fg=ui.INK, insertbackground=ui.INK,
                          highlightthickness=1, highlightbackground=ui.RULE, highlightcolor=ui.BLUE)
-        canvas.create_window(pad, y, window=entry, anchor="nw", width=width - 2 * pad, height=entry_h)
+        canvas.create_window(pad, y, window=entry, anchor="nw", width=entry_w, height=entry_h)
+        ask_btn = tk.Label(canvas, text=btn_label, font=btn_font, bg=ui.BLUE, fg=ui.ON_INK, cursor="hand2",
+                           bd=0, padx=0, pady=0)
+        ask_btn.bind("<Enter>", lambda _e: ask_btn.configure(bg=ui.BLUE_DEEP))
+        ask_btn.bind("<Leave>", lambda _e: ask_btn.configure(bg=ui.BLUE))
+        ask_btn.bind("<Button-1>", self.send)
+        canvas.create_window(pad + entry_w + px(6), y, window=ask_btn, anchor="nw", width=btn_w, height=entry_h)
         y += entry_h + px(6)
-        hint = canvas.create_text(pad, y, text=KEYS_HINT if question is None else BACK_HINT,
+        hint_text = KEYS_HINT if question is None else BACK_HINT
+        if question is None and len(self.history) > 1:
+            hint_text = f"{KEYS_HINT}   ↑/↓ recent"
+        self._hint_text = hint_text
+        hint = canvas.create_text(pad, y, text=hint_text,
                                   anchor="nw", fill=ui.MUTED, font=small, width=width - 2 * pad)
         height = canvas.bbox(hint)[3] + pad
         self.hint, self.canvas, self.entry = hint, canvas, entry
@@ -130,7 +177,9 @@ class AskBox:
                                                    fill=ui.FACE, outline=ui.EDGE, width=4)
             card = card.resize((width, height), Image.LANCZOS)
             if key.startswith("#"):
-                card = Image.alpha_composite(Image.new("RGBA", card.size, key), card)
+                ground = Image.new("RGBA", card.size, key)
+                ground.paste(card, mask=card.getchannel("A").point(lambda a: 255 if a >= 128 else 0))
+                card = ground.convert("RGB")
             self.images = [ImageTk.PhotoImage(card, master=self.root)]
             canvas.create_image(0, 0, image=self.images[0], anchor="nw")
             canvas.tag_lower(canvas.find_all()[-1])
@@ -142,8 +191,10 @@ class AskBox:
         self.ghost_label.bind("<Button-1>", lambda _e: (entry.focus_force(), "break")[1])
         self.words_font = words
         for sequence, handler in (("<Return>", self.send), ("<KP_Enter>", self.send), ("<Escape>", self.cancel),
-                                  ("<Right>", self.take), ("<Tab>", self.take), ("<KeyRelease>", self.update_ghost),
-                                  ("<KeyPress>", self.update_ghost_later), ("<FocusIn>", self.focused),
+                                  ("<Right>", self.take), ("<Tab>", self.take),
+                                  ("<Up>", lambda _e: self._cycle(-1)), ("<Down>", lambda _e: self._cycle(1)),
+                                  ("<KeyRelease>", self.update_ghost),
+                                  ("<KeyPress>", self._on_key_press), ("<FocusIn>", self.focused),
                                   ("<Button-1>", self.focused)):
             entry.bind(sequence, handler)
         top.bind("<Escape>", self.cancel)
@@ -204,9 +255,26 @@ class AskBox:
 
     def focused(self, _event=None):
         if self.click_to_type and self.top is not None:
-            self.canvas.itemconfigure(self.hint, text=KEYS_HINT if self.offered else BACK_HINT,
-                                      fill=ui.MUTED)
+            self.canvas.itemconfigure(self.hint, text=self._hint_text, fill=ui.MUTED)
             self.entry.focus_force()
+
+    def _on_key_press(self, event=None):
+        if event is not None and event.keysym not in ("Up", "Down", "Return", "KP_Enter", "Escape", "Tab", "Right"):
+            self.history_index = None
+        self.update_ghost_later(event)
+
+    def _cycle(self, direction):
+        if not self.history or self.top is None:
+            return "break"
+        if self.history_index is None:
+            self.draft = self.entry.get()
+        self.history_index, text = cycle_history(self.history, self.history_index, direction, self.draft)
+        self.entry.delete(0, "end")
+        if text:
+            self.entry.insert(0, text)
+        self.entry.icursor("end")
+        self.update_ghost()
+        return "break"
 
     def update_ghost_later(self, _event=None):
         if self.top is not None:

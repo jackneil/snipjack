@@ -220,6 +220,7 @@ class AnswerOptions:
         value = self.backend_var.get()
         if value in core.ANSWER_BACKENDS:
             self.app.save(answer=dict(self.app.settings()["answer"], backend=value))
+            self.app._refresh_panel()
 
     def text(self):
         return self.about.get("1.0", "end-1c") if self.about is not None else ""
@@ -292,6 +293,7 @@ class AnswerOptions:
     def close(self):
         self.save_instruction()
         self.save_about()
+        self.app._refresh_panel()
         win, self.win = self.win, None
         self.about = self.instruction = None
         if win is not None and win.winfo_exists():

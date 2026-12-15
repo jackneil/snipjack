@@ -83,6 +83,7 @@ class AnswerRun:
         self.box = None  # the instruction box while it's open (askbox.AskBox)
         self.site = ""  # answer.site_key of the question's window: its last instruction is kept
         self.read_done = False  # the question is read and numbered: it can be asked about
+        self.page_changed = False
         self.on_sent = lambda pasted: self.guarded(lambda: self.sent_off(pasted))
 
     # -- the plumbing: timers, workers, the end --
@@ -134,10 +135,21 @@ class AnswerRun:
         self.later(POLL_MS, poll)
 
     def say(self, status, short=None):
-        """The status line; with a CLI, short (a few words) goes on the orb too."""
+        """The status line, and on the orb when short is given."""
         self.app.status.set(status)
-        if short and self.backend != "chat":
+        if short:
             self.app.orb.say(short)
+
+    def _chat_short_name(self):
+        if not self.chat:
+            return "the chat"
+        title = core.shown_title(self.chat).lower()
+        if "chatgpt" in title:
+            return "ChatGPT"
+        if "claude" in title:
+            return "Claude"
+        name = core.app_name(self.chat)
+        return "the chat" if name == "the app" else name
 
     def grab(self, rect):
         """A picture of rect off the screen, with the orb, target frame and instruction box
@@ -222,7 +234,18 @@ class AnswerRun:
                         title = "Check before submitting"
                         words = answer.done_words(self.got, self.picked, self.clear)
                         detail = f"{status.removeprefix(words).strip()}\n{words}"
-                    app.orb.finish(self.area, title, detail=detail, sticky=True)
+                    choice_marks = self.picked
+                    if not choice_marks and choice and not self.page_changed and self.got and self.marks:
+                        source_marks = self.fresh or self.marks
+                        by_num = {m["number"]: m for m in source_marks}
+                        choice_marks = [by_num[n] for n in dict.fromkeys(self.got["numbers"]) if n in by_num]
+                    highlights = [m["rect"] for m in choice_marks] if choice_marks else ()
+                    retryable = any(phrase in status.lower() for phrase in (
+                        "keyboard or mouse", "couldn't be used just now", "covered",
+                        "lost the front", "took too long", "hasn't answered"))
+                    on_retry = (lambda: app.root.after(50, lambda: app.run("answer"))) if retryable else None
+                    app.orb.finish(self.area, title, detail=detail, sticky=True,
+                                   copy_text=choice, on_retry=on_retry, highlights=highlights)
                 elif result:
                     app.orb.finish(self.area, result, detail=status, ok=True)
                 else:
@@ -231,6 +254,8 @@ class AnswerRun:
                 log.error(traceback.format_exc())
         try:
             app.answer_button.set(core.ACTION_NAMES["answer"])
+            if getattr(app, "answer_btn", None) is not None:
+                app.answer_btn.set_kind("plain")
             if app.tray is not None:
                 app.tray.set_menu(app.tray_rows())
             panel = app.panel
@@ -351,9 +376,10 @@ class AnswerRun:
         w, h = self.area[2] - self.area[0], self.area[3] - self.area[1]
         target = f"this area ({w} x {h})" if self.fixed is not None else core.window_words(self.question)
         title = f"Ask {asker.NAMES[self.backend]} about {target}"
+        recent = list(reversed(list((settings.get("recent") or {}).values())))
         self.box = askbox.AskBox(app.root, app.px, lambda text: self.guarded(lambda: self.instructed(text)),
                                  lambda: self.guarded(self.cancelled))
-        self.box.open(self.area, offered, title=title, status="Reading...")
+        self.box.open(self.area, offered, title=title, status="Reading...", history=recent)
         self.say("Answer it: what should it do? Enter asks." + self.stop_words("to stop"))
 
     def ask_to_send(self):
@@ -432,6 +458,8 @@ class AnswerRun:
                 self.app.orb.show(self.area, "Reading the question")
                 plat.activate(self.question, timeout=0.5)
                 self.say("Answer it: reading the question..." + self.stop_words())
+        else:
+            self.app.orb.show(self.area, "Reading the question")
 
     def reader(self):
         """What the worker calls for (controls, captcha) of the question's page: plat.page_controls,
@@ -526,7 +554,7 @@ class AnswerRun:
         self.code = answer.make_code()
         self.marked = answer.draw_marks(self.sent, self.marks, self.area[:2], self.scale)
         options = dict(app.options(), kind="send", what="picture", max_width=None, go_back=False)
-        self.say("Answer it: sending the question to the chat...")
+        self.say("Answer it: sending the question to the chat...", short="Sending to chat")
         app.paste(image=self.marked, on_done=self.on_sent, remember=False, options=options,
                   message=answer.message(self.code))
         if app.job is not None and app.job.on_done is self.on_sent:
@@ -631,7 +659,9 @@ class AnswerRun:
         try:
             return plat.grab_window(live)
         except core.WindowNotDrawn:
-            return plat.grab(tuple(live["rect"]))
+            rect = tuple(live["rect"])
+            with self.app.orb.hidden(rect):
+                return plat.grab(rect)
 
     @staticmethod
     def thumb(img):
@@ -645,7 +675,7 @@ class AnswerRun:
                             note=f"no answer: changed {wait.moved}, reads {self.reads}, last parse "
                                  f"{'some' if wait.parsed else 'none'}")
         self.say(f"Answer it: waiting for the chat's answer, {round(self.app.answer_wait_s - left)} s."
-                 + self.stop_words())
+                 + self.stop_words(), short=f"Waiting for {self._chat_short_name()}")
         img = self.grab_chat()
         if img is None:
             return
@@ -709,8 +739,10 @@ class AnswerRun:
     def recheck(self):
         live = plat.window_info(self.question["id"])
         if live is None:
+            self.page_changed = True
             return self.end("The question's window closed while it was being answered. Nothing was clicked.", alert=True, note="the question's window closed")
         if core.normalize_title(live.get("title")) != core.normalize_title(self.question.get("title")):
+            self.page_changed = True
             return self.end("The question's window changed while it was being answered (another page or tab). "
                             "Nothing was clicked.", alert=True, note="the question's window changed")
         self.question = live
@@ -724,6 +756,7 @@ class AnswerRun:
         moved = core.picture_change(before, after, SAME_THUMB)
         log.info(f"answer: the question's picture changed {moved:.4f} (limit {SAME_PICTURE})")
         if moved > SAME_PICTURE:
+            self.page_changed = True
             return self.end(CHANGED, alert=True, note="the question's picture changed")
         if not self.tree:
             self.fresh = self.marks
@@ -738,6 +771,7 @@ class AnswerRun:
             return self.end(answer.stop_reason([], self.area, True), alert=True, note="a CAPTCHA on the page")
         fresh = answer.in_area(controls, self.area)
         if not answer.same_controls(self.marks, fresh):
+            self.page_changed = True
             return self.end(CHANGED, alert=True, note="the question's controls changed")
         # the positions from this read; the labels OCR filled in, carried over by order
         self.fresh = [dict(now, label=then["label"], name=answer.tree_name(then)) for now, then in zip(fresh, self.marks)]
