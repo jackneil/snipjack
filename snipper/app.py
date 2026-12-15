@@ -167,7 +167,7 @@ class App:
         self.answer_submit_var = tk.BooleanVar(master=root)
         self.answer_prompt_var = tk.BooleanVar(master=root)
         self.answer_type_var = tk.StringVar(master=root, value="fast")
-        self.answer_recheck_var = tk.StringVar(master=root, value="area")
+        self.answer_recheck_var = tk.BooleanVar(master=root, value=False)  # on: answer.recheck "choices"
         self.controls_hook = None  # the self-test's stand-in for plat.page_controls: window -> (controls, captcha)
         self.answer_options = None  # the Answer it options window (answeropts.AnswerOptions)
         self.cli_states_hook = None  # the self-test's stand-in for asker.look_up, in that window
@@ -1846,11 +1846,11 @@ class App:
     def save_answer_options(self):
         """Save the options window's choices: Submit, the prompt before each run, how a typed answer goes
         in, and what must look the same before it clicks."""
-        type_like, recheck = self.answer_type_var.get(), self.answer_recheck_var.get()
+        type_like = self.answer_type_var.get()
         self.save(answer=dict(self.settings()["answer"], submit=bool(self.answer_submit_var.get()),
                               prompt=bool(self.answer_prompt_var.get()),
                               type_like=type_like if type_like in core.TYPE_LIKE else "fast",
-                              recheck=recheck if recheck in core.RECHECK else "area"))
+                              recheck="choices" if self.answer_recheck_var.get() else "area"))
         self._refresh_panel()
 
     def open_answer_options(self):

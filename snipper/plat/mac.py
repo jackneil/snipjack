@@ -2697,7 +2697,9 @@ def overlay_shown(top, screen, kind):
         window.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces
                                       | NSWindowCollectionBehaviorFullScreenAuxiliary)
         window.setFrame_display_(top_left_to_ns(screen[:4], _primary_height()), True)
-        _round_layer(window, min(14.0, screen[3] / 2.0), "#555b65", shadow=True)
+        # no shadow: the orb sits GAP off the question and stays up while it's copied, and a window's
+        # shadow falls on the question's picture (measured: 3.5% of a small area, so every recheck failed)
+        _round_layer(window, min(14.0, screen[3] / 2.0), "#555b65", shadow=False)
         window.orderFrontRegardless()
         return
     if kind == "card":
