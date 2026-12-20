@@ -267,7 +267,7 @@ def main(argv=None):
     folder = Path(tempfile.mkdtemp(prefix="snipper-readme-"))
     core.save_settings(folder / core.SETTINGS_FILE, dict(
         core.default_settings(), box=SAMPLE_BOX, source=SAMPLE_SOURCE, spot=SAMPLE_SPOT, target=SAMPLE_TARGET,
-        message=SAMPLE_MESSAGE, tray_promoted=True,
+        message=SAMPLE_MESSAGE, tray_promoted=True, files={"folder": r"C:\Pictures\SnipJack"},
         updates={"check": True, "last": time.time(), "latest": None}))  # on, as it starts, and just checked
     for minute, (image, text) in enumerate(sample_clips()):
         core.save_history(folder / core.HISTORY_DIR, image, text, now=datetime(2026, 12, 4, 9, 10 + minute * 7, 12))

@@ -1,6 +1,6 @@
 # SnipJack
 
-Copy part of your screen, a whole window or a whole screen again and again with one key, and paste it straight into another app.
+Copy part of your screen, a whole window or a whole screen with one key. Save it to a folder or paste it straight into another app.
 
 ![The Snip tab](docs/images/snip-tab.png)
 
@@ -8,11 +8,12 @@ Copy part of your screen, a whole window or a whole screen again and again with 
 
 - **Pick what to copy once.** Drag over an area, click a window, or press S for a whole screen. It's copied right away and remembered.
 - **Copy it again with a key.** One shortcut copies the same thing again whenever you want, with a quick flash to show what was taken.
+- **Copy and save.** Keep a full-size PNG or JPEG in a folder you choose and put the same picture on the clipboard.
 - **Copy a window even when it's covered.** A picked window is copied as itself, even while other windows are on top of it, and it's followed when it moves or changes size.
 - **Paste it into a chosen spot.** Pick a spot in another app (a chat box, a document), and one shortcut copies, clicks that spot and pastes. Each paste is sent like a chat message, added under the last one like a document's next line, or just put in, and picking a spot in a well-known chat or document app picks the one that fits it.
 - **Follows the window you paste into.** If it moves, grows, gets minimized, or is closed and opened again, the paste still finds it. If some other window is in front, nothing is pasted and it tells you why.
 - **Copy the words as text.** Reads the words in what you picked and puts them on the clipboard as plain text, even text that's hard to see.
-- **Watch and send on change.** Keeps an eye on what you picked and sends it to the paste spot when it changes, with a wait you choose between sends.
+- **Watch for changes.** Save each change to a folder while you work, or send it to the paste spot.
 - **Answer a question.** Sends a question on the screen to Claude Code, Codex, or a chat like ChatGPT, reads which choice it names, and clicks it (or types its answer) back in the question's window. Submit is pressed only if you turn that on.
 - **A message with the paste.** Type a line to go in with the picture. `{time}` and `{date}` fill in when it's sent.
 - **Advanced paste settings for the odd app.** The key that sends, keys to press before or after each paste, pasting the words instead of the picture, and more, out of the way until you need them. [What do you want it to do?](#what-do-you-want-it-to-do) lists which to set for what.
@@ -66,11 +67,20 @@ If SnipJack moves an open panel out of the way, it brings it back when the actio
   - **Just put it in:** the picture and the message, and no key after.
 
   Picking a paste spot sets this from its app: a document (Word, OneNote, Google Docs, Notes, TextEdit, Pages) gets Add it under the last one, and a chat (Slack, Teams, Discord, Messages, WhatsApp, Telegram, Signal, ChatGPT, Claude, and Messenger in a browser) gets Send it. Any other app, or a spot picked again in the same kind of app (a chat after a chat), keeps what was set. The line at the bottom says when it set it. When an advanced paste setting changes what a paste does, a clickable summary line under the choice opens Advanced paste settings.
-- **3, Copy and paste now:** copies, then pastes the way Each paste says.
-- **Copy again, Copy as text, Watch for changes, Answer it:** each with its shortcut under it. **Stop watching** turns green and **Stop answering** turns blue while active; while watching, a green light also shows beside the line that says how many were sent.
+- **Save to** shows the folder for saved pictures. Choose the format and what Watch should do under **On change**.
+- **3, Copy and paste now** pastes the way Each paste says. **Copy and save** copies and writes a file. You can skip the paste spot when saving.
+- **Copy again, Copy as text, Watch for changes, Answer it** each show their shortcut. **Stop watching** turns green and **Stop answering** turns blue while active. A green light beside the count shows when Watch is running.
 - **Answer it options...:** shows a one-line summary of the current setup beside the button (Claude, Codex, or Chat window, whether it asks before each run, Submit on or off, and Timers allowed when it lets a countdown move). In its window you pick what Answer it asks (each marked Found, Not signed in or Not installed), a saved instruction, whether to ask what to do before each run (off to start with), About me, whether it presses Submit after a choice (off to start with), how it types an answer, and whether it lets a countdown or a progress bar move (see [Answer it](#answer-it)).
 
 The dark line at the bottom of the window shows `Ready` when idle, or a colored status dot beside what the last action did or why it didn't.
+
+## Saving pictures
+
+On the Snip tab, click **Choose folder...** or use the default `Pictures/SnipJack` in your home folder. Choose **PNG** for sharp text or **JPEG** for smaller photos. Click **Copy and save** or press **Ctrl+Alt+S** (**Control+Option+S** on a Mac). If you haven't picked anything yet, the picker opens first.
+
+Each press copies a fresh picture and saves it at full size. **Open folder** shows the files. Names include the date and time, like `SnipJack 2026-12-05 14-05-00.png`. A second picture in the same second gets ` (2)` before the extension. Files stay there even if you turn off or clear clip history.
+
+To keep a record as the screen changes, choose **On change → Save to folder** and click **Watch and save**. Use **Copy and save** for an immediate snapshot before or during a watch.
 
 ## Pasting
 
@@ -117,7 +127,12 @@ Text blurred until the letters run together can't be read back, and on Windows n
 
 ## Watching for changes
 
-Watch for changes (Ctrl+Alt+W) looks at what you picked every few seconds and sends it to the paste spot when it changes, once the change has held for one more look.
+Watch (Ctrl+Alt+W) uses the first picture as a starting point. It checks every few seconds and acts once a change holds for one more look. Choose what happens under **On change** on the Snip tab.
+
+- **Save to folder** saves a new picture for each change. You can keep typing. Watch leaves your clipboard alone and needs no paste spot. If it can't save a file, it stops and tells you why.
+- **Paste** sends the change to your paste spot. This is the default.
+
+Both modes use the same timing, change threshold and limit in Settings. They pause while the screen is locked or SnipJack covers the area. Switching modes, or changing the folder or format during a file watch, stops the watch. Press the shortcut again to start with the new settings.
 
 Watch sends only when it's safe to:
 
@@ -185,7 +200,7 @@ It's for forms and checklists you'd fill in yourself. It checks that it did what
 
 ![The clip history window](docs/images/clip-history.png)
 
-Every copy, paste and watch send is kept. The History tab shows how many there are and the newest few (marked `· Text` when saved text exists); click a recent clip to copy it right away, or click Open clip history to see them all.
+History keeps copies, pastes and changes saved or sent by Watch. The History tab shows how many there are and the newest few (marked `· Text` when saved text exists). Click a recent clip to copy it right away, or click Open clip history to see them all.
 
 The clip history window shows each clip with the time it was taken (and a **Copy text** link when text was saved from Copy as text or a text paste), three buttons (**Copy** puts it back on the clipboard, **Paste to spot** pastes it into the paste spot the way Copy and paste now does, and **Delete** removes it), plus a status line at the bottom. Click a clip thumbnail to open a larger preview with selectable saved text, press **Open folder** to open the clips folder, **Clear all** to delete them all after asking, or press Esc to close the window.
 
@@ -201,6 +216,7 @@ These work from any app.
 | --- | --- | --- |
 | Pick what to copy | Ctrl+Alt+A | Control+Option+A |
 | Copy again | Ctrl+Alt+C | Control+Option+C |
+| Copy and save | Ctrl+Alt+S | Control+Option+S |
 | Copy and paste now | Ctrl+Alt+V | Control+Option+V |
 | Copy as text | Ctrl+Alt+T | Control+Option+T |
 | Watch for changes | Ctrl+Alt+W | Control+Option+W |
@@ -218,10 +234,10 @@ To change one, click it or its Change button on the Shortcuts tab and press the 
 | Setting | What it does | Starts at |
 | --- | --- | --- |
 | Watching for changes: Look at it every | How often Watch looks, in seconds (1 or more). | 5 seconds |
-| Watching for changes: Wait at least | The shortest time between two sends, in seconds (5 or more). | 30 seconds |
-| Watching for changes: Send when | How much has to change before it sends, in percent (0.1 to 100). | 2 percent |
-| Watching for changes: Stop after | Watch stops by itself after this many sends. | 100 sends |
-| Clip history: Keep a history of clips | Keep every copy, paste and watch send. | On |
+| Watching for changes: Wait at least | The shortest time between saves or sends, in seconds (5 or more). | 30 seconds |
+| Watching for changes: Capture when | How much has to change, in percent (0.1 to 100). | 2 percent |
+| Watching for changes: Stop after | Watch stops by itself after this many saves or sends. | 100 |
+| Clip history: Keep a history of clips | Keep copies, pastes and changes saved or sent by Watch. | On |
 | Clip history: Keep the newest | How many clips to keep (1 to 1000). Keeping fewer than you have asks before it deletes the oldest. | 50 clips |
 | This app: Start when I sign in | Start SnipJack when you sign in to your computer. | Off |
 | This app: Check for new versions | Once a day, ask GitHub whether a newer version is out. | On |
@@ -267,7 +283,8 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 | `paste.message_at` | `"auto"` (where it fits the choice), `"after"`, `"under"` or `"above"`. | Advanced, The message goes |
 | `paste.max_width` | The widest a pasted picture can be, in pixels, or `null` for any width. | Advanced, Make pictures at most |
 | `paste.keep_cursor`, `paste.go_back` | `true` or `false`. | Advanced, Keep my cursor; Go back |
-| `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`, `answer`). | Shortcuts tab |
+| `hotkeys` | Each action's shortcut, like `"ctrl+alt+v"` (`pick`, `again`, `paste`, `panel`, `text`, `watch`, `answer`, `save`). | Shortcuts tab |
+| `files.folder`, `files.format`, `files.watch` | Folder (empty uses Pictures/SnipJack), `PNG` or `JPEG`, and whether Watch saves changes to files. | Snip tab, Save to, Format, On change |
 | `answer.submit` | Answer it presses Submit after a choice: `true` or `false`. | Answer it options, Press Submit after a choice |
 | `answer.type_like` | How a typed answer goes in: `"fast"` (quick keystrokes) or `"human"` (like a person typing). | Answer it options, When it types an answer |
 | `answer.recheck` | What has to stay the same before Answer it clicks: `"area"` (anything in what it copies) or `"choices"` (its words and the rows of the choices it clicks, for a page with a timer). | Answer it options, Let a countdown or a progress bar move |
@@ -275,7 +292,7 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 | `answer.about` | About me: up to 1000 characters sent with each question to Claude or Codex. | Answer it options, About me |
 | `answer.recent` | The last instruction used on each site, for the box's grey words (the newest 20 sites). | The instruction box |
 | `history.on`, `history.keep` | Keep a history of clips; how many. | Settings, Clip history |
-| `watch.interval`, `watch.cooldown`, `watch.threshold`, `watch.max_sends` | Seconds between looks; seconds between sends; how much has to change (0.02 is 2 percent); sends before it stops. | Settings, Watching for changes |
+| `watch.interval`, `watch.cooldown`, `watch.threshold`, `watch.max_sends` | Seconds between looks, seconds between captures, how much has to change (0.02 is 2 percent), and saves or sends before it stops. | Settings, Watching for changes |
 | `updates.check` | Ask GitHub once a day for a newer version. (The rest of `updates` is the app's own notes.) | Settings, Check for new versions |
 | `autostart` | Start when you sign in. | Settings, Start when I sign in |
 
@@ -284,7 +301,7 @@ Everything you pick and set is kept in `settings.json` in the data folder (see P
 On Windows, SnipJack sits in the tray at the bottom right; clicking its icon opens the window. On a Mac it lives in the menu bar only, with no Dock icon. Its menu has:
 
 - Open SnipJack, Show what's picked
-- Copy and paste now, Copy again, Copy as text, Watch for changes (Stop watching while it watches), Answer it (Stop answering while it runs), Pick what to copy, each with its shortcut
+- Copy and paste now, Copy and save, Copy again, Copy as text, Watch for changes or Watch and save (Stop watching while it watches), Answer it (Stop answering while it runs), Pick what to copy, each with its shortcut
 - Clip history
 - The version, or Update to the newer one when there is one, and when it last looked
 - Check for updates
@@ -308,7 +325,8 @@ Drag the app from the disk image to Applications, and open it from there, before
 ## Privacy
 
 - No account and no telemetry.
-- Your clips and settings stay on your computer, in the data folder:
+- Pictures you save go to the folder shown on the Snip tab. If you choose a shared or synced folder, anyone with access to it can see those pictures.
+- SnipJack keeps your clip history and settings in the data folder
   - Windows: `%APPDATA%\SnipJack`
   - Mac: `~/Library/Application Support/SnipJack`
 - Reading text happens on your computer, with the text reader built into Windows or macOS. Nothing is sent anywhere.

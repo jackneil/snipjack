@@ -29,13 +29,13 @@ from . import answer, answeropts, askbox, asker, core, plat, ui
 from .orb import DONE_MS, STOPPED_MS, Orb, overlaps
 
 SECTIONS = ("base", "instance", "click", "shortcuts", "follow", "text", "source", "message", "pastekinds", "watch",
-            "answer", "history", "settings", "updates", "autostart", "panel")
+            "files", "answer", "history", "settings", "updates", "autostart", "panel")
 NEW_COMBO = "ctrl+alt+shift+f3"  # what the shortcuts section moves "pick" to
 SCREEN_AT_200 = (2560, 1440)  # a common laptop screen at 200 percent: the window must fit it
 SMALL_MAC = (1280, 800)  # the smallest screen macOS 12 runs on, in points
 TEST_HOTKEYS = {"pick": "ctrl+alt+shift+f6", "again": "ctrl+alt+shift+f7", "paste": "ctrl+alt+shift+f8",
                 "panel": "ctrl+alt+shift+f9", "text": "ctrl+alt+shift+f10", "watch": "ctrl+alt+shift+f11",
-                "answer": "ctrl+alt+shift+f2"}
+                "answer": "ctrl+alt+shift+f2", "save": "ctrl+alt+shift+f4"}
 HELD_COMBO = "ctrl+alt+shift+f5"  # a helper holds this one, to prove a taken combo is reported
 OLD_MUTEX = "Local\\jack-magic-snipper"  # the personal tool this app grew from
 WINDOWS = sys.platform == "win32"
@@ -1642,6 +1642,66 @@ class SelfTest:
         check("the wait between sends can't be set under 5 seconds, nor the time between looks under 1",
               saved["cooldown"] == 5.0 and saved["interval"] == 1.0
               and (app.watch_vars["cooldown"].get(), app.watch_vars["interval"].get()) == ("5", "1"), saved)
+
+    def section_files(self):
+        """The manual button copies and saves. A watch can save while someone types,
+        without a paste spot, the clipboard, or clip history."""
+        from tkinter import ttk
+        from PIL import Image
+        app, check, pump = self.app, self.check, self.pump
+        source = self.ensure_source()
+        source.show("Save me")
+        self.to_front(source.win)
+        pump(0.3)
+        before = app.settings()
+        folder = app.folder / "Saved pictures"
+        folder.mkdir(exist_ok=True)
+        app.save(box=list(source.box()), spot=None, target=None, files={"folder": str(folder)},
+                 history={"on": False}, watch={"interval": 1, "max_sends": 1})
+        size = self.pixels(source.box())
+        try:
+            plat.clear_clipboard()
+            self.press_snip_button("Copy and save")
+            self.wait_idle()
+            files = list(folder.glob("*.png"))
+            check("Copy and save makes a PNG and copies that size with history off",
+                  len(files) == 1 and plat.clipboard_image_size() == size, (files, app.status.get()), needs=("screen",))
+            for label in ("JPEG", "Save to folder"):
+                next(w for w in ui.descendants(app.panel)
+                     if isinstance(w, ttk.Radiobutton) and w.cget("text") == label).invoke()
+            app.panel.withdraw()
+            app.idle = typing
+            app.hotkeys.fake("watch")
+            pump(1.5)
+            started = app.watching and not list(folder.glob("*.jpg"))
+            plat.clear_clipboard()
+            app.hotkeys.fake("save")
+            pump(3, until=lambda: plat.clipboard_image_size() == size)
+            manual = set(folder.glob("*.jpg"))
+            check("the save shortcut works during a watch and leaves a shut panel shut",
+                  started and app.watching and app.watch_sent == 0 and len(manual) == 1
+                  and plat.clipboard_image_size() == size and app.panel.state() == "withdrawn",
+                  (manual, app.status.get()), needs=("screen",))
+            plat.text_to_clipboard("Keep this")
+            source.show("Changed", bg="#3366cc")
+            pump(5, until=lambda: not app.watching)
+            saved = list(set(folder.glob("*.jpg")) - manual)
+            check("watch saves a stable change as JPEG without a paste spot and stops at the limit",
+                  started and not app.watching and app.watch_sent == 1 and len(saved) == 1
+                  and "1 save" in app.status.get() and plat.clipboard_text() == "Keep this",
+                  (started, saved, app.status.get()), needs=("screen",))
+            if saved:
+                with Image.open(saved[0]) as picture:
+                    check("the file holds the changed area at full size",
+                          picture.size == size and picture.format == "JPEG" and picture.getpixel((5, 5))[0] < 100,
+                          (picture.size, picture.getpixel((5, 5))))
+        finally:
+            if app.watching:
+                app.stop_watch("Stopped watching.")
+            source.show("Magic Snipper 123")
+            app.idle = long_idle
+            app.save(**{k: before[k] for k in ("box", "source", "spot", "target", "files", "history", "watch")})
+            app._refresh_panel()
 
     def section_answer(self):
         """Answer it end to end, with a stand-in chat that answers from the code in the message.

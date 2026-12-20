@@ -28,15 +28,16 @@ LOG_FILE = "snipper.log"
 ICON_FILE = "snipper.ico"
 WATCH_ICON_FILE = "snipper-watch.ico"
 
-HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch", "answer")
+HOTKEY_ACTIONS = ("pick", "again", "paste", "panel", "text", "watch", "answer", "save")
 ACTIVE_HOTKEYS = HOTKEY_ACTIONS
 DEFAULT_HOTKEYS = {"pick": "ctrl+alt+a", "again": "ctrl+alt+c", "paste": "ctrl+alt+v",
                    "panel": "ctrl+alt+p", "text": "ctrl+alt+t", "watch": "ctrl+alt+w",
-                   "answer": "ctrl+alt+shift+q"}  # not Ctrl+Alt+Q: that's AltGr+Q, the @ on a German keyboard
+                   "answer": "ctrl+alt+shift+q",  # AltGr+Q types @ on a German keyboard
+                   "save": "ctrl+alt+s"}
 ACTION_NAMES = {"pick": "Pick what to copy", "again": "Copy again", "paste": "Copy and paste now",
                 "panel": "Open this window", "text": "Copy as text", "watch": "Watch for changes",
-                "answer": "Answer it"}
-NESTED = ("hotkeys", "history", "watch", "updates", "answer")
+                "answer": "Answer it", "save": "Copy and save"}
+NESTED = ("hotkeys", "history", "watch", "updates", "answer", "files")
 IMPORT_KEYS = ("box", "spot", "target", "enter", "delay")  # tray_promoted stays behind: own tray entry
 
 MODIFIERS = ("ctrl", "alt", "shift", "cmd")  # cmd is the Windows key on Windows, Command on a Mac
@@ -511,7 +512,7 @@ def shortcuts_note():
             f"If another app already uses those keys, the old shortcut stays. The {icon} opens this window too.")
 
 
-def tray_menu(hotkeys, watching=False, versions=(), answering=False):
+def tray_menu(hotkeys, watching=False, versions=(), answering=False, saving=False):
     """The tray menu as (label, action) rows, None for a separator; the first row is the default,
     and a row whose action is None is shown greyed out. versions: the rows version_rows gives.
 
@@ -519,6 +520,7 @@ def tray_menu(hotkeys, watching=False, versions=(), answering=False):
     ('Open SnipJack', 'panel')
     ("Show what's picked", 'show')
     ('Copy and paste now\\tCtrl+Alt+V', 'paste')
+    ('Copy and save\\tCtrl+Alt+S', 'save')
     ('Copy again\\tCtrl+Alt+C', 'again')
     ('Copy as text\\tCtrl+Alt+T', 'text')
     ('Watch for changes\\tCtrl+Alt+W', 'watch')
@@ -530,7 +532,7 @@ def tray_menu(hotkeys, watching=False, versions=(), answering=False):
     ('Check for updates', 'check_updates')
     None
     ('Quit SnipJack', 'quit')
-    >>> tray_menu({})[2], tray_menu({}, watching=True)[5], tray_menu({}, answering=True)[6]
+    >>> tray_menu({})[2], tray_menu({}, watching=True)[6], tray_menu({}, answering=True)[7]
     (('Copy and paste now', 'paste'), ('Stop watching', 'watch'), ('Stop answering', 'answer'))
     >>> tray_menu({})[-3:]
     [('Clip history', 'history'), None, ('Quit SnipJack', 'quit')]
@@ -539,8 +541,9 @@ def tray_menu(hotkeys, watching=False, versions=(), answering=False):
         shown = _shown(hotkeys, action)
         return (f"{text}\t{shown}" if shown else text, action)
     return [(f"Open {APP_NAME}", "panel"), ("Show what's picked", "show"),
-            row("Copy and paste now", "paste"), row("Copy again", "again"), row("Copy as text", "text"),
-            row("Stop watching" if watching else "Watch for changes", "watch"),
+            row("Copy and paste now", "paste"), row(ACTION_NAMES["save"], "save"),
+            row("Copy again", "again"), row("Copy as text", "text"),
+            row("Stop watching" if watching else watch_action(saving), "watch"),
             row("Stop answering" if answering else "Answer it", "answer"), row("Pick what to copy", "pick"),
             ("Clip history", "history"), *([None, *versions] if versions else []), None, (f"Quit {APP_NAME}", "quit")]
 
@@ -632,7 +635,7 @@ def default_settings():
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer']
+    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer', 'files']
     >>> s["source"]
     {'kind': 'area'}
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
@@ -651,7 +654,8 @@ def default_settings():
             "updates": {"check": True, "last": None, "latest": None, "installing": None}, "autostart": False,
             "tray_promoted": False,
             "answer": {"submit": False, "backend": "auto", "about": "", "instruction": "", "prompt": False,
-                       "recent": {}, "type_like": "fast", "recheck": "area"}}
+                       "recent": {}, "type_like": "fast", "recheck": "area"},
+            "files": {"folder": "", "format": "PNG", "watch": False}}
 
 
 ANSWER_BACKENDS = ("auto", "claude", "codex", "chat")  # auto: Claude if found, else Codex, else the chat window
@@ -755,7 +759,7 @@ def migrate_v1(old):
     return new
 
 
-V2_ONLY_KEYS = ("version", "message", "hotkeys", "history", "watch", "updates", "autostart", "paste")
+V2_ONLY_KEYS = ("version", "message", "hotkeys", "history", "watch", "updates", "autostart", "paste", "files")
 
 
 def _flag(value, default):
@@ -844,6 +848,10 @@ def normalize(raw):
     'ctrl+shift+q'
     >>> normalize("junk") == default_settings() == normalize({})
     True
+    >>> normalize({"files": {"folder": 42, "format": "raw", "watch": "no"}})["files"]
+    {'folder': '', 'format': 'PNG', 'watch': False}
+    >>> normalize({"hotkeys": {"again": "Alt+Ctrl+S"}})["hotkeys"]["save"]
+    ''
     >>> [normalize({"version": 3, "answer": a})["answer"]["submit"] for a in ({"submit": True}, {"submit": "yes"}, "junk")]
     [True, False, False]
     >>> a = normalize({"version": 3, "answer": {"backend": "codex", "about": "I teach.", "recent": {"chrome|x": "Do it"}}})["answer"]
@@ -885,6 +893,18 @@ def normalize(raw):
     out["message"] = out["message"] if isinstance(out["message"], str) else ""
     out["hotkeys"] = {action: combo if isinstance(combo, str) else DEFAULT_HOTKEYS.get(action, "")
                       for action, combo in out["hotkeys"].items()}
+    # An older install may already have assigned the new default to another action.
+    saved_keys = raw.get("hotkeys")
+    if (isinstance(saved_keys, dict) and "save" not in saved_keys
+            and hotkey_clash(out["hotkeys"], "save", DEFAULT_HOTKEYS["save"])):
+        out["hotkeys"]["save"] = ""
+    files = out["files"]
+    folder = files["folder"]
+    if not isinstance(folder, str) or "\0" in folder or not Path(folder).is_absolute():
+        files["folder"] = ""
+    if files["format"] not in ("PNG", "JPEG"):
+        files["format"] = "PNG"
+    files["watch"] = _flag(files["watch"], False)
     on, keep = history_options(out)
     out["history"] = dict(out["history"], on=on, keep=keep)
     interval, cooldown, threshold, max_sends = watch_numbers(out["watch"])
@@ -2128,16 +2148,78 @@ def watch_numbers(watch):
             number("threshold", 0.02, 0.001, 1.0), int(number("max_sends", WATCH_MAX_SENDS, 1, 100000)))
 
 
-def watch_status(sent, last_at):
+def watch_action(saving):
+    """Name the Watch button and menu item for the chosen destination."""
+    return "Watch and save" if saving else ACTION_NAMES["watch"]
+
+
+def watch_status(sent, last_at, saving=False):
     """The status line while watching.
 
     >>> from datetime import datetime
     >>> watch_status(0, None), watch_status(3, datetime(2026, 12, 5, 14, 5))
     ('Watching: nothing sent yet', 'Watching: 3 sent, last at 14:05')
     """
+    verb = "saved" if saving else "sent"
     if not sent or last_at is None:
-        return "Watching: nothing sent yet"
-    return f"Watching: {sent} sent, last at {last_at.strftime('%H:%M')}"
+        return f"Watching: nothing {verb} yet"
+    return f"Watching: {sent} {verb}, last at {last_at.strftime('%H:%M')}"
+
+
+# ---- saved pictures ----
+
+def capture_folder(files):
+    """The chosen folder, or the default in Pictures before a folder is picked."""
+    return Path(files["folder"]) if files["folder"] else Path.home() / "Pictures" / APP_NAME
+
+
+def save_capture(files, image, now=None):
+    """Save a full-size picture outside the rolling clip history. Never overwrite another
+    picture, even if the clock repeats or another instance picks the same name.
+
+    >>> from PIL import Image
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> files = {"folder": str(folder), "format": "PNG"}
+    >>> pic, when = Image.new("RGBA", (4, 3), "red"), datetime(2026, 12, 5, 14, 5)
+    >>> first = save_capture(files, pic, when)
+    >>> second = save_capture(files, Image.new("RGB", (1, 1)), when)
+    >>> third = save_capture(dict(files, format="JPEG"), pic, when)
+    >>> clear_history(folder)
+    0
+    >>> for path in (first, second, third):
+    ...     with Image.open(path) as saved:
+    ...         print(path.name, saved.format, saved.size)
+    SnipJack 2026-12-05 14-05-00.png PNG (4, 3)
+    SnipJack 2026-12-05 14-05-00 (2).png PNG (1, 1)
+    SnipJack 2026-12-05 14-05-00.jpg JPEG (4, 3)
+    """
+    folder = capture_folder(files)
+    if not files["folder"]:
+        folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{APP_NAME} {(now or datetime.now()):%Y-%m-%d %H-%M-%S}"
+    fmt = files["format"]
+    ext = "jpg" if fmt == "JPEG" else "png"
+    dpi = image.info.get("dpi")
+    options = {"dpi": dpi} if dpi else {}
+    if fmt == "JPEG":
+        image = image.convert("RGB")
+        options["quality"] = 95
+    count = 1
+    while True:
+        suffix = f" ({count})" if count > 1 else ""
+        path = folder / f"{stem}{suffix}.{ext}"
+        try:
+            stream = path.open("xb")
+            break
+        except FileExistsError:
+            count += 1
+    try:
+        with stream:
+            image.save(stream, fmt, **options)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return path
 
 
 # ---- clip history ----
@@ -3117,7 +3199,7 @@ def spot_hover_hint(window, previous_target, source_window_id=None):
     return text, False
 
 
-def watch_pill_text(sent, paused=None):
+def watch_pill_text(sent, paused=None, saving=False):
     """Short status for the on-screen Watch pill.
 
     >>> watch_pill_text(0), watch_pill_text(3), watch_pill_text(1, "Paused: the window it pastes into is covering the area.")
@@ -3136,6 +3218,8 @@ def watch_pill_text(sent, paused=None):
         if "covering" in low or "covers" in low or "on the screen" in low:
             return "Paused: covered"
         return "Paused"
+    if saving:
+        return f"Watching · {sent} saved"
     return f"Watching · {sent} sent" if sent else "Watching"
 
 

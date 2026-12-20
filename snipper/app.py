@@ -1,5 +1,6 @@
 """The app layer: the panel, the overlays, the flash, show-what's-picked, and the paste with
 its guards. It reaches the OS only through plat, and keeps its pure logic in core."""
+import errno
 import logging
 import queue
 import shutil
@@ -14,7 +15,7 @@ import tkinter as tk
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from tkinter import font as tkfont, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from types import SimpleNamespace
 
 import certifi
@@ -123,6 +124,9 @@ class App:
         self.paste_keys_shown = {name: tk.StringVar(master=root) for name in ("send_key", "before", "after")}
         self.advanced_win = None  # the Advanced paste settings window, when it's open
         self.message_var = tk.StringVar(master=root)
+        self.save_folder_var = tk.StringVar(master=root)
+        self.save_format_var = tk.StringVar(master=root)
+        self.watch_files_var = tk.BooleanVar(master=root)
         self.history_dir = self.folder / core.HISTORY_DIR
         self.history_win = self.history_inner = self.preview_win = None
         self.history_images, self.history_cells, self.preview_image = [], 0, None
@@ -341,15 +345,16 @@ class App:
             self.hotkeys.stop()
 
     def tray_rows(self, hotkeys=None):
-        last, checked = self.settings()["updates"].get("last"), None
+        settings = self.settings()
+        last, checked = settings["updates"].get("last"), None
         try:
             checked = datetime.fromtimestamp(last) if isinstance(last, (int, float)) and last > 0 else None
         except (OSError, OverflowError, ValueError):  # a time no clock can show: leave the line out
             pass
         versions = core.version_rows(__version__, self.update[0] if self.update else None, self.update_note, checked)
-        return core.tray_menu(self.settings()["hotkeys"] if hotkeys is None else hotkeys,
+        return core.tray_menu(settings["hotkeys"] if hotkeys is None else hotkeys,
                               watching=self.watching, versions=versions,
-                              answering=self.answering is not None)
+                              answering=self.answering is not None, saving=settings["files"]["watch"])
 
     # -- new versions --
 
@@ -730,10 +735,10 @@ class App:
         else:
             widget.configure(text="Copied", fg=ui.GREEN)
 
-            def undo(w=widget, text=restore_text, fg=label_fg):
+            def undo(w=widget, text=restore_text):
                 self._copy_timers.pop(w, None)
                 if w.winfo_exists():
-                    w.configure(text=text, fg=fg)
+                    w.configure(text=text, fg=label_fg)
         self._copy_timers[widget] = self.root.after(1200, undo)
 
     def _recent_copy(self, stem, caption, original):
@@ -1084,7 +1089,7 @@ class App:
 
     # -- watching the area --
     #
-    # A watch is a session made when it starts: the area, the paste spot's window as it is then
+    # A watch keeps the area and either the file settings or the paste spot's window as it is then
     # (id, app, class, title with unread counts taken out, and the rect the spot was picked in),
     # the message, Enter and its wait, and the numbers, all fixed then and never read from the
     # settings again. Each look at the area:
@@ -1093,8 +1098,8 @@ class App:
     #     send, with no one at the keyboard, is the chat naming itself, and is taken on);
     #   - is skipped (nothing sent, the starting point kept) while the screen is locked, the screen
     #     can't be copied, or the window it pastes into or one of this app's own covers the area;
-    #   - sends a change once it has held for one more look, the wait between sends is over, and no
-    #     one has touched the keyboard or mouse for IDLE_BEFORE_SEND_S; until then it keeps checking.
+    #   - saves a change once it has held for one more look and the cooldown is over. Pasting
+    #     also waits for no one to touch the keyboard or mouse for IDLE_BEFORE_SEND_S.
     # A send pastes only into that same window, then puts the windows back: the one that showed the
     # area on top again if the paste's window now covers it, and the keyboard to the window that had
     # it. The area is looked at afresh once it settles. Stopping cancels every timer the watch set
@@ -1106,25 +1111,11 @@ class App:
         else:
             self.start_watch()
 
-    def start_watch(self):
-        """Start watching, or say in plain words why it can't: nothing to copy, no paste spot, the
-        paste spot's window isn't open or is showing another tab with what it copies in it too
-        (core.other_tab), or the window it copies is the one it pastes into. Windows
-        that overlap are fine: what's on top of an area is checked at each look, and a window is
-        copied as itself whatever covers it."""
-        picked = self.picked_now()
+    def _watch_destination(self, picked):
+        """Check and freeze the paste spot and window for a watch that sends to an app."""
         spot, target = self.saved_spot()
-        if picked.why:
-            self.show_panel(f"Can't watch: {picked.why}")
-            return
-        if picked.rect is None:
-            self.show_panel("Can't watch: pick what to copy first.")
-            return
         if spot is None or not target:
             self.show_panel("Can't watch: pick a paste spot first.")
-            return
-        if not plat.permissions()["screen"]:
-            self.show_panel(f"Can't watch: {core.permission_off('screen')}")
             return
         window = plat.find_window(target, exclude=self.own_windows())
         if window is None:
@@ -1143,14 +1134,37 @@ class App:
         if self._other_tab(target, window, picked, self.own_windows()):  # after the sure refusals above
             self.show_panel(core.other_tab_message(target, lead="Can't watch"))
             return
-        box = picked.rect if picked.kind != "window" else None
-        settings = self.settings()
-        interval, cooldown, threshold, max_sends = core.watch_numbers(settings["watch"])
-        self.watch_number += 1
         snapshot = dict(core.target_record(window), title=core.normalize_title(window.get("title")),
                         rect=target.get("rect"))  # the rect the spot was picked in, to follow from
+        return spot, snapshot
+
+    def start_watch(self):
+        """A watch saves to a folder or pastes into an app. Only pasting needs a target window."""
+        picked = self.picked_now()
+        if picked.why or picked.rect is None:
+            self.show_panel(f"Can't watch: {picked.why or 'pick what to copy first.'}")
+            return
+        if not plat.permissions()["screen"]:
+            self.show_panel(f"Can't watch: {core.permission_off('screen')}")
+            return
+        settings = self.settings()
+        files = settings["files"] if settings["files"]["watch"] else None
+        spot = snapshot = None
+        if files:
+            if files["folder"] and not core.capture_folder(files).is_dir():
+                self.tell("Can't watch: the save folder isn't available. Choose a folder on the Snip tab.",
+                          self.panel_look() != "front")
+                return
+        else:
+            destination = self._watch_destination(picked)
+            if destination is None:
+                return
+            spot, snapshot = destination
+        box = picked.rect if picked.kind != "window" else None
+        interval, cooldown, threshold, max_sends = core.watch_numbers(settings["watch"])
+        self.watch_number += 1
         session = SimpleNamespace(
-            number=self.watch_number, box=box, picked=picked, source=picked.window, spot=spot, target=snapshot,
+            number=self.watch_number, box=box, picked=picked, source=picked.window, spot=spot, target=snapshot, files=files,
             message=str(settings.get("message") or ""), paste=core.paste_options(settings), interval=interval,
             cooldown=cooldown, threshold=threshold, max_sends=max_sends, detector=core.ChangeDetector(threshold),
             sent=0, last=None, last_at=None, sent_at=None, adopt_until=None, failures=0, errors=0,
@@ -1158,12 +1172,11 @@ class App:
         self.session, self.watching, self.watch_sent = session, True, 0
         wait = FLASH_SETTLE_MS if self._clear_cards([box] if box is not None else None) else 0
         if box is not None and self.panel is not None and self.panel.state() == "normal" and self._covers(box):
+            session.restore_panel = self.panel_look()
             plat.withdraw_now(self.panel)  # it would cover the area
-            session.restore_panel = True
             wait = WITHDRAW_SETTLE_MS
         if self.tray is not None:
-            self.tray.set_state(icon=plat.make_icon(self.folder, watching=True),
-                                tooltip=f"{self.names['title']}: watching, 0 sent")
+            self.tray.set_state(icon=plat.make_icon(self.folder, watching=True))
             self.tray.set_menu(self.tray_rows())
         self._watch_show(session)
         self._watch_later(session, wait, self._watch_look)
@@ -1197,19 +1210,21 @@ class App:
         if self.tray is not None:
             self.tray.set_state(icon=self.icon, tooltip=self.names["tooltip"])
             self.tray.set_menu(self.tray_rows())
-        self.watch_button.set("Watch for changes")
+        self.watch_button.set(core.watch_action(self.settings()["files"]["watch"]))
         if getattr(self, "watch_btn", None) is not None:
             self.watch_btn.set_kind("plain")
         self.watch_text.set(why)
         self.status.set(why)
         (log.warning if unexpected else log.info)(f"watch: {why}")
-        panel_open = self.panel is not None and self.panel.winfo_exists() and self.panel.state() == "normal"
-        if unexpected and not show_now and not panel_open and last_area is not None:
+        # A panel behind another app can't show why capturing stopped. Leave the reason
+        # beside the watched area in that case, just as when the panel is shut.
+        panel_look = session.restore_panel if show_now else self.panel_look()
+        if unexpected and panel_look != "front" and last_area is not None:
             self.watch_orb.finish(last_area, "Watch stopped", detail=why, ok=False, sticky=True)
         else:
             self.watch_orb.close()
         if show_now:
-            self.show_panel()
+            self.return_panel(session.restore_panel)
         else:
             self._refresh_panel()
 
@@ -1235,7 +1250,8 @@ class App:
         session.timers.add(holder[0])
 
     def _watch_show(self, session):
-        said = core.watch_status(session.sent, session.last_at)
+        saving = session.files is not None
+        said = core.watch_status(session.sent, session.last_at, saving)
         if session.send_note:  # the last send didn't do all it was meant to: say what it did
             said = f"{said}. {session.send_note}"
         self.watch_button.set("Stop watching")
@@ -1245,14 +1261,15 @@ class App:
         self.status.set(said)
         area = self._watch_area(session)
         if area is not None:
-            pill = core.watch_pill_text(session.sent, session.paused)
+            pill = core.watch_pill_text(session.sent, session.paused, saving)
             mode = "paused" if session.paused else "watching"
             if self.watch_orb.top is not None and self.watch_orb.state == mode:
                 self.watch_orb.say(pill, area=area)
             else:
                 self.watch_orb.show(area, pill, mode=mode, show_elapsed=False)
         if self.tray is not None:
-            self.tray.set_state(tooltip=f"{self.names['title']}: watching, {session.sent} sent")
+            verb = "saved" if saving else "sent"
+            self.tray.set_state(tooltip=f"{self.names['title']}: watching, {session.sent} {verb}")
         self._refresh_panel()
 
     def _watch_pause(self, session, why):
@@ -1291,9 +1308,11 @@ class App:
         """True to look again later; False when the watch stopped or a send took over."""
         if self.busy or self.picking or self.capture is not None:
             return True
-        window = self._watch_target(session)
-        if window is None:
-            return False
+        window = None
+        if not session.files:
+            window = self._watch_target(session)
+            if window is None:
+                return False
         if plat.screen_locked():
             self._watch_pause(session, "Paused: the screen is locked.")
             return True
@@ -1329,6 +1348,19 @@ class App:
         if not session.detector.feed(thumb) or not core.cooldown_over(session.last, self.clock(), session.cooldown):
             self._watch_resume(session)
             return True
+        if session.files:
+            try:
+                core.save_capture(session.files, image)
+            except OSError as error:
+                log.exception("save watched picture")
+                self.stop_watch(f"Stopped watching: couldn't save the picture. {self._save_problem(error)}",
+                                unexpected=True)
+                return False
+            # No paste changed the screen. Compare the next look to exactly what was saved.
+            session.detector.sent(thumb)
+            session.paused = None
+            self._remember(image)
+            return self._watch_count(session)
         if plat.modifiers_down() or plat.buttons_down() or not core.person_idle(
                 self.idle(), time.monotonic(), IDLE_BEFORE_SEND_S, plat.last_injected()):
             self._watch_pause(session, "Waiting to send: someone is using the keyboard or mouse.")
@@ -1417,7 +1449,7 @@ class App:
         """Why the area or screen can't be watched just now, or None: the window it pastes into is
         on the screen it watches, or it or one of this app's own is over a corner or the middle of
         the area."""
-        if session.picked.kind == "screen" and self._on_screen(window, session.box):
+        if window is not None and session.picked.kind == "screen" and self._on_screen(window, session.box):
             return TARGET_ON_SCREEN
         watch_ids = {plat.tk_window_id(w) for w in self.watch_orb.orb_windows() if w.winfo_exists()}
         mine = self.own_windows() - watch_ids
@@ -1427,11 +1459,24 @@ class App:
                 under = self._window_under(point, watch_ids)
             if under is None:
                 continue
-            if under["id"] == window["id"]:
+            if window is not None and under["id"] == window["id"]:
                 return TARGET_COVERS
             if under["id"] in mine:
                 return "Paused: this app's window is covering what it watches."
         return None
+
+    def _watch_count(self, session):
+        """Count one successful paste or save. True if there is more to watch."""
+        session.sent += 1
+        self.watch_sent = session.sent
+        session.last, session.last_at, session.failures = self.clock(), datetime.now(), 0
+        self._watch_show(session)
+        if session.sent < session.max_sends:
+            return True
+        unit = "save" if session.files else "send"
+        count = f"{session.sent} {unit}{'' if session.sent == 1 else 's'}"
+        self.stop_watch(f"Stopped watching after {count}. Start it again to keep going.", unexpected=True)
+        return False
 
     def _watch_sent(self, session, pasted):
         """A send is over (on_done of its paste): True sent, False failed, None held back because
@@ -1444,18 +1489,10 @@ class App:
             self._watch_later(session, session.interval * 1000, self._watch_look)
             return
         if pasted:
-            session.sent += 1
-            self.watch_sent = session.sent
-            session.last, session.last_at, session.failures = self.clock(), datetime.now(), 0
             session.sent_at = time.monotonic()
             session.adopt_until = session.sent_at + ADOPT_TITLE_S + session.interval
-            self._watch_show(session)
-            if session.sent >= session.max_sends:
-                n = session.sent
-                self.stop_watch(f"Stopped watching after {n} send{'' if n == 1 else 's'}. Start it again to keep going.",
-                                unexpected=True)
-                return
-            self._watch_later(session, WATCH_SETTLE_MS, self._watch_rebase)
+            if self._watch_count(session):
+                self._watch_later(session, WATCH_SETTLE_MS, self._watch_rebase)
             return
         session.failures += 1
         if session.failures >= 3:
@@ -1667,7 +1704,6 @@ class App:
         OS, then saved. Says how it went in the status line; True when it changed."""
         hotkeys = self.settings()["hotkeys"]
         old = hotkeys.get(action)
-        kept = f"Kept {core.display_hotkey_or_off(old)}."
         name = core.ACTION_NAMES[action]
         if core.canonical_hotkey(old) == combo and action not in self.taken:
             self.status.set(f'"{name}" already is {core.display_hotkey(combo)}.')
@@ -1781,6 +1817,8 @@ class App:
             self._answering_busy()
             return
         if action == "watch":  # stopping must work even mid-send
+            if not self.watching and (self.picking or self.busy):
+                return
             if self.shown is not None:
                 self._clear_shown(restore=False, bring_back=True)
             try:
@@ -1795,6 +1833,7 @@ class App:
             self._clear_shown(restore=False, bring_back=action in ("panel", "history"))
         try:
             {"pick": self.pick_area, "spot": self.pick_spot, "again": self.copy_again,
+             "save": lambda: self.copy_again(files=self.settings()["files"]),
              "paste": lambda: self.paste(from_panel=from_panel), "panel": self.show_panel, "show": self.show_picks,
              "text": self.copy_text, "history": self.show_history}[action]()
         except Exception:
@@ -1966,7 +2005,7 @@ class App:
         self.stop_watch(f"Stopped watching: you're picking {what}.")
         return " Watching stopped; start it again to use what you picked."
 
-    def pick_area(self):
+    def pick_area(self, files=None):
         """The picker: drag over an area, click a window, or press S for a whole screen. What's
         picked is copied at once and remembered."""
         note = self._stop_watch_for("what to copy")
@@ -1982,23 +2021,19 @@ class App:
                 said = f"Window picked and copied: {core.window_words(window)}.{note}"
                 # once the overlay is gone, in case its app draws it only on the screen
                 self.root.after(200, lambda: self._guarded(
-                    lambda: self._copy(picked, said, "Window picked, but not copied", note)))
+                    lambda: self._copy(picked, said, "Window picked, but not copied", note, files)))
                 return
             rect = pick["rect"]
             clip = crop(rect)
-            if clip is not None:
-                plat.image_to_clipboard(clip)
             if pick["kind"] == "screen":
                 self.save(source={"kind": "screen", "screen": {"rect": list(rect)}})
             else:
                 self.save(box=list(rect))
-            if clip is not None:
-                self._remember(clip)
             what = "Screen" if pick["kind"] == "screen" else "Area"
             if clip is None:  # the screen couldn't be frozen, so there is nothing to copy yet
                 self._done(f"{what} picked, but not copied: {core.permission_off('screen')}{note}")
             else:
-                self._done(f"{what} picked and copied.{note}")
+                self._copy_image(clip, f"{what} picked and copied.{note}", f"{what} picked, but not copied", note, files)
         self.picking = True
         self._hide_panel_then(lambda: self.overlay("box", HINT_AREA, chosen))
 
@@ -2496,39 +2531,77 @@ class App:
 
     # -- copying and pasting --
 
-    def copy_again(self):
+    def copy_again(self, files=None):
         picked = self.picked_now()
         if picked.why:
-            self.show_panel(f"Didn't copy: {picked.why}")
+            if files:
+                self.tell(f"Couldn't copy or save: {picked.why}", self.panel_look() != "front")
+            else:
+                self.show_panel(f"Didn't copy: {picked.why}")
             return
         if picked.rect is None:
-            self.pick_area()
+            self.pick_area(files)
             return
         self.busy = True
-        self._hide_panel_then(lambda: self._copy(picked, "Copied."), rects=[picked.rect])
+        self._hide_panel_then(lambda: self._copy(picked, "Copied.", files=files), rects=[picked.rect])
 
-    def _copy(self, picked, said, failed="Didn't copy", note=""):
+    def _copy(self, picked, said, failed="Didn't copy", note="", files=None):
         """Copy what picked_now found to the clipboard, flash it and keep it in the history; the
         status line says said, or failed and why, then note."""
         why, image = picked.why, None
         if why is None:
             try:
                 image = self.grab_picked(picked)
-                plat.image_to_clipboard(image)
             except core.PermissionNeeded as reason:
                 why = str(reason)
             except core.WindowNotDrawn as error:
                 why = core.window_not_drawn(picked.window, error.why)
             except OSError:
                 log.error(traceback.format_exc())
-                why = (f"the {'window' if picked.kind == 'window' else 'screen'} couldn't be copied just now."
-                       if image is None else "the clipboard was busy. Try again.")
+                why = f"the {'window' if picked.kind == 'window' else 'screen'} couldn't be copied just now."
         if why is not None:
             self._done(f"{failed}: {why}{note}")
+            if files and self.panel_look() != "front":
+                self._show_note(self.status.get(), ALERT_NOTE_S)
             return
-        self.flash(picked.rect)
-        self._remember(image)
+        self._copy_image(image, said, failed, note, files, picked.rect)
+
+    @staticmethod
+    def _save_problem(error):
+        if isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            return "The folder is unavailable. Choose another folder."
+        if isinstance(error, PermissionError):
+            return "Choose a folder you can write to."
+        if error.errno == errno.ENOSPC:
+            return "Free up disk space or choose another drive."
+        return "Check the folder and try again."
+
+    def _copy_image(self, image, said, failed, note, files, flash_rect=None):
+        """The clipboard and file get the very same capture. Either can succeed on its own."""
+        copied = True
+        try:
+            plat.image_to_clipboard(image)
+        except OSError:
+            log.exception("copy to clipboard")
+            copied = False
+            said = f"{failed}: the clipboard was busy. Try again.{note}"
+        if files:
+            try:
+                path = core.save_capture(files, image)
+                said = (f"Copied and saved {path.name}." if copied else
+                        f"Couldn't copy to the busy clipboard. Saved {path.name}.") + note
+            except OSError as error:
+                log.exception("save capture")
+                said = f"Couldn't save the picture. {self._save_problem(error)}"
+                said += (" Copied to the clipboard." if copied else " The clipboard was busy.") + note
+        if copied:
+            if flash_rect is not None:
+                self.flash(flash_rect)
+            self._remember(image)
+        notify = files and (self.reshow or self.panel_look()) != "front"
         self._done(said)
+        if notify:
+            self._show_note(said, ALERT_NOTE_S if not copied or said.startswith("Couldn't") else 3)
 
     def copy_text(self):
         """Read the words in what's picked and put them on the clipboard as plain text."""
@@ -3005,7 +3078,7 @@ class App:
         try:
             if job.session is not None and job.session.cancelled and job.session.restore_panel:
                 # A watch stopped mid-send must let the last key land before taking focus.
-                self.show_panel()
+                self.return_panel(job.session.restore_panel)
             elif job.activated and (job.session is not None or job.options["go_back"]) and not (job.from_panel and reshown):
                 self._give_back(job)
         except Exception:
@@ -3308,6 +3381,12 @@ class App:
         live_spot, target = self.current_spot()
         self.area_text.set(core.source_text(source, box, monitors))
         self.spot_text.set(core.spot_text(live_spot, target))
+        files = settings["files"]
+        self.save_folder_var.set(str(core.capture_folder(files)))
+        self.save_format_var.set(files["format"])
+        self.watch_files_var.set(files["watch"])
+        if not self.watching:
+            self.watch_button.set(core.watch_action(files["watch"]))
         self._show_paste()
         src_rect = core.source_rect(source, box, monitors)
         if source["kind"] == "window":
@@ -3405,6 +3484,40 @@ class App:
         kind = self.options()["kind"]
         self.save_paste(**dict(core.default_paste(), kind=kind))
         self.status.set("The advanced paste settings are back to how they started.")
+
+    def choose_folder(self):
+        """Keep the previous folder on cancel. Pause captures until the dialog is gone."""
+        if self.busy or self.picking or self.answering is not None:
+            return
+        folder = core.capture_folder(self.settings()["files"])
+        self.busy = True
+        try:
+            chosen = filedialog.askdirectory(parent=self.panel, title="Save pictures to", mustexist=True,
+                                             initialdir=str(folder) if folder.is_dir() else str(Path.home()))
+        finally:
+            self.busy = False
+        if chosen:
+            self.save_file_options(folder=str(Path(chosen)))
+
+    def open_save_folder(self):
+        try:
+            self.open_folder(core.capture_folder(self.settings()["files"]))
+        except OSError:
+            log.exception("open save folder")
+            self.status.set("Couldn't open the folder. Choose another folder on the Snip tab.")
+
+    def save_file_options(self, folder=None):
+        files = self.settings()["files"]
+        changed = dict(files, folder=folder or files["folder"], format=self.save_format_var.get(),
+                       watch=self.watch_files_var.get())
+        if changed == files:
+            return
+        if self.save(files=changed):
+            if self.watching and (self.session.files or changed["watch"]):
+                self.stop_watch("Stopped watching. Start again to use the new save settings.")
+            elif self.tray is not None:
+                self.tray.set_menu(self.tray_rows())
+        self._refresh_panel()
 
     def save_watch(self, *_):
         """Save the watch numbers from their fields, kept to their ranges (at least a second between
@@ -3571,8 +3684,8 @@ class App:
             ui.Button(block, look, text=text, keys=keys, command=lambda: self.run(action)).pack(anchor="w")
 
         step(0, "1", ui.RED, "COPY FROM", self.area_text, "Pick", "pick", self._keys("pick"))
-        look.rule(f).grid(row=1, column=0, columnspan=2, sticky="we", pady=px(10))
-        step(2, "2", ui.BLUE, "PASTE INTO", self.spot_text, "Pick paste spot", "spot")
+        look.rule(f).grid(row=1, column=0, columnspan=2, sticky="we", pady=px(7))
+        step(2, "2", ui.BLUE, "PASTE INTO (OPTIONAL)", self.spot_text, "Pick paste spot", "spot")
         picture = tk.Frame(f, bg=ui.FACE)
         picture.grid(row=0, column=2, rowspan=3, sticky="nse", padx=(gap, 0), pady=(px(5), 0))
         ui.Button(picture, look, text="Show what's picked", command=lambda: self.run("show")).pack(
@@ -3588,7 +3701,7 @@ class App:
         self.map_canvas.bind("<Leave>", lambda _e: self.map_frame.configure(bg=ui.INK))
 
         box, extras = look.box(f)  # the message and what each paste does, together
-        box.grid(row=4, column=1, columnspan=2, sticky="we", pady=(px(16), 0))
+        box.grid(row=3, column=1, columnspan=2, sticky="we", pady=(px(8), 0))
         look.words(extras, text="MESSAGE TO SEND WITH IT (OPTIONAL)", kind="label", fg=ui.MUTED).pack(anchor="w")
         self.message_var.set(str(self.settings().get("message") or ""))
         entry = ttk.Entry(extras, textvariable=self.message_var, font=look.text)
@@ -3598,7 +3711,7 @@ class App:
         look.words(extras, kind="small", fg=ui.MUTED,
                    text="It goes in with the picture. {time} and {date} fill in when it's sent.").pack(anchor="w")
         paste_head = tk.Frame(extras, bg=ui.FIELD)
-        paste_head.pack(fill="x", pady=(px(10), px(2)))
+        paste_head.pack(fill="x", pady=(px(6), px(2)))
         look.words(paste_head, text="EACH PASTE", kind="label", fg=ui.MUTED).pack(side="left")
         adv_link = look.words(paste_head, text="Advanced...", kind="small", fg=ui.BLUE, cursor="hand2")
         adv_link.pack(side="right")
@@ -3614,10 +3727,16 @@ class App:
         self.also_label.bind("<Button-1>", lambda _e: self.open_advanced())
         self.also_label.pack(anchor="w", pady=(px(3), 0))
 
+        self._file_controls(f).grid(row=4, column=1, columnspan=2, sticky="we", pady=(px(8), 0))
         look.words(f, text="3", kind="step").grid(row=5, column=0, sticky="nw", padx=(0, px(14)), pady=(px(10), 0))
-        ui.Button(f, look, text="Copy and paste now", kind="go", tall=True, keys=self._keys("paste"),
-                  command=lambda: self.run("paste", from_panel=True)).grid(row=5, column=1, columnspan=2, sticky="we", pady=(px(12), 0))
-        look.rule(f).grid(row=6, column=0, columnspan=3, sticky="we", pady=px(12))
+        actions = tk.Frame(f, bg=ui.FACE)
+        actions.grid(row=5, column=1, columnspan=2, sticky="we", pady=(px(12), 0))
+        for column, (action, kind) in enumerate((("paste", "go"), ("save", "outline"))):
+            actions.grid_columnconfigure(column, weight=1, uniform="actions")
+            ui.Button(actions, look, text=core.ACTION_NAMES[action], kind=kind, tall=True, keys=self._keys(action),
+                      command=lambda a=action: self.run(a, from_panel=True)).grid(
+                row=0, column=column, sticky="we", padx=(px(8) if column else 0, 0))
+        look.rule(f).grid(row=6, column=0, columnspan=3, sticky="we", pady=px(8))
 
         more = tk.Frame(f, bg=ui.FACE)  # the rest of what it does, each with its shortcut
         more.grid(row=7, column=1, columnspan=2, sticky="we")
@@ -3643,6 +3762,29 @@ class App:
                    wrap=wrap - px(210)).pack(side="left", anchor="w")
         ui.Button(ans_row, look, text="Answer it options...", small=True,
                   command=self.open_answer_options).pack(side="right")
+
+    def _file_controls(self, parent):
+        px, look = self.px, self.look
+        box, files = look.box(parent)
+        folder = tk.Frame(files, bg=ui.FIELD)
+        folder.pack(fill="x")
+        look.words(folder, text="SAVE TO", kind="label", fg=ui.MUTED).pack(side="left")
+        path = ttk.Entry(folder, textvariable=self.save_folder_var, font=look.text, state="readonly", width=16)
+        path.pack(side="left", fill="x", expand=True, padx=px(8))
+        ui.Button(folder, look, text="Choose folder...", small=True, command=self.choose_folder).pack(side="left")
+        ui.Button(folder, look, text="Open folder", small=True, command=self.open_save_folder).pack(
+            side="left", padx=(px(6), 0))
+        choices = tk.Frame(files, bg=ui.FIELD)
+        choices.pack(fill="x", pady=(px(5), 0))
+        look.words(choices, text="FORMAT", kind="label", fg=ui.MUTED).pack(side="left")
+        for fmt in ("PNG", "JPEG"):
+            look.radio(choices, fmt, self.save_format_var, fmt, self.save_file_options).pack(
+                side="left", padx=(px(10), 0))
+        look.words(choices, text="ON CHANGE", kind="label", fg=ui.MUTED).pack(side="left", padx=(px(28), 0))
+        for text, value in (("Paste", False), ("Save to folder", True)):
+            look.radio(choices, text, self.watch_files_var, value, self.save_file_options).pack(
+                side="left", padx=(px(10), 0))
+        return box
 
     def _tab_shortcuts(self, f, wrap):
         px, look = self.px, self.look
@@ -3680,7 +3822,7 @@ class App:
         look.words(inside, textvariable=self.history_count, kind="value", wrap=look.box_wrap(wrap)).grid(
             row=0, column=0, sticky="w", pady=(0, px(4)))
         look.words(inside, wrap=look.box_wrap(wrap),
-                   text="Every copy, paste and watch send is kept here. Click a recent clip to copy it, "
+                   text="Each copy, paste and watched change is kept here. Click a recent clip to copy it, "
                         "or open clip history to copy text, preview, or paste again.").grid(row=1, column=0, sticky="w")
         self.recent = tk.Frame(inside, bg=ui.FIELD, height=1)
         self.recent.grid(row=2, column=0, sticky="w", pady=(px(12), 0))
@@ -3701,9 +3843,9 @@ class App:
             return inside
 
         watch_rows = (("Look at it every", "interval", core.WATCH_MIN_INTERVAL_S, 3600, 1, "seconds"),
-                      ("Wait at least", "cooldown", core.WATCH_MIN_COOLDOWN_S, 86400, 5, "seconds between sends"),
-                      ("Send when", "percent", 0.1, 100, 0.5, "percent of it changes"),
-                      ("Stop after", "max_sends", 1, 100000, 10, "sends"))
+                      ("Wait at least", "cooldown", core.WATCH_MIN_COOLDOWN_S, 86400, 5, "seconds between saves or sends"),
+                      ("Capture when", "percent", 0.1, 100, 0.5, "percent of it changes"),
+                      ("Stop after", "max_sends", 1, 100000, 10, "saves or sends"))
         keep_words = "Keep the newest"
         measure = tkfont.Font(root=self.root, font=look.text).measure
         before_width = max(measure(text) for text in (keep_words, *(row[0] for row in watch_rows)))

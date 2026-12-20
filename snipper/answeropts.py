@@ -74,11 +74,11 @@ class AnswerOptions:
         app = self.app
         px, look = app.px, app._look()
         self.built_at = px(1000)
-        wrap = px(460)
+        wrap = px(700)  # keep the Close button on screen at 200% without shrinking the type
         win = self.win = tk.Toplevel(app.root, bg=ui.FACE)
         win.title("Answer it options")
         win.resizable(False, False)
-        page = tk.Frame(win, bg=ui.FACE, padx=px(20), pady=px(14))
+        page = tk.Frame(win, bg=ui.FACE, padx=px(20), pady=px(8))
         page.pack(fill="both", expand=True)
 
         box, inside = look.box(page, "ASK WITH")
