@@ -322,20 +322,31 @@ def button_layout(title, keys, pad, inset, gap, stack):
             (left, top + (tall - title[1]) // 2), (-left, top + (tall - keys[1]) // 2))
 
 
+def on_change(widget, event, work):
+    """Call work() after a <Configure> or <Map> of widget's. On a Mac (plat.ui's event_timer) Tk can
+    deliver these, and run its idle callbacks, inside one of AppKit's own calls, where Python aborts
+    the app (plat.withdraw_now), so there Tcl takes the event and Python runs from a timer."""
+    if not plat.ui["event_timer"]:
+        widget.bind(event, lambda _event: work(), add="+")
+        return
+    name = widget.register(work)  # gone with the widget, maybe before the timer
+    widget.tk.call("bind", str(widget), event, f"+after 1 {{if {{[llength [info commands {name}]]}} {{{name}}}}}")
+
+
 class Face:
     """A button's drawing on a canvas: an edge, a ring inside it for the keyboard, a fill, the name
     and, when it has a shortcut, its keys. Button is one that fills a window of its own; the clip
     history draws many on one canvas. size is the room its words ask for."""
 
     def __init__(self, canvas, look, text, keys=None, kind="plain", tall=False, small=False, stack=False):
-        self.canvas, self.look, self.stack = canvas, look, stack
+        self.canvas, self.stack = canvas, stack
         self.edge, self.inset, self.gap, self.pad = self._insides(look, tall, small)
         name_font = look.label if small else look.button
         self.fonts = look.metrics(name_font), look.metrics(look.keys)
         self.block, self.ring, self.body = (canvas.create_rectangle(0, 0, 0, 0, width=0) for _ in range(3))
         self.title = canvas.create_text(0, 0, font=name_font, anchor="nw")
         self.keys = canvas.create_text(0, 0, font=look.keys, anchor="nw" if stack else "ne") if keys is not None else None
-        self.asked = self.painted = self.box = None
+        self.asked = self.painted = None
         self.word(text, keys)
         self.set_kind(kind)
 
@@ -346,10 +357,10 @@ class Face:
         return edge, edge + px(2), px(1), (px(7), px(2)) if small else (px(10), px(9) if tall else px(4))
 
     @classmethod
-    def room(cls, look, text, tall=False, small=False):
-        """The size a button that says text asks for."""
-        _edge, inset, gap, pad = cls._insides(look, tall, small)
-        font, line = look.metrics(look.label if small else look.button)
+    def small_room(cls, look, text):
+        """The size a small button that says text asks for."""
+        _edge, inset, gap, pad = cls._insides(look, False, True)
+        font, line = look.metrics(look.label)
         return button_layout((font.measure(text), line), None, pad, inset, gap, False)[0]
 
     def word(self, text, keys=None):
@@ -415,7 +426,8 @@ class Button(tk.Canvas):
         self.face = Face(self, look, self.text, None if keys is None else keys.get(), kind, tall, small, stack)
         self.configure(width=self.face.size[0], height=self.face.size[1])
         self.traces = [(var, var.trace_add("write", self._reword)) for var in (textvariable, keys) if var is not None]
-        self.bind("<Configure>", lambda event: self.face.place(0, 0, event.width, event.height))
+        self.face.place(0, 0, *self.face.size)
+        on_change(self, "<Configure>", self._fit)
         self.bind("<Enter>", self._moved)
         self.bind("<Leave>", self._moved)
         self.bind("<ButtonPress-1>", self._press)
@@ -440,7 +452,10 @@ class Button(tk.Canvas):
     def _reword(self, *_trace):
         if self.face.word(self.text, None if self.keys_var is None else self.keys_var.get()):
             self.configure(width=self.face.size[0], height=self.face.size[1])
-            self.face.place(0, 0, self.winfo_width(), self.winfo_height())
+            self._fit()
+
+    def _fit(self):
+        self.face.place(0, 0, self.winfo_width(), self.winfo_height())
 
     def _inside(self):
         x, y = self.winfo_pointerxy()

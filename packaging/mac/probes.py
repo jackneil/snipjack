@@ -848,7 +848,7 @@ def _vision_words(img):
     from Foundation import NSDictionary
 
     from snipper.plat import mac
-    png = mac._png_bytes(img.convert("RGB"))
+    png = core.png_bytes(img.convert("RGB"))
     out = []
     with objc.autorelease_pool():
         handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(mac._nsdata(png), NSDictionary.dictionary())

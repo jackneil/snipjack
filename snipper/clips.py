@@ -1,8 +1,9 @@
 """The clip history's pictures, drawn on one canvas: a grid of clips, each with its date and its Copy,
-Paste to spot and Delete buttons. Only the rows in view are drawn, and only their pictures are read
-from the disk, one at a time once the window is up. As widgets, 50 clips were 900 windows and took
+Paste to spot and Delete buttons. Only the rows in view are drawn, and only their files are read,
+the pictures one at a time once the window is up. As widgets, 50 clips were 900 windows and took
 6 to 11 seconds to show; drawn, they're one window and a quarter of a second."""
 import tkinter as tk
+from pathlib import Path
 from tkinter import font as tkfont
 
 from PIL import Image, ImageTk
@@ -12,7 +13,8 @@ from . import core, ui
 COLUMNS = 3
 KEPT_PICTURES = 60  # small pictures held in memory; the ones seen longest ago go first
 COPIED_MS = 1200  # how long a button says Copied
-NAMES = {"text": "Copy text", "copy": "Copy", "paste": "Paste to spot", "delete": "Delete"}
+NAMES = {"text": "Copy text", "copy": "Copy", "paste": "Paste to spot", "delete": "Delete"}  # in the Tab key's order
+PRESSES = ("space", "Return", "KP_Enter")  # the keys that press what has the keyboard
 STEPS = {"Left": -1, "Right": 1, "Up": -COLUMNS, "Down": COLUMNS}
 
 
@@ -64,6 +66,38 @@ def place_after(old, new, stem):
     return new[min(old.index(stem), len(new) - 1)] if stem in old else new[0]
 
 
+def read_picture(folder, stem, fit=None):
+    """The picture of clip stem, made smaller to fit (width, height) when that's given. Raises only
+    OSError when it can't be read. Pillow says SyntaxError for some damaged files, such as one whose
+    end is all zeros (the power went while it was written).
+
+    >>> import tempfile
+    >>> folder = Path(tempfile.mkdtemp())
+    >>> stem = core.save_history(folder, Image.effect_noise((600, 400), 90).convert("RGB"))
+    >>> read_picture(folder, stem).size, read_picture(folder, stem, (60, 60)).size
+    ((600, 400), (60, 40))
+    >>> file = folder / f"{stem}.png"
+    >>> data = file.read_bytes()
+    >>> second = data.index(b"IDAT", data.index(b"IDAT") + 4)
+    >>> _ = file.write_bytes(data[:second] + bytes(len(data) - second))
+    >>> read_picture(folder, stem)
+    Traceback (most recent call last):
+    ...
+    OSError: the picture can't be read: broken PNG file (chunk b'\\x00\\x00\\x00\\x00')
+    """
+    try:
+        with Image.open(Path(folder) / f"{stem}.png") as picture:
+            if fit is None:
+                picture.load()
+            else:
+                picture.thumbnail(fit)
+            return picture.copy()
+    except OSError:
+        raise
+    except Exception as error:
+        raise OSError(f"the picture can't be read: {error}") from error
+
+
 class Cell:
     """One clip as it is drawn now: the things on the canvas and where each part can be clicked."""
 
@@ -77,21 +111,23 @@ class ClipGrid(tk.Canvas):
     of a clip ("open" is its picture; see NAMES) to what a click on it calls with the clip's name.
     The keyboard: arrows, Page Up, Page Down, Home and End go from clip to clip, Tab from part to
     part and on to the next clip, Space or Return press the part, and whatever has the keyboard is
-    scrolled into view with a ring on it. A click shows no ring."""
+    scrolled into view with a ring on it. A click shows no ring; the first key after one shows it."""
 
-    def __init__(self, parent, look, folder, do, on_scroll=None):
+    def __init__(self, parent, look, folder, do):
         super().__init__(parent, bg=ui.FACE, highlightthickness=0, bd=0, takefocus=1)
         px = look.px
-        self.look, self.folder, self.do, self.on_scroll = look, folder, do, on_scroll
+        self.look, self.folder, self.do = look, folder, do
         self.stems, self.where, self.words = [], {}, ""
         self.cells, self.pictures = {}, {}  # stem -> Cell in view, stem -> small picture (None: can't be read)
+        self.texts = {}  # stem -> whether it has saved words
         self.said, self.timers = {}, {}  # (stem, part) -> the word a button says for a moment, and its timer
         self.at, self.part = None, "open"  # the clip and the part the keyboard is on
         self.keyed = self.focused = False
+        self.key_down = False  # a key that presses is still held: its repeats press nothing more
         self.over = self.down = None  # (stem, part) under the mouse, and pressed
         self.drawing = self.loading = None
         self.held = None  # (the clip that keeps its place when others come and go, where it was scrolled to then)
-        small, line = ui.Face.room(look, "Copy", small=True)[1], look.metrics(look.keys)[1]
+        small, line = ui.Face.small_room(look, "Copy")[1], look.metrics(look.keys)[1]
         self.tile = px(244), px(160)
         self.margin = px(18)  # from the window's edge to the first clip
         self.date_top = self.tile[1] + px(5)
@@ -99,22 +135,23 @@ class ClipGrid(tk.Canvas):
         self.pitch = self.tile[0] + px(16), self.buttons_top + small + px(16)
         self.link_font = tkfont.Font(root=self, font=look.keys)
         self.link_font.configure(underline=True)
-        self.configure(yscrollcommand=self._scrolled)
-        self.bind("<Configure>", lambda _event: self._resized())
+        ui.on_change(self, "<Configure>", self._resized)
         self.bind("<Motion>", lambda event: self._hover(self._hit(event)))
         self.bind("<Leave>", lambda _event: self._hover(None))
         self.bind("<ButtonPress-1>", self._press)
+        self.bind("<Double-ButtonPress-1>", self._press_again)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<FocusIn>", lambda _event: self._focus(True))
         self.bind("<FocusOut>", lambda _event: self._focus(False))
         self.bind("<<TraverseIn>>", lambda _event: self._to_keyboard())
         for key in ("Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next"):
             self.bind(f"<{key}>", lambda _event, k=key: self._go(k))
-        for key in ("<space>", "<Return>", "<KP_Enter>"):
-            self.bind(key, lambda _event: self._press_key())
+        for key in PRESSES:
+            self.bind(f"<{key}>", lambda _event: self._press_key())
+            self.bind(f"<KeyRelease-{key}>", lambda _event: self._let_go())
         self.bind("<<NextWindow>>", lambda _event: self._step(1))
         self.bind("<<PrevWindow>>", lambda _event: self._step(-1))
-        self.winfo_toplevel().bind("<Map>", lambda _event: self._draw_soon(), add="+")
+        ui.on_change(self.winfo_toplevel(), "<Map>", self._draw_soon)
 
     def destroy(self):
         for timer in (self.drawing, self.loading, *self.timers.values()):
@@ -138,13 +175,22 @@ class ClipGrid(tk.Canvas):
         self.at = place_after(self.stems, stems, self.at)
         self.stems, self.words = list(stems), words
         self.where = {stem: index for index, stem in enumerate(self.stems)}
-        self.pictures = {stem: picture for stem, picture in self.pictures.items() if stem in self.where}
+        for stem in [stem for stem, picture in self.pictures.items() if picture is None and stem in self.cells]:
+            self._erase(stem)  # it couldn't be read, but maybe only just then: it's drawn and tried again
+        self.pictures = {stem: picture for stem, picture in self.pictures.items()
+                         if picture is not None and stem in self.where}
+        self.texts = {}
         self.over = self.down = None
         self._resized()
         if anchor is not None:
             self._scroll_to(top + (self.where[anchor] // COLUMNS - shift) * self.pitch[1])
         self.held = anchor, self.canvasy(0)
         self._draw()
+
+    def start_over(self):
+        """Back to the newest clip with nothing ringed, as it first opens."""
+        self.at, self.part, self.keyed = None, "open", False
+        self._scroll_to(0)
 
     def pictures_in_view(self):
         """How many of the clips drawn now show their picture."""
@@ -179,17 +225,18 @@ class ClipGrid(tk.Canvas):
         self.configure(scrollregion=(0, 0, self.winfo_width(), max(self._height(), self.winfo_height())))
         self._draw_soon()
 
-    def _scrolled(self, first, last):
-        if self.on_scroll is not None:
-            self.on_scroll(first, last)
-        self._draw_soon()
+    def scroll(self, *how):
+        """Scroll as yview does ("moveto", fraction or "scroll", number, "units") and draw what came
+        into view: the only way to scroll it."""
+        self.yview(*how)
+        self._draw()
 
     def _scroll_to(self, y):
-        self.yview_moveto(max(0, y) / max(1, self._height(), self.winfo_height()))
+        self.scroll("moveto", max(0, y) / max(1, self._height(), self.winfo_height()))
 
     def _draw_soon(self):
         if self.drawing is None:
-            self.drawing = self.after_idle(self._draw)
+            self.drawing = self.after(1, self._draw)  # a timer, not an idle callback: see ui.on_change
 
     def _draw(self):
         """Draw the rows in view, take away the ones that left it, then read the pictures missing.
@@ -212,6 +259,8 @@ class ClipGrid(tk.Canvas):
         for stem, index in wanted.items():
             if stem not in self.cells:
                 self._draw_cell(stem, index)
+            else:
+                self._paint(stem)  # the mouse or the keyboard may have come or gone since
         if self.loading is None:
             self.loading = self.after(1, self._load_next)
 
@@ -238,7 +287,7 @@ class ClipGrid(tk.Canvas):
         date = self.create_text(left, top + self.date_top, text=core.history_label(stem), font=look.keys,
                                 fill=ui.MUTED, anchor="nw")
         cell.items += [cell.tile, date]
-        if core.history_text(self.folder, stem):
+        if self._has_text(stem):
             font, line = look.metrics(look.keys)
             said = self.said.get((stem, "text"))
             wide = font.measure(said or NAMES["text"])
@@ -261,12 +310,18 @@ class ClipGrid(tk.Canvas):
         self._put_picture(stem)
         self._paint(stem)
 
+    def _has_text(self, stem):
+        if stem not in self.texts:
+            self.texts[stem] = core.history_text(self.folder, stem) is not None
+        return self.texts[stem]
+
     def _put_picture(self, stem):
         cell = self.cells.get(stem)
         if cell is None or stem not in self.pictures:
             return
         left, top, right, bottom = cell.boxes["open"]
-        middle, picture = ((left + right) // 2, (top + bottom) // 2), self.pictures[stem]
+        middle, picture = ((left + right) // 2, (top + bottom) // 2), self.pictures.pop(stem)
+        self.pictures[stem] = picture  # the last one seen, so the last to go
         if picture is None:
             cell.items.append(self.create_text(*middle, text="Can't show this one", font=self.look.keys, fill=ui.MUTED))
         else:
@@ -285,11 +340,10 @@ class ClipGrid(tk.Canvas):
                 if old not in self.cells:
                     del self.pictures[old]
             return
-        px = self.look.px
+        edge = self.look.px(8)
         try:
-            with Image.open(self.folder / f"{stem}.png") as picture:
-                picture.thumbnail((px(236), px(152)))
-                self.pictures[stem] = ImageTk.PhotoImage(picture, master=self)
+            small = read_picture(self.folder, stem, (self.tile[0] - edge, self.tile[1] - edge))
+            self.pictures[stem] = ImageTk.PhotoImage(small, master=self)
         except OSError:
             self.pictures[stem] = None
         self._put_picture(stem)
@@ -340,6 +394,13 @@ class ClipGrid(tk.Canvas):
         self._paint(was)
         self._paint(self.at)
 
+    def _press_again(self, event):
+        """The second press of a double click. The first may have deleted a clip and brought another
+        under the mouse, and there's no way back, so Delete takes only a click of its own."""
+        spot = self._hit(event)
+        if spot is None or spot[1] != "delete":
+            self._press(event)
+
     def _release(self, event):
         pressed, self.down = self.down, None
         self.over = self._hit(event)
@@ -351,7 +412,7 @@ class ClipGrid(tk.Canvas):
     # -- the keyboard --
 
     def _focus(self, has):
-        self.focused = has
+        self.focused, self.key_down = has, False
         self._paint(self.at)
 
     def _to_keyboard(self):
@@ -366,7 +427,7 @@ class ClipGrid(tk.Canvas):
         self._see()
 
     def _parts(self, stem):
-        return [part for part in ("open", *NAMES) if part != "text" or core.history_text(self.folder, stem)]
+        return [part for part in ("open", *NAMES) if part != "text" or self._has_text(stem)]
 
     def _see(self):
         """Scroll the clip that has the keyboard into view, and ring its part."""
@@ -378,9 +439,8 @@ class ClipGrid(tk.Canvas):
             self._scroll_to(top - self.margin)
         elif top + self.pitch[1] > view + high:
             self._scroll_to(top + self.pitch[1] - high)
-        self._draw()
-        for stem in self.cells:
-            self._paint(stem)
+        else:
+            self._draw()
 
     def _go(self, key):
         if self.stems and self.keyed and self.at in self.where:
@@ -394,8 +454,11 @@ class ClipGrid(tk.Canvas):
     def _step(self, by):
         """Tab (by 1) or Shift+Tab (-1): the next part, then the next clip's; past either end the
         keyboard goes on to the window's other buttons."""
-        if not self.stems or not self.keyed:
+        if not self.stems:
             return None
+        if not self.keyed or self.at not in self.where:
+            self._to_keyboard()
+            return "break"
         parts = self._parts(self.at)
         spot = parts.index(self.part) + by if self.part in parts else 0
         if not 0 <= spot < len(parts):
@@ -409,7 +472,13 @@ class ClipGrid(tk.Canvas):
         self._see()
         return "break"
 
+    def _let_go(self):
+        self.key_down = False
+
     def _press_key(self):
+        if self.key_down:
+            return "break"
+        self.key_down = True
         if self.stems and self.keyed and self.at in self.where:
             self.do[self.part](self.at)
         else:

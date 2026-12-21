@@ -99,6 +99,7 @@ ui = {
     "mac_words": True, "permission_lines": True, "hand_back": True, "display_scaling": False,
     "note_corner": "top right",  # where toast() puts a note: under the menu bar, near the menu bar icon
     "stack_pages": True,  # every tab's page stays in the layout: Tk here can leave one put back undrawn (ui.Tabs)
+    "event_timer": True,  # Python answers a window event from a timer: in the event it can abort the app (ui.on_change)
     "ocr_budget_s": 5.0,  # Copy as text tries cleaned-up views of the area for this long (Vision reads slower)
 }
 
@@ -588,22 +589,6 @@ def monitors():
 _last_grab = {}  # the last picture grab made, with screencapture's own PNG of it for the clipboard
 
 
-def _png_bytes(img):
-    """img as PNG bytes that keep its dpi and its color profile (a Mac's screen pictures carry the
-    display's, and without it the colors shift when the PNG is pasted).
-
-    >>> img = Image.new("RGB", (4, 4))
-    >>> img.info.update(dpi=(144, 144), icc_profile=b"a display's profile")
-    >>> again = Image.open(io.BytesIO(_png_bytes(img)))
-    >>> again.info["icc_profile"], [round(v) for v in again.info["dpi"]]
-    (b"a display's profile", [144, 144])
-    """
-    buffer = io.BytesIO()
-    options = {key: img.info[key] for key in ("dpi", "icc_profile") if img.info.get(key)}
-    img.save(buffer, "PNG", **options)
-    return buffer.getvalue()
-
-
 def grab(bbox=None):
     """A picture of rect bbox (in points), or of all displays, in pixels, saying its dpi. Raises
     only core.PermissionNeeded("screen") without Screen Recording (screencapture would ask), and
@@ -688,11 +673,12 @@ def _nsdata(data):
 def image_to_clipboard(img, png=None):
     """Put the image on the clipboard as a PNG and a TIFF, both saying its dpi, so it pastes at the
     size it had on the screen. The PNG is screencapture's own while img is the last grab, then png
-    (its core.png_bytes, when the caller has them), or one made here."""
+    (its core.png_bytes, when the caller has them), or one made here. Returns that PNG."""
     from AppKit import (NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardTypePNG,
                         NSPasteboardTypeTIFF)
     own = _last_grab.get("png") if _last_grab.get("image") is img else None
-    data = _nsdata(own or png or _png_bytes(img))
+    png = own or png or core.png_bytes(img)
+    data = _nsdata(png)
     rep = NSBitmapImageRep.imageRepWithData_(data)
     item = NSPasteboardItem.alloc().init()
     item.setData_forType_(data, NSPasteboardTypePNG)
@@ -702,6 +688,7 @@ def image_to_clipboard(img, png=None):
     board.clearContents()
     if not board.writeObjects_([item]):
         raise OSError("the clipboard refused the picture")
+    return png
 
 
 def text_to_clipboard(text):
@@ -1849,7 +1836,7 @@ def ocr(img):
     if factor != 1:
         img = img.resize((max(1, round(img.width * factor)), max(1, round(img.height * factor))),
                          Image.Resampling.LANCZOS)
-    return _read_on_helper(_png_bytes(img.convert("RGB")), 60)
+    return _read_on_helper(core.png_bytes(img.convert("RGB")), 60)
 
 
 def ocr_words(img):
@@ -1860,7 +1847,7 @@ def ocr_words(img):
         img = img.resize((max(1, round(img.width * factor)), max(1, round(img.height * factor))),
                          Image.Resampling.LANCZOS)
     width, height = img.size
-    words = _read_on_helper(_png_bytes(img.convert("RGB")), 60, read=lambda png: _read_words_png(png, width, height))
+    words = _read_on_helper(core.png_bytes(img.convert("RGB")), 60, read=lambda png: _read_words_png(png, width, height))
     return core.word_boxes(words, factor)
 
 
@@ -1869,7 +1856,7 @@ def warm_up():
     prepare its reader (about 25 seconds the first time on each computer)."""
     def work():
         try:
-            _read_on_helper(_png_bytes(Image.new("RGB", (64, 32), "white")), 90)
+            _read_on_helper(core.png_bytes(Image.new("RGB", (64, 32), "white")), 90)
         except Exception:
             log.info("text reader warm-up failed: " + traceback.format_exc().strip().splitlines()[-1])
     threading.Thread(target=work, name="snipper-ocr-warm", daemon=True).start()

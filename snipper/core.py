@@ -688,8 +688,8 @@ def guide_steps(settings, keys, blocked=False):
     >>> [done for _, done in guide_steps(picked, "")], guide_steps(picked, "")[1][0]
     ([True, False, False], 'Click Copy again to copy it again.')
     >>> all_done = dict(picked, guide="copied", spot={"x": 1, "y": 2}, target={"exe": "x"})
-    >>> guide_steps(all_done, ""), guide_steps(dict(picked, guide="done"), "")
-    ([], [])
+    >>> guide_steps(all_done, ""), guide_steps(all_done, "", blocked=True), guide_steps(dict(picked, guide="done"), "")
+    ([], [], [])
     >>> [text for text, _ in guide_steps(default_settings(), "Control+Option+C", blocked=True)][0]
     'Turn on what the bottom of this window asks for.'
     """
@@ -700,9 +700,11 @@ def guide_steps(settings, keys, blocked=False):
              (f"Press {keys} to copy it again." if keys else "Click Copy again to copy it again.",
               settings["guide"] == "copied"),
              ("Pick a paste spot for it, or skip this.", spot)]
+    if all(done for _text, done in steps):
+        return []
     if blocked:  # still three lines: Screen Recording needs a restart anyway, and the third is there after it
         return [("Turn on what the bottom of this window asks for.", False), *steps[:2]]
-    return [] if all(done for _text, done in steps) else steps
+    return steps
 
 
 ANSWER_BACKENDS = ("auto", "claude", "codex", "chat")  # auto: Claude if found, else Codex, else the chat window
@@ -2230,18 +2232,20 @@ def capture_folder(files):
 
 
 def png_bytes(image):
-    """image as a PNG that says its dpi (a Retina grab says 144, so it comes back at its size on
-    screen). A big screen takes 0.15 s, so a copy makes one and everything that keeps it shares it.
+    """image as a PNG that keeps its dpi (a Retina grab says 144, so it comes back at its size on
+    screen) and its color profile (a Mac's screen pictures carry the display's, and without it the
+    colors shift when the PNG is pasted). A big screen takes 0.15 s, so a copy makes one and
+    everything that keeps it shares it.
 
     >>> from PIL import Image
     >>> pic = Image.new("RGB", (4, 3), "red")
-    >>> pic.info["dpi"] = (144, 144)
+    >>> pic.info.update(dpi=(144, 144), icc_profile=b"a display's profile")
     >>> with Image.open(io.BytesIO(png_bytes(pic))) as again:
-    ...     again.size, again.getpixel((0, 0)), [round(v) for v in again.info["dpi"]]
-    ((4, 3), (255, 0, 0), [144, 144])
+    ...     again.size, again.getpixel((0, 0)), [round(v) for v in again.info["dpi"]], again.info["icc_profile"]
+    ((4, 3), (255, 0, 0), [144, 144], b"a display's profile")
     """
-    out, dpi = io.BytesIO(), image.info.get("dpi")
-    image.save(out, "PNG", **({"dpi": dpi} if dpi else {}))
+    out = io.BytesIO()
+    image.save(out, "PNG", **{key: image.info[key] for key in ("dpi", "icc_profile") if image.info.get(key)})
     return out.getvalue()
 
 
@@ -2398,12 +2402,15 @@ def history_text(folder, stem):
     ('Hello', None)
     >>> history_text(folder, "../settings") is None
     True
+    >>> _ = (folder / "20261205-180102-345Z-0002.txt").write_text("saved again by some editor", encoding="utf-16")
+    >>> history_text(folder, "20261205-180102-345Z-0002") is None
+    True
     """
     if _history_key(stem) is None:
         return None
     try:
         text = (Path(folder) / f"{stem}.txt").read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return text or None
 
