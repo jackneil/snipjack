@@ -884,6 +884,7 @@ class App:
             if self.history_grid.look is look:
                 if self.history_win.state() == "withdrawn":
                     self.history_grid.start_over()
+                self.history_grid.keyed = False  # the Enter that opened it may still be held: that only rings
                 self._fill_history()
                 self.history_win.deiconify()
                 self.history_win.lift()
@@ -3796,7 +3797,7 @@ class App:
         self.map_canvas = tk.Canvas(self.map_frame, width=side, height=px(96), bg=ui.INK,
                                     highlightthickness=0, bd=0, cursor="hand2")
         self.map_canvas.pack(fill="both", expand=True)
-        self.map_canvas.bind("<Configure>", self._draw_map)
+        ui.on_change(self.map_canvas, "<Configure>", self._draw_map)
         self.map_canvas.bind("<Button-1>", lambda _e: self.run("show"))
         self.map_canvas.bind("<Enter>", lambda _e: self.map_frame.configure(bg=ui.BLUE_ON_INK))
         self.map_canvas.bind("<Leave>", lambda _e: self.map_frame.configure(bg=ui.INK))

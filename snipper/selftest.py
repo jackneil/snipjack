@@ -2352,8 +2352,11 @@ class SelfTest:
             for name in ("each copy is kept in the clip history", "with keep at 3, only the newest 3 stay",
                          "with the history off, nothing is written", "copied text is kept beside its picture",
                          "the history window shows each clip", "Copy in the history puts that clip on the clipboard",
+                         "...and so does the keyboard, with the ring on what it presses",
                          "Paste to spot sends that clip to the paste spot, without adding it again",
-                         "Delete takes one clip out", "Clear all asks first, and only clears on yes"):
+                         "Delete takes one clip out", "...and so does a held Space, however long it's held",
+                         "Clear all asks first, and only clears on yes",
+                         "Copy on a clip that's gone says so, and the window catches up"):
                 check(name, False, needs=("screen",))
             return
         source = self.ensure_source()
@@ -2428,7 +2431,6 @@ class SelfTest:
               (grid.at, grid.part) == (stems[1], "copy") and plat.clipboard_image_size() == size_of(stems[1]),
               (grid.at, grid.part, plat.clipboard_image_size(), size_of(stems[1])))
         target.clear()
-        target.text.focus_set()
         self.set_paste(kind="plain")
         app.save(message="")
         click(oldest, "paste")
@@ -2440,6 +2442,14 @@ class SelfTest:
         click(stems[0], "delete")
         check("Delete takes one clip out", core.list_history(app.history_dir) == grid.stems == stems[1:],
               (core.list_history(app.history_dir), grid.stems, stems))
+        grid.focus_force()
+        self.key(grid, "Left")  # the ring onto Delete, where the click left the keyboard
+        for events in (("KeyPress",), ("KeyPress",), ("KeyRelease", "KeyPress"), ("KeyRelease", "KeyPress"), ("KeyRelease",)):
+            for event in events:  # a held key: on Windows press after press, on a Mac a release before each repeat
+                grid.event_generate(f"<{event}-space>")
+            pump(0.03)
+        check("...and so does a held Space, however long it's held",
+              core.list_history(app.history_dir) == grid.stems == stems[2:], (grid.stems, grid.part, stems))
         asked = []
         app.confirm = lambda question: asked.append(question) or False
         app.history_clear()
@@ -2447,7 +2457,7 @@ class SelfTest:
         app.confirm = lambda question: asked.append(question) or True
         app.history_clear()
         check("Clear all asks first, and only clears on yes",
-              kept == 2 and len(asked) == 2 and not core.list_history(app.history_dir), (kept, asked))
+              kept == 1 and len(asked) == 2 and not core.list_history(app.history_dir), (kept, asked))
         app.confirm = app._ask
         stem = core.save_history(app.history_dir, Image.new("RGB", (8, 8)))
         app._fill_history()

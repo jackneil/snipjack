@@ -124,6 +124,7 @@ class ClipGrid(tk.Canvas):
         self.at, self.part = None, "open"  # the clip and the part the keyboard is on
         self.keyed = self.focused = False
         self.key_down = False  # a key that presses is still held: its repeats press nothing more
+        self.coming_up = None  # the timer that says it was let go (_let_go)
         self.over = self.down = None  # (stem, part) under the mouse, and pressed
         self.drawing = self.loading = None
         self.held = None  # (the clip that keeps its place when others come and go, where it was scrolled to then)
@@ -154,7 +155,7 @@ class ClipGrid(tk.Canvas):
         ui.on_change(self.winfo_toplevel(), "<Map>", self._draw_soon)
 
     def destroy(self):
-        for timer in (self.drawing, self.loading, *self.timers.values()):
+        for timer in (self.drawing, self.loading, self.coming_up, *self.timers.values()):
             if timer is not None:
                 self.after_cancel(timer)
         super().destroy()
@@ -473,9 +474,18 @@ class ClipGrid(tk.Canvas):
         return "break"
 
     def _let_go(self):
-        self.key_down = False
+        """A key that presses came up, unless a press is right behind: Tk on a Mac puts a release
+        before every repeat of a key that's held, the two queued together."""
+        if self.coming_up is None:
+            self.coming_up = self.after(1, self._came_up)
+
+    def _came_up(self):
+        self.key_down, self.coming_up = False, None
 
     def _press_key(self):
+        if self.coming_up is not None:
+            self.after_cancel(self.coming_up)
+            self.coming_up = None
         if self.key_down:
             return "break"
         self.key_down = True
