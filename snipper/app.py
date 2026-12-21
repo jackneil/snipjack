@@ -66,6 +66,22 @@ def tls_context():
     return ssl.create_default_context(cafile=certifi.where())
 
 
+def question_parent(windows):
+    """The window a yes/no question opens over: the first of windows that's still there and on the
+    screen, or None. Over a window that's gone Tk raises instead of asking, and over a hidden one
+    the window behind the question can still be clicked.
+
+    >>> def win(name, there, shown):
+    ...     return SimpleNamespace(name=name, winfo_exists=lambda: there, winfo_viewable=lambda: shown)
+    >>> gone, hidden, panel = win("history", 0, 0), win("history", 1, 0), win("panel", 1, 1)
+    >>> [question_parent(found).name for found in ([gone, panel], [None, hidden, panel])]
+    ['panel', 'panel']
+    >>> question_parent([win("history", 1, 1), panel]).name, question_parent([gone, hidden, None])
+    ('history', None)
+    """
+    return next((win for win in windows if win is not None and win.winfo_exists() and win.winfo_viewable()), None)
+
+
 class App:
     def __init__(self, root, folder, names, testing=False):
         self.root = root
@@ -657,7 +673,14 @@ class App:
         self._refresh_history_count()
 
     def _ask(self, question):
-        return messagebox.askyesno(APP_NAME, question, parent=self.history_win or self.panel or self.root)
+        """Ask over the window someone is in, else the first of the app's that's open."""
+        try:
+            focused = self.root.focus_get()
+        except KeyError:  # Tk names a focus window tkinter doesn't know
+            focused = None
+        front = focused.winfo_toplevel() if focused is not None else None
+        over = question_parent((front, self.capture, self.history_win, self.panel))
+        return messagebox.askyesno(APP_NAME, question, parent=over or self.panel or self.root)
 
     def _refresh_history_count(self):
         self.history_count.set(core.history_count_text(len(core.list_history(self.history_dir)),
@@ -885,6 +908,7 @@ class App:
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / plat.ui["wheel_step"]), "units"))
         win.bind("<Escape>", lambda _e: win.withdraw())
+        win.protocol("WM_DELETE_WINDOW", win.withdraw)
         self.history_win, self.history_inner = win, inner
         self._fill_history()
         win.focus_force()
