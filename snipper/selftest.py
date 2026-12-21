@@ -534,7 +534,7 @@ class SelfTest:
             if isinstance(widget, tk.Label):
                 if not (str(widget.cget("text")).strip() or widget.cget("image")):
                     continue
-            elif not isinstance(widget, (ttk.Entry, ttk.Spinbox, ttk.Checkbutton)):
+            elif not isinstance(widget, (ui.Button, ttk.Entry, ttk.Spinbox, ttk.Checkbutton)):
                 continue
             x, y = widget.winfo_rootx() - left, widget.winfo_rooty() - top
             w, h = widget.winfo_width(), widget.winfo_height()
@@ -543,12 +543,14 @@ class SelfTest:
             if not widget.winfo_viewable() or w < 4 or h < 4 or off_screen:
                 continue
             # a box's border is its outermost pixel (all an empty text box shows), so it's kept; words
-            # lose a pixel all round, so no neighbor's edge gets in
-            inset = 1 if isinstance(widget, tk.Label) else 0
+            # lose a pixel all round, so no neighbor's edge gets in; a button loses its edge and its
+            # ring, which show without its words
+            inset = 1 if isinstance(widget, tk.Label) else widget.inset if isinstance(widget, ui.Button) else 0
             box = tuple(round(v * scale) for v in (x + inset, y + inset, x + w - inset, y + h - inset))
             if picture.crop(box).getcolors(1) is not None:  # None: more than one color
-                flat.append(f"{widget.winfo_class()} {str(widget.cget('text'))[:30]!r}"
-                            if isinstance(widget, (tk.Label, ttk.Checkbutton)) else widget.winfo_class())
+                words = (widget.text if isinstance(widget, ui.Button) else widget.cget("text")
+                         if isinstance(widget, (tk.Label, ttk.Checkbutton)) else None)
+                flat.append(widget.winfo_class() if words is None else f"{type(widget).__name__} {str(words)[:30]!r}")
         return flat
 
     def window_shot(self, suffix, win):
@@ -617,7 +619,7 @@ class SelfTest:
         self.app.notebook.select(0)
         self.pump(0.2)
         next(w for w in ui.descendants(self.app.panel)
-             if isinstance(w, ui.Button) and w.title.cget("text") == text).invoke()
+             if isinstance(w, ui.Button) and w.text == text).invoke()
 
     # -- running it --
 

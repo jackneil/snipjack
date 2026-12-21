@@ -5,6 +5,7 @@ strings ("ctrl+alt+a" to a structured combo and back, plus the "Ctrl+Alt+A" disp
 instance names, and the box and spot math the app layer needs.
 """
 import functools
+import io
 import json
 import logging
 import math
@@ -2173,9 +2174,26 @@ def capture_folder(files):
     return Path(files["folder"]) if files["folder"] else Path.home() / "Pictures" / APP_NAME
 
 
-def save_capture(files, image, now=None):
+def png_bytes(image):
+    """image as a PNG that says its dpi (a Retina grab says 144, so it comes back at its size on
+    screen). A big screen takes 0.15 s, so a copy makes one and everything that keeps it shares it.
+
+    >>> from PIL import Image
+    >>> pic = Image.new("RGB", (4, 3), "red")
+    >>> pic.info["dpi"] = (144, 144)
+    >>> with Image.open(io.BytesIO(png_bytes(pic))) as again:
+    ...     again.size, again.getpixel((0, 0)), [round(v) for v in again.info["dpi"]]
+    ((4, 3), (255, 0, 0), [144, 144])
+    """
+    out, dpi = io.BytesIO(), image.info.get("dpi")
+    image.save(out, "PNG", **({"dpi": dpi} if dpi else {}))
+    return out.getvalue()
+
+
+def save_capture(files, image, now=None, png=None):
     """Save a full-size picture outside the rolling clip history. Never overwrite another
-    picture, even if the clock repeats or another instance picks the same name.
+    picture, even if the clock repeats or another instance picks the same name. png is image's
+    png_bytes, when the caller has them.
 
     >>> from PIL import Image
     >>> folder = Path(tempfile.mkdtemp())
@@ -2183,7 +2201,7 @@ def save_capture(files, image, now=None):
     >>> pic, when = Image.new("RGBA", (4, 3), "red"), datetime(2026, 12, 5, 14, 5)
     >>> first = save_capture(files, pic, when)
     >>> second = save_capture(files, Image.new("RGB", (1, 1)), when)
-    >>> third = save_capture(dict(files, format="JPEG"), pic, when)
+    >>> third = save_capture(dict(files, format="JPEG"), pic, when, png=png_bytes(pic))
     >>> clear_history(folder)
     0
     >>> for path in (first, second, third):
@@ -2199,11 +2217,12 @@ def save_capture(files, image, now=None):
     stem = f"{APP_NAME} {(now or datetime.now()):%Y-%m-%d %H-%M-%S}"
     fmt = files["format"]
     ext = "jpg" if fmt == "JPEG" else "png"
-    dpi = image.info.get("dpi")
-    options = {"dpi": dpi} if dpi else {}
     if fmt == "JPEG":
-        image = image.convert("RGB")
-        options["quality"] = 95
+        dpi, out = image.info.get("dpi"), io.BytesIO()
+        image.convert("RGB").save(out, "JPEG", quality=95, **({"dpi": dpi} if dpi else {}))
+        data = out.getvalue()
+    else:
+        data = png or png_bytes(image)
     count = 1
     while True:
         suffix = f" ({count})" if count > 1 else ""
@@ -2215,7 +2234,7 @@ def save_capture(files, image, now=None):
             count += 1
     try:
         with stream:
-            image.save(stream, fmt, **options)
+            stream.write(data)
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -2347,9 +2366,9 @@ def clear_history(folder):
     return len(prune_history(folder, 0))
 
 
-def save_history(folder, image, text=None, now=None, keep=50):
+def save_history(folder, image, text=None, now=None, keep=50, png=None):
     """Save a clip as a PNG (and its words beside it as .txt, when there are some), then keep only
-    the newest keep. Returns its name.
+    the newest keep. png is image's png_bytes, when the caller has them. Returns its name.
 
     >>> import tempfile
     >>> from PIL import Image
@@ -2370,8 +2389,12 @@ def save_history(folder, image, text=None, now=None, keep=50):
     while (folder / f"{stem}.png").exists():
         count += 1
         stem = history_stem(when, count)
-    dpi = image.info.get("dpi")  # a Retina grab says 144, so the clip copies back at its size on screen
-    image.save(folder / f"{stem}.png", "PNG", **({"dpi": dpi} if dpi else {}))
+    data, path = png or png_bytes(image), folder / f"{stem}.png"
+    try:
+        path.write_bytes(data)
+    except OSError:
+        path.unlink(missing_ok=True)  # half a picture (the disk is full) would show as a broken clip
+        raise
     if text and text.strip():
         (folder / f"{stem}.txt").write_text(text, encoding="utf-8")
     prune_history(folder, keep)

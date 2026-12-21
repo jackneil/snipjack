@@ -215,6 +215,7 @@ class App:
         self.answer_summary_var = tk.StringVar(master=root, value="")
         self.map_picks = (None, None)  # the copy area and paste spot the Snip tab's picture shows
         self.recent, self.recent_images = None, []  # the History tab's row of the newest clips
+        self.recent_shown = None  # (that row, the clips in it)
         root.after(50, self._poll)
 
     # -- what was picked, kept between runs --
@@ -658,13 +659,14 @@ class App:
 
     # -- clip history --
 
-    def _remember(self, image, text=None):
-        """Keep a copy in the clip history, when that's on."""
+    def _remember(self, image, text=None, png=None):
+        """Keep a copy in the clip history, when that's on. png is image's core.png_bytes, when the
+        caller has them."""
         on, keep = core.history_options(self.settings())
         if not on:
             return
         try:
-            core.save_history(self.history_dir, image, text, keep=keep)
+            core.save_history(self.history_dir, image, text, keep=keep, png=png)
         except OSError:
             log.error(traceback.format_exc())
             return
@@ -697,10 +699,13 @@ class App:
     def _fill_recent(self, most=4):
         """The newest few clips, small, on the History tab. A click copies that clip."""
         px, look, strip = self.px, self.look, self.recent
+        stems = core.list_history(self.history_dir)[:most]
+        if (strip, stems) == self.recent_shown:
+            return
         for child in strip.winfo_children():
             child.destroy()
-        self.recent_images = []
-        for column, stem in enumerate(core.list_history(self.history_dir)[:most]):
+        self.recent_images, self.recent_shown = [], (strip, stems)
+        for column, stem in enumerate(stems):
             try:
                 thumb = self._history_image(stem)
             except OSError:
@@ -1373,8 +1378,9 @@ class App:
             self._watch_resume(session)
             return True
         if session.files:
+            png = core.png_bytes(image) if session.files["format"] == "PNG" else None
             try:
-                core.save_capture(session.files, image)
+                core.save_capture(session.files, image, png=png)
             except OSError as error:
                 log.exception("save watched picture")
                 self.stop_watch(f"Stopped watching: couldn't save the picture. {self._save_problem(error)}",
@@ -1383,7 +1389,7 @@ class App:
             # No paste changed the screen. Compare the next look to exactly what was saved.
             session.detector.sent(thumb)
             session.paused = None
-            self._remember(image)
+            self._remember(image, png=png)
             return self._watch_count(session)
         if plat.modifiers_down() or plat.buttons_down() or not core.person_idle(
                 self.idle(), time.monotonic(), IDLE_BEFORE_SEND_S, plat.last_injected()):
@@ -2602,16 +2608,16 @@ class App:
 
     def _copy_image(self, image, said, failed, note, files, flash_rect=None):
         """The clipboard and file get the very same capture. Either can succeed on its own."""
-        copied = True
+        copied, png = True, core.png_bytes(image)
         try:
-            plat.image_to_clipboard(image)
+            plat.image_to_clipboard(image, png)
         except OSError:
             log.exception("copy to clipboard")
             copied = False
             said = f"{failed}: the clipboard was busy. Try again.{note}"
         if files:
             try:
-                path = core.save_capture(files, image)
+                path = core.save_capture(files, image, png=png)
                 said = (f"Copied and saved {path.name}." if copied else
                         f"Couldn't copy to the busy clipboard. Saved {path.name}.") + note
             except OSError as error:
@@ -2621,7 +2627,7 @@ class App:
         if copied:
             if flash_rect is not None:
                 self.flash(flash_rect)
-            self._remember(image)
+            self._remember(image, png=png)
         notify = files and (self.reshow or self.panel_look()) != "front"
         self._done(said)
         if notify:
@@ -2738,7 +2744,7 @@ class App:
                               on_done=on_done, remember=remember, deadline=time.time() + 3, started=time.monotonic(),
                               window=None, where=core.window_words(target), point=None, back=None, mouse_back=False,
                               activated=False, pasted=False, text_put=False, seq=None, clip=None, words=None,
-                              pasted_image=None, front_before=None, area_top=None, timers=[], ended=False,
+                              pasted_image=None, png=None, front_before=None, area_top=None, timers=[], ended=False,
                               cancelled=False, complete=False, reading=None, held_back=False, from_panel=from_panel)
         self.job = job
         if session is not None:
@@ -2852,7 +2858,7 @@ class App:
             self._paste_end(job, "Didn't paste: the clipboard was busy. Try again.", alert=True)
             return
         if job.remember:
-            self._remember(job.image, job.words)
+            self._remember(job.image, job.words, png=job.png)
         if not self._paste_window(job):
             return
         if job.steps[0][0] != "click":  # Keep my cursor: no click, so the mouse is left where it is
@@ -2878,7 +2884,10 @@ class App:
         if job.clip == what and plat.clipboard_seq() == job.seq:
             return
         if what == "picture":
-            plat.image_to_clipboard(job.pasted_image)
+            png = core.png_bytes(job.pasted_image)
+            if job.pasted_image is job.image:  # not made smaller for the paste: the history keeps the same one
+                job.png = png
+            plat.image_to_clipboard(job.pasted_image, png)
         else:
             plat.text_to_clipboard(job.words if what == "words" else job.message)
             job.text_put = True  # the picture goes back on the clipboard however this ends
@@ -3392,6 +3401,7 @@ class App:
             self._build_panel()
         self._refresh_panel()
         self._tab_opened(self.notebook.index("current"))
+        self.notebook.fit()
         self.panel.deiconify()
         self.panel.lift()
         self.panel.focus_force()
@@ -3659,6 +3669,7 @@ class App:
         self.status_strips.append((self.lamp, self.status_label))
         self.panel = p
         self._refresh_panel()  # the real words first, so the window is measured as it will be
+        self.notebook.fit()
         p.update_idletasks()
         width, height = p.winfo_reqwidth(), p.winfo_reqheight()
         screen_w, screen_h = plat.primary_size()

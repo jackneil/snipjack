@@ -98,6 +98,7 @@ ui = {
     "click_refused": "Didn't paste: macOS refused the click.", "os_name": "macOS",
     "mac_words": True, "permission_lines": True, "hand_back": True, "display_scaling": False,
     "note_corner": "top right",  # where toast() puts a note: under the menu bar, near the menu bar icon
+    "stack_pages": True,  # every tab's page stays in the layout: Tk here can leave one put back undrawn (ui.Tabs)
     "ocr_budget_s": 5.0,  # Copy as text tries cleaned-up views of the area for this long (Vision reads slower)
 }
 
@@ -684,13 +685,14 @@ def _nsdata(data):
     return NSData.dataWithBytes_length_(data, len(data))
 
 
-def image_to_clipboard(img):
+def image_to_clipboard(img, png=None):
     """Put the image on the clipboard as a PNG and a TIFF, both saying its dpi, so it pastes at the
-    size it had on the screen."""
+    size it had on the screen. The PNG is screencapture's own while img is the last grab, then png
+    (its core.png_bytes, when the caller has them), or one made here."""
     from AppKit import (NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardTypePNG,
                         NSPasteboardTypeTIFF)
-    png = _last_grab.get("png") if _last_grab.get("image") is img and _last_grab.get("png") else _png_bytes(img)
-    data = _nsdata(png)
+    own = _last_grab.get("png") if _last_grab.get("image") is img else None
+    data = _nsdata(own or png or _png_bytes(img))
     rep = NSBitmapImageRep.imageRepWithData_(data)
     item = NSPasteboardItem.alloc().init()
     item.setData_forType_(data, NSPasteboardTypePNG)

@@ -38,7 +38,8 @@ A person at the keyboard
                                   and the margin covers one step on each reading with room.
 
 Clipboard
-    image_to_clipboard(img)       Replace the clipboard with img, as a bitmap and as a PNG.
+    image_to_clipboard(img, png)  Replace the clipboard with img, as a bitmap and as a PNG (png:
+                                  its core.png_bytes, when the caller has them).
     text_to_clipboard(text)       Replace the clipboard with plain text.
     clipboard_text() -> str|None  The clipboard's plain text, or None when it holds none.
     clipboard_image_size()        (width, height) of the clipboard's bitmap, or None.
@@ -184,9 +185,10 @@ monitors, no permissions to ask for, nothing to hand back)
                                   a paste keystroke arrives as), cancel_buttons, hint_y, click_refused,
                                   os_name, and the flags mac_words, permission_lines (the window shows
                                   a line and a button per missing permission), hand_back (Tk takes the
-                                  front whenever it shows a window, so give it back after a paste) and
+                                  front whenever it shows a window, so give it back after a paste),
                                   display_scaling (Tk's scaling follows the display's, so text grows
-                                  with it).
+                                  with it) and stack_pages (every tab's page stays in the layout,
+                                  the open one on top, instead of only the open one).
     tk_started(root, on_quit=None, on_reopen=None)
                                   Tk is up; on_quit and on_reopen are for the OS's quit and reopen
                                   requests where it sends them.
@@ -274,6 +276,7 @@ ui = {
     "click_refused": "Didn't paste: Windows refused the click.", "os_name": "Windows",
     "mac_words": False, "permission_lines": False, "hand_back": False, "display_scaling": True,
     "note_corner": "bottom right",  # where toast() puts a note: above the taskbar's notification area
+    "stack_pages": False,  # a tab's page leaves the layout while another is open (ui.Tabs)
     "ocr_budget_s": 2.5,  # Copy as text tries cleaned-up views of the area for this long (a read is about 0.1 s)
 }
 
@@ -1797,12 +1800,11 @@ def _dib_size(header):
     return width, abs(height)
 
 
-def image_to_clipboard(img):
-    """Put the image on the clipboard as a bitmap and as a PNG."""
-    bmp, png = io.BytesIO(), io.BytesIO()
+def image_to_clipboard(img, png=None):
+    """Put the image on the clipboard as a bitmap and as a PNG (png, or one made here)."""
+    bmp = io.BytesIO()
     img.convert("RGB").save(bmp, "BMP")
-    img.save(png, "PNG")
-    _set_clipboard([(CF_DIB, bmp.getvalue()[14:]), (PNG_FORMAT, png.getvalue())])
+    _set_clipboard([(CF_DIB, bmp.getvalue()[14:]), (PNG_FORMAT, png or core.png_bytes(img))])
 
 
 def text_to_clipboard(text):

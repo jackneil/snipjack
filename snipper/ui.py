@@ -60,7 +60,16 @@ class Look:
             self.checks[bg, on] = ImageTk.PhotoImage(check_image(px(16), on, bg), master=root)
             self.radios[bg, on] = ImageTk.PhotoImage(radio_image(px(16), on, bg), master=root)
         self.icons = {name: ImageTk.PhotoImage(icon_image(name, px(14)), master=root) for name in ICONS}
+        self.measured = {}
         self._styles()
+
+    def metrics(self, font):
+        """(a font that measures words, the height of a line) for one of this look's fonts, asked
+        of Tk once each."""
+        if font not in self.measured:
+            found = tkfont.Font(root=self.root, font=font)
+            self.measured[font] = found, found.metrics("linespace")
+        return self.measured[font]
 
     def _styles(self):
         px = self.px
@@ -288,49 +297,108 @@ def descendants(widget):
         yield from descendants(child)
 
 
-class Button(tk.Frame):
+def button_layout(title, keys, pad, inset, gap, stack):
+    """The size a button asks for and where its words go: ((width, height), title at, keys at).
+    title and keys are the (width, height) of the words in pixels (keys None for a button with no
+    shortcut), pad the (across, down) room around them, inset what the edge and the ring take on
+    each side. The keys sit at the right end, so their place is measured from the right and their
+    height from the top; under the name (gap below it) with stack, measured from the left.
+
+    >>> button_layout((40, 16), None, (10, 4), 3, 1, False)
+    ((66, 30), (13, 7), None)
+    >>> button_layout((40, 16), (60, 12), (10, 4), 3, 1, False)
+    ((136, 30), (13, 7), (-13, 9))
+    >>> button_layout((40, 16), (60, 12), (10, 4), 3, 1, True)
+    ((86, 43), (13, 7), (13, 24))
+    """
+    left, top = inset + pad[0], inset + pad[1]
+    if keys is None:
+        return (title[0] + 2 * left, title[1] + 2 * top), (left, top), None
+    if stack:
+        return ((max(title[0], keys[0]) + 2 * left, title[1] + gap + keys[1] + 2 * top),
+                (left, top), (left, top + title[1] + gap))
+    tall = max(title[1], keys[1])
+    return ((title[0] + keys[0] + pad[0] + 2 * left, tall + 2 * top),
+            (left, top + (tall - title[1]) // 2), (-left, top + (tall - keys[1]) // 2))
+
+
+class Button(tk.Canvas):
     """A button drawn here: a square-edged block with its name on the left and, when it has a
     shortcut, the keys on the right (or under the name, with stack). It takes the keyboard when
     clicked (so a number being typed in a field is saved first), Space or Return press it, and a
-    ring inside its edge shows when the Tab key has brought the keyboard to it."""
+    ring inside its edge shows when the Tab key has brought the keyboard to it.
+
+    All of it is one drawing in one window. Tk gives every widget a window of its own, and each one
+    takes time to paint however little is in it (2 to 4 ms, measured), so a button built out of
+    frames and labels cost five times what it shows."""
 
     def __init__(self, parent, look, text=None, textvariable=None, command=None, kind="plain", keys=None,
                  tall=False, small=False, stack=False):
         px = look.px
-        super().__init__(parent, takefocus=1, cursor="hand2")
+        super().__init__(parent, takefocus=1, cursor="hand2", highlightthickness=0, bd=0)
         self.command, self.colors = command, BUTTONS[kind]
         self.ring_color = ON_INK if kind == "go" else BLUE
         self.over = self.down = self.ringed = self.clicked = False
-        self.ring = tk.Frame(self)
-        self.ring.pack(fill="both", expand=True, padx=max(1, px(1)), pady=max(1, px(1)))
-        self.body = tk.Frame(self.ring)
-        self.body.pack(fill="both", expand=True, padx=px(2), pady=px(2))
-        pad_x, pad_y = (px(7), px(2)) if small else (px(10), px(9) if tall else px(4))
-        self.title = tk.Label(self.body, text=text, textvariable=textvariable, bd=0, padx=0, pady=0,
-                              font=look.label if small else look.button)
-        self.keys = None
-        if keys is not None:
-            self.keys = tk.Label(self.body, textvariable=keys, font=look.keys, bd=0, padx=0, pady=0)
-        if stack:  # the keys under the name, for a narrow button
-            self.title.pack(side="top", anchor="w", padx=pad_x, pady=(pad_y, 0 if self.keys is not None else pad_y))
-            if self.keys is not None:
-                self.keys.pack(side="top", anchor="w", padx=pad_x, pady=(px(1), pad_y))
-        else:
-            self.title.pack(side="left", padx=pad_x, pady=pad_y)
-            if self.keys is not None:
-                self.keys.pack(side="right", padx=(0, pad_x), pady=pad_y)
-        for part in (self, self.ring, self.body, self.title, self.keys):
-            if part is None:
-                continue
-            part.bind("<Enter>", self._moved)
-            part.bind("<Leave>", self._moved)
-            part.bind("<ButtonPress-1>", self._press)
-            part.bind("<ButtonRelease-1>", self._release)
+        self.words, self.words_var, self.keys_var, self.stack = text or "", textvariable, keys, stack
+        self.edge, self.inset, self.gap = max(1, px(1)), max(1, px(1)) + px(2), px(1)
+        self.pad = (px(7), px(2)) if small else (px(10), px(9) if tall else px(4))
+        name_font = look.label if small else look.button
+        self.fonts = look.metrics(name_font), look.metrics(look.keys)
+        self.ring, self.body = (self.create_rectangle(0, 0, 0, 0, width=0) for _ in range(2))
+        self.title = self.create_text(0, 0, font=name_font, anchor="nw")
+        self.keys = self.create_text(0, 0, font=look.keys, anchor="nw" if stack else "ne") if keys is not None else None
+        self.painted, self.asked, self.places = None, None, ()
+        self.traces = [(var, var.trace_add("write", self._reword)) for var in (textvariable, keys) if var is not None]
+        self.bind("<Configure>", self._place)
+        self.bind("<Enter>", self._moved)
+        self.bind("<Leave>", self._moved)
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
         for key in ("<space>", "<Return>", "<KP_Enter>"):
             self.bind(key, lambda _event: self.invoke())
         self.bind("<FocusIn>", self._focus_in)
         self.bind("<FocusOut>", self._focus_out)
+        self._reword()
         self._paint()
+
+    def destroy(self):
+        for var, trace in self.traces:  # the variables outlive the window: it's built again for a new scaling
+            var.trace_remove("write", trace)
+        self.traces = []
+        super().destroy()
+
+    @property
+    def text(self):
+        """The name on the button now."""
+        return str(self.words_var.get()) if self.words_var is not None else self.words
+
+    def _reword(self, *_trace):
+        """Put the words in, ask for the room they take, and set them in their places."""
+        text, keys = self.text, self.keys_var.get() if self.keys is not None else None
+        if (text, keys) == self.asked:
+            return
+        self.asked = (text, keys)
+        (name_font, name_high), (keys_font, keys_high) = self.fonts
+        self.itemconfigure(self.title, text=text)
+        if self.keys is not None:
+            self.itemconfigure(self.keys, text=keys)
+        size, *self.places = button_layout(
+            (name_font.measure(text), name_high), None if keys is None else (keys_font.measure(keys), keys_high),
+            self.pad, self.inset, self.gap, self.stack)
+        self.configure(width=size[0], height=size[1])
+        self.high = size[1]
+        self._place()
+
+    def _place(self, event=None):
+        """Fit the drawing to the size the button has been given."""
+        wide, high = (event.width, event.height) if event is not None else (self.winfo_width(), self.winfo_height())
+        self.coords(self.ring, self.edge, self.edge, wide - self.edge, high - self.edge)
+        self.coords(self.body, self.inset, self.inset, wide - self.inset, high - self.inset)
+        (left, top), keys = self.places
+        spare = 0 if self.stack else max(0, high - self.high) // 2  # in the middle of a button stretched taller
+        self.coords(self.title, left, top + spare)
+        if keys is not None:
+            self.coords(self.keys, keys[0] if self.stack else wide + keys[0], keys[1] + spare)
 
     def _inside(self):
         x, y = self.winfo_pointerxy()
@@ -339,12 +407,16 @@ class Button(tk.Frame):
 
     def _paint(self):
         edge, fill, text, keys = self.colors[2 if self.down else 1 if self.over else 0]
+        ring = self.ring_color if self.ringed and not self.down else fill
+        if (edge, ring, fill, text, keys) == self.painted:
+            return
+        self.painted = (edge, ring, fill, text, keys)
         self.configure(bg=edge)
-        self.ring.configure(bg=self.ring_color if self.ringed and not self.down else fill)
-        self.body.configure(bg=fill)
-        self.title.configure(bg=fill, fg=text)
+        self.itemconfigure(self.ring, fill=ring)
+        self.itemconfigure(self.body, fill=fill)
+        self.itemconfigure(self.title, fill=text)
         if self.keys is not None:
-            self.keys.configure(bg=fill, fg=keys)
+            self.itemconfigure(self.keys, fill=keys)
 
     def _moved(self, _event):
         self.over = self._inside()
@@ -381,7 +453,8 @@ class Button(tk.Frame):
 
     def set_text(self, text):
         """Update the button's main label text in place."""
-        self.title.configure(text=text)
+        self.words = text
+        self._reword()
 
     def set_kind(self, kind):
         """Switch the button's visual kind (e.g. plain vs active_green) in place."""
@@ -395,14 +468,18 @@ class Tabs:
     and index("current") answer the way a ttk.Notebook's do, which is all the self-test and the
     README pictures ask of the window's tabs.
 
-    Every page sits in the same cell of the grid, the open one raised over the rest, so the window
-    is one size whichever tab is open. No page is ever taken out of the layout: on a Mac, Tk 8.6.16
-    leaves a page that was taken out and put back undrawn, all of it or just its gridded ttk
-    widgets, depending on the order the tabs were opened in (measured with the real window). The
-    widgets of the pages underneath stop taking the keyboard, so the Tab key never walks into them."""
+    Every page has the same cell of the grid, and the cell has room for the biggest, so the window
+    is one size whichever tab is open. On Windows only the open page is in the layout: Windows
+    paints the pages underneath too, though nobody sees them, which doubled the time the window
+    took to open (900 against 414 ms). On a Mac (plat.ui's stack_pages) no page is ever taken out,
+    the open one is raised over the rest: Tk 8.6.16 there leaves a page that was taken out and put
+    back undrawn, all of it or just its gridded ttk widgets, depending on the order the tabs were
+    opened in (measured with the real window). The widgets of the pages underneath stop taking the
+    keyboard, so the Tab key never walks into them."""
 
     def __init__(self, band, holder, look):
         self.band, self.holder, self.look = band, holder, look
+        self.stacked = plat.ui["stack_pages"]
         self.tabs, self.bars, self.pages, self.current = [], [], [], 0
         self.on_select = None  # called with the index of a tab each time it is opened
         self.own_takefocus = {}  # path of a widget on a page underneath: its takefocus while its page is open
@@ -434,16 +511,32 @@ class Tabs:
             self._cover(page)
         self._paint()
 
+    def fit(self):
+        """Keep room for the biggest page while it's out of the layout, as big as the pages are now."""
+        if self.stacked:
+            return
+        self.holder.update_idletasks()  # what was just written in them may have changed their sizes
+        self.holder.grid_columnconfigure(0, minsize=max(page.winfo_reqwidth() for page in self.pages))
+        self.holder.grid_rowconfigure(0, minsize=max(page.winfo_reqheight() for page in self.pages))
+
     def _cover(self, page):
-        """Put page underneath the open one, and keep the keyboard out of it."""
+        """Put page out of sight, and keep the keyboard out of it."""
+        if not self.stacked:
+            page.grid_remove()
+            return
         page.lower()
         for widget in descendants(page):
             if str(widget) not in self.own_takefocus:
-                self.own_takefocus[str(widget)] = widget.cget("takefocus")
-                widget.configure(takefocus=0)
+                own = widget.cget("takefocus")
+                if str(own) != "0":  # most take no keyboard anyway, and setting it draws them again
+                    self.own_takefocus[str(widget)] = own
+                    widget.configure(takefocus=0)
 
     def _uncover(self, page):
-        """Raise page over the others, its widgets taking the keyboard as they did."""
+        """Bring page back into sight, its widgets taking the keyboard as they did."""
+        if not self.stacked:
+            page.grid()
+            return
         page.tkraise()
         inside = str(page) + "."
         for path in [path for path in self.own_takefocus if path.startswith(inside)]:
@@ -473,6 +566,7 @@ class Tabs:
         if index is None:
             return self.pages[self.current]
         index = int(index)
+        self.fit()
         if index != self.current:
             self._cover(self.pages[self.current])
             self.current = index
