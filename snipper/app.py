@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import certifi
 from PIL import Image, ImageDraw, ImageEnhance, ImageTk
 
-from . import APP_NAME, REPO, __version__, asker, core, plat, ui
+from . import APP_NAME, REPO, __version__, asker, clips, core, plat, ui
 from . import update as updater
 from .answering import WAIT_S as ANSWER_WAIT_S, AnswerRun
 from .answeropts import AnswerOptions
@@ -144,8 +144,8 @@ class App:
         self.save_format_var = tk.StringVar(master=root)
         self.watch_files_var = tk.BooleanVar(master=root)
         self.history_dir = self.folder / core.HISTORY_DIR
-        self.history_win = self.history_inner = self.preview_win = None
-        self.history_images, self.history_cells, self.preview_image = [], 0, None
+        self.history_win = self.history_grid = self.preview_win = None
+        self.history_cells, self.preview_image = 0, None  # how many clips the history window has
         self.history_count = tk.StringVar(master=root)
         self.history_on_var = tk.BooleanVar(master=root)
         self.history_keep_var = tk.StringVar(master=root)
@@ -879,13 +879,16 @@ class App:
 
     def show_history(self):
         """The clip history window: a grid of pictures with Copy, Paste to spot and Delete."""
-        if self.history_win is not None and self.history_win.winfo_exists():
-            self._fill_history()
-            self.history_win.deiconify()
-            self.history_win.lift()
-            self.history_win.focus_force()
-            return
         px, look = self.px, self._look()
+        if self.history_win is not None and self.history_win.winfo_exists():
+            if self.history_grid.look is look:
+                self._fill_history()
+                self.history_win.deiconify()
+                self.history_win.lift()
+                self.history_win.focus_force()
+                self.history_grid.focus_set()
+                return
+            self.history_win.destroy()  # the display scaling changed: build it again
         win = tk.Toplevel(self.root, bg=ui.FACE)
         win.title("Clip history")
         win.geometry(f"{px(820)}x{px(600)}")
@@ -903,72 +906,30 @@ class App:
         hist_status.pack(side="left")
         self.status_strips.append((hist_lamp, hist_status))
         self._sync_status()
-        canvas = tk.Canvas(win, highlightthickness=0, bd=0, bg=ui.FACE)
-        scroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=scroll.set)
+        scroll = ttk.Scrollbar(win, orient="vertical")
+        grid = clips.ClipGrid(win, look, self.history_dir, {
+            "open": self.preview_clip, "paste": self.history_paste, "delete": self.history_delete,
+            "copy": lambda stem: self.history_copy(stem) and grid.say_copied(stem, "copy"),
+            "text": lambda stem: self.history_copy_text(stem) and grid.say_copied(stem, "text")}, scroll.set)
+        scroll.configure(command=grid.yview)
         scroll.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
-        inner = tk.Frame(canvas, bg=ui.FACE, padx=px(10), pady=px(10))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / plat.ui["wheel_step"]), "units"))
+        grid.pack(side="left", fill="both", expand=True)
+        win.bind("<MouseWheel>", lambda e: grid.yview_scroll(int(-e.delta / plat.ui["wheel_step"]), "units"))
         win.bind("<Escape>", lambda _e: win.withdraw())
         win.protocol("WM_DELETE_WINDOW", win.withdraw)
-        self.history_win, self.history_inner = win, inner
+        self.history_win, self.history_grid = win, grid
         self._fill_history()
         win.focus_force()
+        grid.focus_set()
 
     def _fill_history(self):
-        px, look = self.px, self._look()
-        for child in self.history_inner.winfo_children():
-            child.destroy()
-        self.history_images = []
+        """Put the clips there are now into the history window."""
         stems = core.list_history(self.history_dir)
         self._refresh_history_count()
-        if not stems:
-            on, _keep = core.history_options(self.settings())
-            said = "Nothing yet. Every copy shows up here." if on else "The history is off. Turn it on under Settings."
-            look.words(self.history_inner, text=said, kind="value", fg=ui.MUTED).grid(padx=px(8), pady=px(8))
-        for index, stem in enumerate(stems):
-            cell = tk.Frame(self.history_inner, bg=ui.FACE, padx=px(8), pady=px(8))
-            cell.grid(row=index // 3, column=index % 3, sticky="n")
-            try:
-                with Image.open(self.history_dir / f"{stem}.png") as picture:
-                    picture.load()
-                    thumb = picture.copy()  # let go of the file, so Delete can remove it
-            except OSError:
-                continue
-            thumb.thumbnail((px(236), px(152)))
-            photo = ImageTk.PhotoImage(thumb)
-            self.history_images.append(photo)
-            tile = tk.Frame(cell, bg=ui.FIELD, width=px(244), height=px(160), cursor="hand2",
-                            highlightthickness=max(1, px(1)), highlightbackground=ui.RULE)
-            tile.pack()
-            tile.pack_propagate(False)
-            picture_lbl = tk.Label(tile, image=photo, bg=ui.FIELD, bd=0, cursor="hand2")
-            picture_lbl.pack(expand=True)
-            for part in (tile, picture_lbl):
-                part.bind("<Enter>", lambda _e, t=tile: t.configure(highlightbackground=ui.BLUE))
-                part.bind("<Leave>", lambda _e, t=tile: t.configure(highlightbackground=ui.RULE))
-                part.bind("<Button-1>", lambda _e, s=stem: self.preview_clip(s))
-            meta = tk.Frame(cell, bg=ui.FACE)
-            meta.pack(fill="x", pady=(px(5), px(3)))
-            look.words(meta, text=core.history_label(stem), kind="keys", fg=ui.MUTED).pack(side="left")
-            if core.history_text(self.history_dir, stem):
-                text_link = look.words(meta, text="Copy text", kind="keys", fg=ui.BLUE, cursor="hand2")
-                text_link.pack(side="right")
-                self._bind_underline(text_link)
-                text_link.bind("<Button-1>", lambda _e, s=stem, w=text_link: self.history_copy_text(s, w))
-            buttons = tk.Frame(cell, bg=ui.FACE)
-            buttons.pack(fill="x")
-            copy_btn = ui.Button(buttons, look, text="Copy", small=True)
-            copy_btn.command = lambda s=stem, b=copy_btn: self.history_copy(s, b)
-            copy_btn.pack(side="left")
-            ui.Button(buttons, look, text="Paste to spot", small=True,
-                      command=lambda s=stem: self.history_paste(s)).pack(side="left", padx=px(6))
-            ui.Button(buttons, look, text="Delete", small=True, kind="quiet",
-                      command=lambda s=stem: self.history_delete(s)).pack(side="right")
-        self.history_cells = len(self.history_images)
+        on, _keep = core.history_options(self.settings())
+        self.history_grid.show(stems, "Nothing yet. Every copy shows up here." if on
+                               else "The history is off. Turn it on under Settings.")
+        self.history_cells = len(stems)
 
     def _history_image(self, stem):
         with Image.open(self.history_dir / f"{stem}.png") as picture:
@@ -987,6 +948,7 @@ class App:
             return None
 
     def history_copy(self, stem, button=None):
+        """Put a clip back on the clipboard. True when it's there."""
         if self.answering is not None:
             self._answering_busy()
             return
@@ -1001,8 +963,10 @@ class App:
             return
         self.status.set(f"Copied the clip from {core.history_label(stem)}.")
         self._flash_copied(button, "Copy")
+        return True
 
-    def history_copy_text(self, stem, label=None, button=None):
+    def history_copy_text(self, stem, button=None):
+        """Put a clip's saved words on the clipboard. True when they're there."""
         if self.answering is not None:
             self._answering_busy()
             return
@@ -1017,8 +981,8 @@ class App:
             self.status.set("Couldn't copy: the clipboard was busy. Try again.")
             return
         self.status.set(f"Copied text from {core.history_label(stem)}.")
-        self._flash_copied(label, "Copy text", label_fg=ui.BLUE)
         self._flash_copied(button, "Copy text")
+        return True
 
     def preview_clip(self, stem):
         """Open a zoom preview of a saved clip, with its OCR text when present."""

@@ -545,7 +545,7 @@ class SelfTest:
             # a box's border is its outermost pixel (all an empty text box shows), so it's kept; words
             # lose a pixel all round, so no neighbor's edge gets in; a button loses its edge and its
             # ring, which show without its words
-            inset = 1 if isinstance(widget, tk.Label) else widget.inset if isinstance(widget, ui.Button) else 0
+            inset = 1 if isinstance(widget, tk.Label) else widget.face.inset if isinstance(widget, ui.Button) else 0
             box = tuple(round(v * scale) for v in (x + inset, y + inset, x + w - inset, y + h - inset))
             if picture.crop(box).getcolors(1) is not None:  # None: more than one color
                 words = (widget.text if isinstance(widget, ui.Button) else widget.cget("text")
@@ -2397,8 +2397,9 @@ class SelfTest:
         pump(1, until=lambda: app.history_win is not None)
         pump(0.5)
         stems = core.list_history(app.history_dir)
-        check("the history window shows each clip", app.history_cells == len(stems) == 3,
-              (app.history_cells, stems))
+        pictures = app.history_grid.pictures_in_view()
+        check("the history window shows each clip", app.history_cells == pictures == len(stems) == 3,
+              (app.history_cells, pictures, stems))
         self.window_shot("-history", app.history_win)
         oldest = stems[-1]
         plat.clear_clipboard()

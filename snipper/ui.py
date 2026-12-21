@@ -322,34 +322,100 @@ def button_layout(title, keys, pad, inset, gap, stack):
             (left, top + (tall - title[1]) // 2), (-left, top + (tall - keys[1]) // 2))
 
 
+class Face:
+    """A button's drawing on a canvas: an edge, a ring inside it for the keyboard, a fill, the name
+    and, when it has a shortcut, its keys. Button is one that fills a window of its own; the clip
+    history draws many on one canvas. size is the room its words ask for."""
+
+    def __init__(self, canvas, look, text, keys=None, kind="plain", tall=False, small=False, stack=False):
+        self.canvas, self.look, self.stack = canvas, look, stack
+        self.edge, self.inset, self.gap, self.pad = self._insides(look, tall, small)
+        name_font = look.label if small else look.button
+        self.fonts = look.metrics(name_font), look.metrics(look.keys)
+        self.block, self.ring, self.body = (canvas.create_rectangle(0, 0, 0, 0, width=0) for _ in range(3))
+        self.title = canvas.create_text(0, 0, font=name_font, anchor="nw")
+        self.keys = canvas.create_text(0, 0, font=look.keys, anchor="nw" if stack else "ne") if keys is not None else None
+        self.asked = self.painted = self.box = None
+        self.word(text, keys)
+        self.set_kind(kind)
+
+    @staticmethod
+    def _insides(look, tall, small):
+        px = look.px
+        edge = max(1, px(1))
+        return edge, edge + px(2), px(1), (px(7), px(2)) if small else (px(10), px(9) if tall else px(4))
+
+    @classmethod
+    def room(cls, look, text, tall=False, small=False):
+        """The size a button that says text asks for."""
+        _edge, inset, gap, pad = cls._insides(look, tall, small)
+        font, line = look.metrics(look.label if small else look.button)
+        return button_layout((font.measure(text), line), None, pad, inset, gap, False)[0]
+
+    def word(self, text, keys=None):
+        """Change what it says. True when that changed anything; place it again then, size may differ."""
+        if (text, keys) == self.asked:
+            return False
+        self.asked = (text, keys)
+        (name_font, name_high), (keys_font, keys_high) = self.fonts
+        self.canvas.itemconfigure(self.title, text=text)
+        if self.keys is not None:
+            self.canvas.itemconfigure(self.keys, text=keys)
+        self.size, *self.places = button_layout(
+            (name_font.measure(text), name_high), None if keys is None else (keys_font.measure(keys), keys_high),
+            self.pad, self.inset, self.gap, self.stack)
+        return True
+
+    def place(self, x, y, wide, high):
+        """Fit it into the box wide by high at x, y."""
+        put, edge, inset = self.canvas.coords, self.edge, self.inset
+        put(self.block, x, y, x + wide, y + high)
+        put(self.ring, x + edge, y + edge, x + wide - edge, y + high - edge)
+        put(self.body, x + inset, y + inset, x + wide - inset, y + high - inset)
+        (left, top), keys = self.places
+        spare = 0 if self.stack else max(0, high - self.size[1]) // 2  # in the middle of one stretched taller
+        put(self.title, x + left, y + top + spare)
+        if keys is not None:
+            put(self.keys, x + (keys[0] if self.stack else wide + keys[0]), y + keys[1] + spare)
+
+    def set_kind(self, kind):
+        self.colors, self.ring_color = BUTTONS[kind], ON_INK if kind == "go" else BLUE
+
+    def paint(self, over=False, down=False, ringed=False):
+        """Color it: under the mouse, pressed, with the keyboard."""
+        edge, fill, text, keys = self.colors[2 if down else 1 if over else 0]
+        ring = self.ring_color if ringed and not down else fill
+        if (edge, ring, fill, text, keys) == self.painted:
+            return
+        self.painted = (edge, ring, fill, text, keys)
+        for item, color in ((self.block, edge), (self.ring, ring), (self.body, fill), (self.title, text), (self.keys, keys)):
+            if item is not None:
+                self.canvas.itemconfigure(item, fill=color)
+
+    def erase(self):
+        self.canvas.delete(*(item for item in (self.block, self.ring, self.body, self.title, self.keys) if item is not None))
+
+
 class Button(tk.Canvas):
     """A button drawn here: a square-edged block with its name on the left and, when it has a
     shortcut, the keys on the right (or under the name, with stack). It takes the keyboard when
     clicked (so a number being typed in a field is saved first), Space or Return press it, and a
     ring inside its edge shows when the Tab key has brought the keyboard to it.
 
-    All of it is one drawing in one window. Tk gives every widget a window of its own, and each one
-    takes time to paint however little is in it (2 to 4 ms, measured), so a button built out of
-    frames and labels cost five times what it shows."""
+    All of it is one drawing (Face) in one window. Tk gives every widget a window of its own, and
+    each one takes time to paint however little is in it (2 to 4 ms, measured), so a button built
+    out of frames and labels cost five times what it shows."""
 
     def __init__(self, parent, look, text=None, textvariable=None, command=None, kind="plain", keys=None,
                  tall=False, small=False, stack=False):
-        px = look.px
-        super().__init__(parent, takefocus=1, cursor="hand2", highlightthickness=0, bd=0)
-        self.command, self.colors = command, BUTTONS[kind]
-        self.ring_color = ON_INK if kind == "go" else BLUE
+        super().__init__(parent, takefocus=1, cursor="hand2", highlightthickness=0, bd=0, bg=FACE)
+        self.command = command
         self.over = self.down = self.ringed = self.clicked = False
-        self.words, self.words_var, self.keys_var, self.stack = text or "", textvariable, keys, stack
-        self.edge, self.inset, self.gap = max(1, px(1)), max(1, px(1)) + px(2), px(1)
-        self.pad = (px(7), px(2)) if small else (px(10), px(9) if tall else px(4))
-        name_font = look.label if small else look.button
-        self.fonts = look.metrics(name_font), look.metrics(look.keys)
-        self.ring, self.body = (self.create_rectangle(0, 0, 0, 0, width=0) for _ in range(2))
-        self.title = self.create_text(0, 0, font=name_font, anchor="nw")
-        self.keys = self.create_text(0, 0, font=look.keys, anchor="nw" if stack else "ne") if keys is not None else None
-        self.painted, self.asked, self.places = None, None, ()
+        self.words, self.words_var, self.keys_var = text or "", textvariable, keys
+        self.face = Face(self, look, self.text, None if keys is None else keys.get(), kind, tall, small, stack)
+        self.configure(width=self.face.size[0], height=self.face.size[1])
         self.traces = [(var, var.trace_add("write", self._reword)) for var in (textvariable, keys) if var is not None]
-        self.bind("<Configure>", self._place)
+        self.bind("<Configure>", lambda event: self.face.place(0, 0, event.width, event.height))
         self.bind("<Enter>", self._moved)
         self.bind("<Leave>", self._moved)
         self.bind("<ButtonPress-1>", self._press)
@@ -358,7 +424,6 @@ class Button(tk.Canvas):
             self.bind(key, lambda _event: self.invoke())
         self.bind("<FocusIn>", self._focus_in)
         self.bind("<FocusOut>", self._focus_out)
-        self._reword()
         self._paint()
 
     def destroy(self):
@@ -373,32 +438,9 @@ class Button(tk.Canvas):
         return str(self.words_var.get()) if self.words_var is not None else self.words
 
     def _reword(self, *_trace):
-        """Put the words in, ask for the room they take, and set them in their places."""
-        text, keys = self.text, self.keys_var.get() if self.keys is not None else None
-        if (text, keys) == self.asked:
-            return
-        self.asked = (text, keys)
-        (name_font, name_high), (keys_font, keys_high) = self.fonts
-        self.itemconfigure(self.title, text=text)
-        if self.keys is not None:
-            self.itemconfigure(self.keys, text=keys)
-        size, *self.places = button_layout(
-            (name_font.measure(text), name_high), None if keys is None else (keys_font.measure(keys), keys_high),
-            self.pad, self.inset, self.gap, self.stack)
-        self.configure(width=size[0], height=size[1])
-        self.high = size[1]
-        self._place()
-
-    def _place(self, event=None):
-        """Fit the drawing to the size the button has been given."""
-        wide, high = (event.width, event.height) if event is not None else (self.winfo_width(), self.winfo_height())
-        self.coords(self.ring, self.edge, self.edge, wide - self.edge, high - self.edge)
-        self.coords(self.body, self.inset, self.inset, wide - self.inset, high - self.inset)
-        (left, top), keys = self.places
-        spare = 0 if self.stack else max(0, high - self.high) // 2  # in the middle of a button stretched taller
-        self.coords(self.title, left, top + spare)
-        if keys is not None:
-            self.coords(self.keys, keys[0] if self.stack else wide + keys[0], keys[1] + spare)
+        if self.face.word(self.text, None if self.keys_var is None else self.keys_var.get()):
+            self.configure(width=self.face.size[0], height=self.face.size[1])
+            self.face.place(0, 0, self.winfo_width(), self.winfo_height())
 
     def _inside(self):
         x, y = self.winfo_pointerxy()
@@ -406,17 +448,7 @@ class Button(tk.Canvas):
         return left <= x < left + self.winfo_width() and top <= y < top + self.winfo_height()
 
     def _paint(self):
-        edge, fill, text, keys = self.colors[2 if self.down else 1 if self.over else 0]
-        ring = self.ring_color if self.ringed and not self.down else fill
-        if (edge, ring, fill, text, keys) == self.painted:
-            return
-        self.painted = (edge, ring, fill, text, keys)
-        self.configure(bg=edge)
-        self.itemconfigure(self.ring, fill=ring)
-        self.itemconfigure(self.body, fill=fill)
-        self.itemconfigure(self.title, fill=text)
-        if self.keys is not None:
-            self.itemconfigure(self.keys, fill=keys)
+        self.face.paint(self.over, self.down, self.ringed)
 
     def _moved(self, _event):
         self.over = self._inside()
@@ -458,8 +490,7 @@ class Button(tk.Canvas):
 
     def set_kind(self, kind):
         """Switch the button's visual kind (e.g. plain vs active_green) in place."""
-        self.colors = BUTTONS[kind]
-        self.ring_color = ON_INK if kind == "go" else BLUE
+        self.face.set_kind(kind)
         self._paint()
 
 

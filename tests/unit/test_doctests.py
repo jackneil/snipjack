@@ -66,6 +66,11 @@ def test_ui_doctests():
     _run("snipper.ui")
 
 
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the app runs on Windows and macOS only")
+def test_clips_doctests():
+    _run("snipper.clips")
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows layer only runs on Windows")
 def test_plat_win_doctests():
     _run("snipper.plat.win")
