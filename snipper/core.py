@@ -636,7 +636,7 @@ def default_settings():
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer', 'files']
+    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer', 'files', 'guide']
     >>> s["source"]
     {'kind': 'area'}
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
@@ -656,7 +656,53 @@ def default_settings():
             "tray_promoted": False,
             "answer": {"submit": False, "backend": "auto", "about": "", "instruction": "", "prompt": False,
                        "recent": {}, "type_like": "fast", "recheck": "area"},
-            "files": {"folder": "", "format": "PNG", "watch": False}}
+            "files": {"folder": "", "format": "PNG", "watch": False}, "guide": "new"}
+
+
+# The first steps on the Snip tab: shown, shown with a copy made again since, and put away for good.
+GUIDE = ("new", "copied", "done")
+
+
+def _picks(settings):
+    """(whether something to copy is picked, whether a paste spot is) in clean settings.
+
+    >>> _picks(default_settings()), _picks(dict(default_settings(), source={"kind": "screen", "screen": {}}))
+    ((False, False), (True, False))
+    >>> _picks(dict(default_settings(), box=[1, 2, 3, 4], spot={"x": 1, "y": 2}, target={"exe": "x"}))
+    (True, True)
+    """
+    return (settings["source"]["kind"] != "area" or settings["box"] is not None,
+            bool(settings["spot"] and settings["target"]))
+
+
+def guide_steps(settings, keys, blocked=False):
+    """The first steps as [(what to do, whether it's done)], or [] when they're not to be shown:
+    skipped, or all done. keys: the Copy again shortcut as shown, "" when it has none that works.
+    blocked: a Mac still has a permission off, which comes before anything else.
+
+    >>> for step in guide_steps(default_settings(), "Ctrl+Alt+C"): print(step)
+    ('Click Pick, then drag over part of your screen.', False)
+    ('Press Ctrl+Alt+C to copy it again.', False)
+    ('Pick a paste spot for it, or skip this.', False)
+    >>> picked = dict(default_settings(), box=[1, 2, 3, 4])
+    >>> [done for _, done in guide_steps(picked, "")], guide_steps(picked, "")[1][0]
+    ([True, False, False], 'Click Copy again to copy it again.')
+    >>> all_done = dict(picked, guide="copied", spot={"x": 1, "y": 2}, target={"exe": "x"})
+    >>> guide_steps(all_done, ""), guide_steps(dict(picked, guide="done"), "")
+    ([], [])
+    >>> [text for text, _ in guide_steps(default_settings(), "Control+Option+C", blocked=True)][0]
+    'Turn on what the bottom of this window asks for.'
+    """
+    if settings["guide"] == "done":
+        return []
+    picked, spot = _picks(settings)
+    steps = [("Click Pick, then drag over part of your screen.", picked),
+             (f"Press {keys} to copy it again." if keys else "Click Copy again to copy it again.",
+              settings["guide"] == "copied"),
+             ("Pick a paste spot for it, or skip this.", spot)]
+    if blocked:  # still three lines: Screen Recording needs a restart anyway, and the third is there after it
+        return [("Turn on what the bottom of this window asks for.", False), *steps[:2]]
+    return [] if all(done for _text, done in steps) else steps
 
 
 ANSWER_BACKENDS = ("auto", "claude", "codex", "chat")  # auto: Claude if found, else Codex, else the chat window
@@ -757,6 +803,8 @@ def migrate_v1(old):
         new["target"] = {"exe": target.get("exe", ""), "cls": target.get("cls", ""),
                          "title": target.get("title", ""), "rect": _box_list(target.get("rect"))}
     new["paste"] = paste_settings(None, old.get("enter", True), old.get("delay", 1.0))
+    if any(_picks(new)):
+        new["guide"] = "done"
     return new
 
 
@@ -872,6 +920,9 @@ def normalize(raw):
     ['chat', 'auto', 'auto']
     >>> normalize({"version": 3, "target": dict(chatgpt, title="Notepad"), "answer": {}})["answer"]["backend"]
     'auto'
+    >>> [normalize(dict(s, version=3))["guide"]  # someone who already uses it isn't shown the first steps
+    ...  for s in ({}, {"box": [1, 2, 3, 4]}, {"box": [1, 2, 3, 4], "guide": "new"}, {"guide": 5})]
+    ['new', 'done', 'new', 'new']
     """
     if not isinstance(raw, dict):
         return default_settings()
@@ -932,6 +983,8 @@ def normalize(raw):
                          recent=recent_instructions(answer.get("recent")),
                          type_like=type_like if type_like in TYPE_LIKE else "fast",
                          recheck=recheck if recheck in RECHECK else "area")
+    if raw.get("guide") not in GUIDE:  # a file from before the first steps
+        out["guide"] = "done" if any(_picks(out)) else "new"
     return out
 
 
@@ -1061,8 +1114,8 @@ def import_settings(src, dest):
     >>> s = load_settings(dest)
     >>> s["box"], s["spot"], s["paste"]["kind"], s["hotkeys"]["pick"], s["tray_promoted"], "junk" in s
     ([1, 2, 30, 40], {'x': 5, 'y': 6}, 'plain', 'ctrl+shift+q', False, False)
-    >>> s["source"]  # the box it brought is what it copies
-    {'kind': 'area'}
+    >>> s["source"], s["guide"]  # the box it brought is what it copies, and no first steps for an old hand
+    ({'kind': 'area'}, 'done')
     >>> _ = old.write_text("[1, 2]")
     >>> import_settings(old, dest)
     Traceback (most recent call last):
@@ -1083,6 +1136,8 @@ def import_settings(src, dest):
         settings["paste"]["wait"] = picked["paste"]["wait"]
     if "box" in carried:
         settings["source"] = {"kind": "area"}
+    if picked["guide"] == "done":
+        settings["guide"] = "done"
     save_settings(dest, settings)
     return carried, left_out
 

@@ -750,6 +750,8 @@ class SelfTest:
         pump(3, until=lambda: plat.clipboard_image_size() is not None)
         check("the copy hotkey copies the remembered box", plat.clipboard_image_size() == size,
               plat.clipboard_image_size(), needs=screen)
+        check("...and ticks off the second of the first steps, after the pick",
+              [done for _text, done in app.guide_steps()] == [True, True, False], app.guide_steps(), needs=both)
         check("the flash shows", bool(app.last_flash), needs=screen)
         check("the flash leaves focus where it was", bool(app.last_flash) and plat.foreground_window() == before,
               needs=screen)
@@ -769,6 +771,7 @@ class SelfTest:
         check("clicking a spot remembers it", spot == (cx, cy), spot)
         check("...and the window under it", bool(saved_target) and saved_target["cls"] == plat.own_window_class(),
               saved_target)
+        check("...and the first steps are done", app.guide_steps() == [], app.guide_steps(), needs=both)
 
         self.set_paste(kind="send", wait=0.4)
         back = plat.cursor()

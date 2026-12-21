@@ -214,6 +214,8 @@ class App:
         self.watch_btn = self.answer_btn = None
         self.answer_summary_var = tk.StringVar(master=root, value="")
         self.map_picks = (None, None)  # the copy area and paste spot the Snip tab's picture shows
+        self.guide = self.guide_canvas = self.guide_skip = self.picture = self.show_btn = None
+        self.guide_shown = None  # the first steps as they're drawn now (core.guide_steps)
         self.recent, self.recent_images = None, []  # the History tab's row of the newest clips
         self.recent_shown = None  # (that row, the clips in it)
         root.after(50, self._poll)
@@ -1746,6 +1748,7 @@ class App:
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
         for action, shown in self.key_texts.items():
             shown.set(core.button_keys(hotkeys, action))
+        self._refresh_guide()
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows(hotkeys))
 
@@ -2592,6 +2595,8 @@ class App:
             if flash_rect is not None:
                 self.flash(flash_rect)
             self._remember(image, png=png)
+            if not self.picking:
+                self._copied_again()
         notify = files and (self.reshow or self.panel_look()) != "front"
         self._done(said)
         if notify:
@@ -2823,6 +2828,7 @@ class App:
             return
         if job.remember:
             self._remember(job.image, job.words, png=job.png)
+            self._copied_again()
         if not self._paste_window(job):
             return
         if job.steps[0][0] != "click":  # Keep my cursor: no click, so the mouse is left where it is
@@ -3393,6 +3399,7 @@ class App:
                 src_rect = tuple(live_src["rect"])
         self.map_picks = (src_rect, live_spot)
         self._draw_map()
+        self._refresh_guide()
         if getattr(self, "watch_btn", None) is not None and self.watch_btn.winfo_exists():
             self.watch_btn.set_kind("active_green" if self.watching else "plain")
         if getattr(self, "answer_btn", None) is not None and self.answer_btn.winfo_exists():
@@ -3667,6 +3674,67 @@ class App:
                 canvas.create_line(x + dx * near, y + dy * near, x + dx * far, y + dy * far, fill=ui.BLUE_ON_INK,
                                    width=line)
 
+    def guide_steps(self):
+        """The first steps to show now (core.guide_steps)."""
+        settings = self.settings()
+        keys = "" if "again" in self.taken else core.button_keys(settings["hotkeys"], "again")
+        blocked = plat.ui["permission_lines"] and not all(plat.permissions().values())
+        return core.guide_steps(settings, keys, blocked)
+
+    def _copied_again(self):
+        """What's picked was copied once more: that ticks off the second of the first steps."""
+        if self.settings()["guide"] == "new":
+            self.save(guide="copied")
+
+    def _refresh_guide(self):
+        """The first steps, where the picture of the screens goes once they're done or skipped. This
+        only changes what the window shows: it never opens it or brings it up."""
+        if self.panel is None:
+            return
+        steps = self.guide_steps()
+        if steps == self.guide_shown:
+            return
+        self.guide_shown = steps
+        if steps:
+            self._draw_guide(steps)
+            self.picture.grid_remove()
+            self.guide.grid()
+            return
+        if self.guide.focus_lastfor() is self.guide_skip:
+            self.show_btn.take_focus(self.guide_skip)
+        self.guide.grid_remove()
+        self.picture.grid()
+
+    def _draw_guide(self, steps):
+        """Each step with a box before it, ticked once it's done; the one to do now is the brightest."""
+        canvas, px, look = self.guide_canvas, self.px, self.look
+        canvas.delete("all")
+        side, left, y = px(12), px(20), 0
+        line = look.metrics(look.text)[1]
+        now = next(index for index, (_text, done) in enumerate(steps) if not done)
+        for index, (text, done) in enumerate(steps):
+            words = canvas.create_text(left, y, text=text, font=look.text, width=int(canvas["width"]) - left,
+                                       fill=ui.ON_INK if index == now else ui.DIM_ON_INK, anchor="nw")
+            top, thick = y + (line - side) // 2, max(1, px(1))
+            canvas.create_rectangle(thick, top, side, top + side, width=thick, fill=ui.LAMP_ON if done else "",
+                                    outline=ui.LAMP_ON if done else ui.BLUE_ON_INK if index == now else ui.DIM_ON_INK)
+            if done:
+                canvas.create_line(px(3), top + px(6), px(5), top + px(9), px(10), top + px(3), fill=ui.INK,
+                                   width=max(2, px(2)))
+            y = canvas.bbox(words)[3] + px(6)
+        canvas.configure(height=y - px(6))
+
+    def skip_guide(self):
+        """Put the first steps away. Settings has a button that brings them back."""
+        self.save(guide="done")
+        self._refresh_guide()
+
+    def show_guide(self):
+        """Settings' Show first steps: start them again, on the Snip tab."""
+        if self.save(guide="new"):
+            self._refresh_guide()
+            self.notebook.select(self.tab_names.index("Snip"))
+
     def _tab_snip(self, f, wrap):
         px, look = self.px, self.look
         f.grid_columnconfigure(1, weight=1)
@@ -3685,10 +3753,22 @@ class App:
         step(0, "1", ui.RED, "COPY FROM", self.area_text, "Pick", "pick", self._keys("pick"))
         look.rule(f).grid(row=1, column=0, columnspan=2, sticky="we", pady=px(7))
         step(2, "2", ui.BLUE, "PASTE INTO (OPTIONAL)", self.spot_text, "Pick paste spot", "spot")
-        picture = tk.Frame(f, bg=ui.FACE)
+        self.guide = tk.Frame(f, bg=ui.INK, padx=px(12), pady=px(8))
+        self.guide.grid(row=0, column=2, rowspan=3, sticky="nse", padx=(gap, 0), pady=(px(5), 0))
+        head = tk.Frame(self.guide, bg=ui.INK)
+        head.pack(side="top", fill="x", pady=(0, px(6)))
+        look.words(head, text="FIRST STEPS", kind="label", fg=ui.DIM_ON_INK).pack(side="left")
+        self.guide_skip = ui.Button(head, look, text="Skip", small=True, command=self.skip_guide)
+        self.guide_skip.pack(side="right")
+        self.guide_canvas = tk.Canvas(self.guide, width=side + 2 * max(1, px(1)) - px(24), height=1, bg=ui.INK,
+                                      highlightthickness=0, bd=0)
+        self.guide_canvas.pack(side="top")
+        self.guide.grid_remove()
+        self.guide_shown = []  # _refresh_guide puts them up, if they're wanted
+        self.picture = picture = tk.Frame(f, bg=ui.FACE)
         picture.grid(row=0, column=2, rowspan=3, sticky="nse", padx=(gap, 0), pady=(px(5), 0))
-        ui.Button(picture, look, text="Show what's picked", command=lambda: self.run("show")).pack(
-            side="bottom", fill="x", pady=(px(8), 0))
+        self.show_btn = ui.Button(picture, look, text="Show what's picked", command=lambda: self.run("show"))
+        self.show_btn.pack(side="bottom", fill="x", pady=(px(8), 0))
         self.map_frame = tk.Frame(picture, bg=ui.INK, padx=max(1, px(1)), pady=max(1, px(1)))
         self.map_frame.pack(side="top", fill="both", expand=True)
         self.map_canvas = tk.Canvas(self.map_frame, width=side, height=px(96), bg=ui.INK,
@@ -3880,8 +3960,10 @@ class App:
                    text="Once a day it asks GitHub whether a newer version is out. Nothing is downloaded "
                         "until you click Update: then it gets the new version from its GitHub release, checks "
                         "it (on a Mac, Apple's signature too), installs it and starts it.").pack(anchor="w")
-        ui.Button(this, look, text="Check for updates", kind="go", command=self.check_now).pack(
-            anchor="w", pady=(px(6), 0))
+        buttons = tk.Frame(this, bg=ui.FIELD)
+        buttons.pack(fill="x", pady=(px(6), 0))
+        ui.Button(buttons, look, text="Check for updates", kind="go", command=self.check_now).pack(side="left")
+        ui.Button(buttons, look, text="Show first steps", command=self.show_guide).pack(side="right")
         look.words(this, textvariable=self.check_text, wrap=look.box_wrap(wrap)).pack(anchor="w", pady=(px(4), 0))
         advanced = section(3, "ADVANCED", "advanced")
         look.words(advanced, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),

@@ -483,6 +483,11 @@ class Button(tk.Canvas):
         if self.command is not None:
             self.command()
 
+    def take_focus(self, other):
+        """Take the keyboard over from other, a button that's going away: the ring too, if it had one."""
+        self.clicked = not other.ringed
+        self.focus_set()
+
     def set_text(self, text):
         """Update the button's main label text in place."""
         self.words = text
