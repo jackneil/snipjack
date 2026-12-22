@@ -413,7 +413,9 @@ class ClipGrid(tk.Canvas):
     # -- the keyboard --
 
     def _focus(self, has):
-        self.focused, self.key_down = has, False
+        self.focused = has
+        if not has:  # its release goes elsewhere now; on the way in a key can already be down here
+            self.key_down = False
         self._paint(self.at)
 
     def _to_keyboard(self):
