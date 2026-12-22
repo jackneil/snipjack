@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import certifi
 from PIL import Image, ImageDraw, ImageEnhance, ImageTk
 
-from . import APP_NAME, REPO, __version__, asker, core, plat, ui
+from . import APP_NAME, REPO, __version__, asker, clips, core, plat, ui
 from . import update as updater
 from .answering import WAIT_S as ANSWER_WAIT_S, AnswerRun
 from .answeropts import AnswerOptions
@@ -66,6 +66,22 @@ def tls_context():
     return ssl.create_default_context(cafile=certifi.where())
 
 
+def question_parent(windows):
+    """The window a yes/no question opens over: the first of windows that's still there and on the
+    screen, or None. Over a window that's gone Tk raises instead of asking, and over a hidden one
+    the window behind the question can still be clicked.
+
+    >>> def win(name, there, shown):
+    ...     return SimpleNamespace(name=name, winfo_exists=lambda: there, winfo_viewable=lambda: shown)
+    >>> gone, hidden, panel = win("history", 0, 0), win("history", 1, 0), win("panel", 1, 1)
+    >>> [question_parent(found).name for found in ([gone, panel], [None, hidden, panel])]
+    ['panel', 'panel']
+    >>> question_parent([win("history", 1, 1), panel]).name, question_parent([gone, hidden, None])
+    ('history', None)
+    """
+    return next((win for win in windows if win is not None and win.winfo_exists() and win.winfo_viewable()), None)
+
+
 class App:
     def __init__(self, root, folder, names, testing=False):
         self.root = root
@@ -104,7 +120,6 @@ class App:
         self.shown_reshow = False
         self.shown_rehide = []
         self._copy_timers = {}
-        self._hover_fonts = {}
         self.testing = testing  # in the self-test, the picker only takes the test's own events
         self.status = tk.StringVar(master=root, value="")
         self.status_shown = tk.StringVar(master=root, value="Ready")
@@ -128,8 +143,9 @@ class App:
         self.save_format_var = tk.StringVar(master=root)
         self.watch_files_var = tk.BooleanVar(master=root)
         self.history_dir = self.folder / core.HISTORY_DIR
-        self.history_win = self.history_inner = self.preview_win = None
-        self.history_images, self.history_cells, self.preview_image = [], 0, None
+        self.history_win = self.history_grid = self.preview_win = None
+        self.history_stale = False  # clips came or went while the history window was out of sight
+        self.preview_image = None
         self.history_count = tk.StringVar(master=root)
         self.history_on_var = tk.BooleanVar(master=root)
         self.history_keep_var = tk.StringVar(master=root)
@@ -198,7 +214,10 @@ class App:
         self.watch_btn = self.answer_btn = None
         self.answer_summary_var = tk.StringVar(master=root, value="")
         self.map_picks = (None, None)  # the copy area and paste spot the Snip tab's picture shows
+        self.guide = self.guide_canvas = self.guide_skip = self.picture = self.show_btn = None
+        self.guide_shown = None  # the first steps as they're drawn now (core.guide_steps)
         self.recent, self.recent_images = None, []  # the History tab's row of the newest clips
+        self.recent_shown = None  # (that row, the clips in it)
         root.after(50, self._poll)
 
     # -- what was picked, kept between runs --
@@ -642,22 +661,32 @@ class App:
 
     # -- clip history --
 
-    def _remember(self, image, text=None):
-        """Keep a copy in the clip history, when that's on."""
+    def _remember(self, image, text=None, png=None):
+        """Keep a copy in the clip history, when that's on. png is image's core.png_bytes, when the
+        caller has them."""
         on, keep = core.history_options(self.settings())
         if not on:
             return
         try:
-            core.save_history(self.history_dir, image, text, keep=keep)
+            core.save_history(self.history_dir, image, text, keep=keep, png=png)
         except OSError:
             log.error(traceback.format_exc())
             return
-        if self.history_win is not None and self.history_win.winfo_exists():
-            self._fill_history()
-        self._refresh_history_count()
+        self._history_changed()
+
+    def _focused(self):
+        """What has the keyboard in this app's windows, or None."""
+        try:
+            return self.root.focus_get()
+        except KeyError:  # Tk names a focus window tkinter doesn't know
+            return None
 
     def _ask(self, question):
-        return messagebox.askyesno(APP_NAME, question, parent=self.history_win or self.panel or self.root)
+        """Ask over the window someone is in, else the first of the app's that's open."""
+        focused = self._focused()
+        front = focused.winfo_toplevel() if focused is not None else None
+        over = question_parent((front, self.capture, self.history_win, self.panel))
+        return messagebox.askyesno(APP_NAME, question, parent=over or self.panel or self.root)
 
     def _refresh_history_count(self):
         self.history_count.set(core.history_count_text(len(core.list_history(self.history_dir)),
@@ -674,16 +703,18 @@ class App:
     def _fill_recent(self, most=4):
         """The newest few clips, small, on the History tab. A click copies that clip."""
         px, look, strip = self.px, self.look, self.recent
+        stems = core.list_history(self.history_dir)[:most]
+        if (strip, stems) == self.recent_shown:
+            return
         for child in strip.winfo_children():
             child.destroy()
-        self.recent_images = []
-        for column, stem in enumerate(core.list_history(self.history_dir)[:most]):
+        self.recent_images, self.recent_shown = [], (strip, stems)
+        for column, stem in enumerate(stems):
             try:
-                thumb = self._history_image(stem)
+                photo = ImageTk.PhotoImage(clips.read_picture(self.history_dir, stem, (px(118), px(76))))
             except OSError:
+                self.recent_shown = None  # maybe only just now: try again next time
                 continue
-            thumb.thumbnail((px(118), px(76)))
-            photo = ImageTk.PhotoImage(thumb)
             self.recent_images.append(photo)
             cell = tk.Frame(strip, bg=ui.FIELD)
             cell.grid(row=0, column=column, sticky="n", padx=(px(8) if column else 0, 0))
@@ -706,15 +737,13 @@ class App:
 
     def _bind_underline(self, widget):
         normal = widget.cget("font")
-        hover = self._hover_fonts.get(normal)
-        if hover is None:
-            hover = tkfont.Font(root=self.root, font=normal)
-            hover.configure(underline=True)
-            self._hover_fonts[normal] = hover
+        hover = tkfont.Font(root=self.root, font=normal)
+        hover.configure(underline=True)
         widget.bind("<Enter>", lambda _e, w=widget, f=hover: w.configure(font=f))
         widget.bind("<Leave>", lambda _e, w=widget, f=normal: w.configure(font=f))
 
-    def _flash_copied(self, widget, restore_text, *, label_fg=ui.MUTED):
+    def _flash_copied(self, widget, restore_text):
+        """widget (a button, or a muted caption) says Copied for a moment, then restore_text again."""
         if widget is None or not widget.winfo_exists():
             return
         prev = self._copy_timers.pop(widget, None)
@@ -738,13 +767,12 @@ class App:
             def undo(w=widget, text=restore_text):
                 self._copy_timers.pop(w, None)
                 if w.winfo_exists():
-                    w.configure(text=text, fg=label_fg)
-        self._copy_timers[widget] = self.root.after(1200, undo)
+                    w.configure(text=text, fg=ui.MUTED)
+        self._copy_timers[widget] = self.root.after(clips.COPIED_MS, undo)
 
     def _recent_copy(self, stem, caption, original):
-        self.history_copy(stem)
-        if self.status.get().startswith("Copied"):
-            self._flash_copied(caption, original, label_fg=ui.MUTED)
+        if self.history_copy(stem):
+            self._flash_copied(caption, original)
 
     def open_advanced(self):
         """The Advanced paste settings window: what most people never change, for apps that need a
@@ -851,13 +879,19 @@ class App:
 
     def show_history(self):
         """The clip history window: a grid of pictures with Copy, Paste to spot and Delete."""
-        if self.history_win is not None and self.history_win.winfo_exists():
-            self._fill_history()
-            self.history_win.deiconify()
-            self.history_win.lift()
-            self.history_win.focus_force()
-            return
         px, look = self.px, self._look()
+        if self.history_win is not None and self.history_win.winfo_exists():
+            if self.history_grid.look is look:
+                if self.history_win.state() == "withdrawn":
+                    self.history_grid.start_over()
+                self.history_grid.keyed = False  # the Enter that opened it may still be held: that only rings
+                self._fill_history()
+                self.history_win.deiconify()
+                self.history_win.lift()
+                self.history_win.focus_force()
+                self.history_grid.focus_set()
+                return
+            self.history_win.destroy()  # the display scaling changed: build it again
         win = tk.Toplevel(self.root, bg=ui.FACE)
         win.title("Clip history")
         win.geometry(f"{px(820)}x{px(600)}")
@@ -875,89 +909,61 @@ class App:
         hist_status.pack(side="left")
         self.status_strips.append((hist_lamp, hist_status))
         self._sync_status()
-        canvas = tk.Canvas(win, highlightthickness=0, bd=0, bg=ui.FACE)
-        scroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=scroll.set)
+        ui.on_change(win, "<Map>", self._history_back)
+        scroll = ttk.Scrollbar(win, orient="vertical")
+        grid = clips.ClipGrid(win, look, self.history_dir, {
+            "open": self.preview_clip, "paste": self.history_paste, "delete": self.history_delete,
+            "copy": lambda stem: self.history_copy(stem) and grid.say_copied(stem, "copy"),
+            "text": lambda stem: self.history_copy_text(stem) and grid.say_copied(stem, "text")})
+        grid.configure(yscrollcommand=(scroll, "set"))
+        scroll.configure(command=grid.scroll)
         scroll.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
-        inner = tk.Frame(canvas, bg=ui.FACE, padx=px(10), pady=px(10))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        win.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / plat.ui["wheel_step"]), "units"))
+        grid.pack(side="left", fill="both", expand=True)
+        win.bind("<MouseWheel>", lambda e: grid.scroll("scroll", int(-e.delta / plat.ui["wheel_step"]), "units"))
         win.bind("<Escape>", lambda _e: win.withdraw())
-        self.history_win, self.history_inner = win, inner
+        win.protocol("WM_DELETE_WINDOW", win.withdraw)
+        self.history_win, self.history_grid = win, grid
         self._fill_history()
         win.focus_force()
+        grid.focus_set()
 
     def _fill_history(self):
-        px, look = self.px, self._look()
-        for child in self.history_inner.winfo_children():
-            child.destroy()
-        self.history_images = []
+        """Put the clips there are now into the history window."""
+        self.history_stale = False
         stems = core.list_history(self.history_dir)
         self._refresh_history_count()
-        if not stems:
-            on, _keep = core.history_options(self.settings())
-            said = "Nothing yet. Every copy shows up here." if on else "The history is off. Turn it on under Settings."
-            look.words(self.history_inner, text=said, kind="value", fg=ui.MUTED).grid(padx=px(8), pady=px(8))
-        for index, stem in enumerate(stems):
-            cell = tk.Frame(self.history_inner, bg=ui.FACE, padx=px(8), pady=px(8))
-            cell.grid(row=index // 3, column=index % 3, sticky="n")
-            try:
-                with Image.open(self.history_dir / f"{stem}.png") as picture:
-                    picture.load()
-                    thumb = picture.copy()  # let go of the file, so Delete can remove it
-            except OSError:
-                continue
-            thumb.thumbnail((px(236), px(152)))
-            photo = ImageTk.PhotoImage(thumb)
-            self.history_images.append(photo)
-            tile = tk.Frame(cell, bg=ui.FIELD, width=px(244), height=px(160), cursor="hand2",
-                            highlightthickness=max(1, px(1)), highlightbackground=ui.RULE)
-            tile.pack()
-            tile.pack_propagate(False)
-            picture_lbl = tk.Label(tile, image=photo, bg=ui.FIELD, bd=0, cursor="hand2")
-            picture_lbl.pack(expand=True)
-            for part in (tile, picture_lbl):
-                part.bind("<Enter>", lambda _e, t=tile: t.configure(highlightbackground=ui.BLUE))
-                part.bind("<Leave>", lambda _e, t=tile: t.configure(highlightbackground=ui.RULE))
-                part.bind("<Button-1>", lambda _e, s=stem: self.preview_clip(s))
-            meta = tk.Frame(cell, bg=ui.FACE)
-            meta.pack(fill="x", pady=(px(5), px(3)))
-            look.words(meta, text=core.history_label(stem), kind="keys", fg=ui.MUTED).pack(side="left")
-            if core.history_text(self.history_dir, stem):
-                text_link = look.words(meta, text="Copy text", kind="keys", fg=ui.BLUE, cursor="hand2")
-                text_link.pack(side="right")
-                self._bind_underline(text_link)
-                text_link.bind("<Button-1>", lambda _e, s=stem, w=text_link: self.history_copy_text(s, w))
-            buttons = tk.Frame(cell, bg=ui.FACE)
-            buttons.pack(fill="x")
-            copy_btn = ui.Button(buttons, look, text="Copy", small=True)
-            copy_btn.command = lambda s=stem, b=copy_btn: self.history_copy(s, b)
-            copy_btn.pack(side="left")
-            ui.Button(buttons, look, text="Paste to spot", small=True,
-                      command=lambda s=stem: self.history_paste(s)).pack(side="left", padx=px(6))
-            ui.Button(buttons, look, text="Delete", small=True, kind="quiet",
-                      command=lambda s=stem: self.history_delete(s)).pack(side="right")
-        self.history_cells = len(self.history_images)
+        on, _keep = core.history_options(self.settings())
+        self.history_grid.show(stems, "Nothing yet. Every copy shows up here." if on
+                               else "The history is off. Turn it on under Settings.")
 
-    def _history_image(self, stem):
-        with Image.open(self.history_dir / f"{stem}.png") as picture:
-            picture.load()
-            return picture.copy()
+    def _history_changed(self):
+        """Clips came or went, or the history was turned on or off: show it. A history window out of
+        sight does nothing for it until it's back (_history_back)."""
+        if self.history_win is not None and self.history_win.winfo_exists() and self.history_win.winfo_viewable():
+            self._fill_history()
+            return
+        self.history_stale = True
+        self._refresh_history_count()
+
+    def _history_back(self):
+        if self.history_stale:
+            self._fill_history()
 
     def _clip_or_gone(self, stem):
-        """The clip's picture, or None (and the status says so, and the window catches up) when
-        it was deleted or is no longer kept."""
+        """The clip's picture, or None (and the status says why, and the window catches up) when
+        it was deleted, is no longer kept or can't be read."""
         try:
-            return self._history_image(stem)
-        except OSError:
+            return clips.read_picture(self.history_dir, stem)
+        except FileNotFoundError:
             self.status.set(f"The clip from {core.history_label(stem)} is gone: it was deleted or is no longer kept.")
-            if self.history_win is not None and self.history_win.winfo_exists():
-                self._fill_history()
-            return None
+        except OSError:
+            log.error(traceback.format_exc())
+            self.status.set(f"Couldn't open the clip from {core.history_label(stem)}: its file is damaged or in use.")
+        self._history_changed()
+        return None
 
     def history_copy(self, stem, button=None):
+        """Put a clip back on the clipboard. True when it's there."""
         if self.answering is not None:
             self._answering_busy()
             return
@@ -972,8 +978,10 @@ class App:
             return
         self.status.set(f"Copied the clip from {core.history_label(stem)}.")
         self._flash_copied(button, "Copy")
+        return True
 
-    def history_copy_text(self, stem, label=None, button=None):
+    def history_copy_text(self, stem, button=None):
+        """Put a clip's saved words on the clipboard. True when they're there."""
         if self.answering is not None:
             self._answering_busy()
             return
@@ -988,8 +996,8 @@ class App:
             self.status.set("Couldn't copy: the clipboard was busy. Try again.")
             return
         self.status.set(f"Copied text from {core.history_label(stem)}.")
-        self._flash_copied(label, "Copy text", label_fg=ui.BLUE)
         self._flash_copied(button, "Copy text")
+        return True
 
     def preview_clip(self, stem):
         """Open a zoom preview of a saved clip, with its OCR text when present."""
@@ -1048,15 +1056,14 @@ class App:
 
     def history_delete(self, stem):
         core.delete_history(self.history_dir, stem)
-        self._fill_history()
+        self._history_changed()
 
     def history_clear(self):
         count = len(core.list_history(self.history_dir))
         if count and self.confirm(f"Delete all {count} clips from the history? This can't be undone."):
             core.clear_history(self.history_dir)
             self.status.set("Cleared the clip history.")
-        if self.history_win is not None and self.history_win.winfo_exists():
-            self._fill_history()
+        self._history_changed()
 
     def save_history_options(self, *_):
         """Save the history settings from their fields. A change that would delete clips (keeping
@@ -1083,9 +1090,7 @@ class App:
             return
         if extra > 0:
             core.prune_history(self.history_dir, history["keep"])
-            if self.history_win is not None and self.history_win.winfo_exists():
-                self._fill_history()
-        self._refresh_history_count()
+        self._history_changed()
 
     # -- watching the area --
     #
@@ -1349,8 +1354,9 @@ class App:
             self._watch_resume(session)
             return True
         if session.files:
+            png = core.png_bytes(image) if session.files["format"] == "PNG" else None
             try:
-                core.save_capture(session.files, image)
+                core.save_capture(session.files, image, png=png)
             except OSError as error:
                 log.exception("save watched picture")
                 self.stop_watch(f"Stopped watching: couldn't save the picture. {self._save_problem(error)}",
@@ -1359,7 +1365,7 @@ class App:
             # No paste changed the screen. Compare the next look to exactly what was saved.
             session.detector.sent(thumb)
             session.paused = None
-            self._remember(image)
+            self._remember(image, png=png)
             return self._watch_count(session)
         if plat.modifiers_down() or plat.buttons_down() or not core.person_idle(
                 self.idle(), time.monotonic(), IDLE_BEFORE_SEND_S, plat.last_injected()):
@@ -1752,6 +1758,7 @@ class App:
             shown.set(core.display_hotkey_or_off(hotkeys.get(action)))
         for action, shown in self.key_texts.items():
             shown.set(core.button_keys(hotkeys, action))
+        self._refresh_guide()
         if self.tray is not None:
             self.tray.set_menu(self.tray_rows(hotkeys))
 
@@ -2578,16 +2585,16 @@ class App:
 
     def _copy_image(self, image, said, failed, note, files, flash_rect=None):
         """The clipboard and file get the very same capture. Either can succeed on its own."""
-        copied = True
+        copied, png = True, None
         try:
-            plat.image_to_clipboard(image)
+            png = plat.image_to_clipboard(image)
         except OSError:
             log.exception("copy to clipboard")
             copied = False
             said = f"{failed}: the clipboard was busy. Try again.{note}"
         if files:
             try:
-                path = core.save_capture(files, image)
+                path = core.save_capture(files, image, png=png)
                 said = (f"Copied and saved {path.name}." if copied else
                         f"Couldn't copy to the busy clipboard. Saved {path.name}.") + note
             except OSError as error:
@@ -2597,7 +2604,9 @@ class App:
         if copied:
             if flash_rect is not None:
                 self.flash(flash_rect)
-            self._remember(image)
+            self._remember(image, png=png)
+            if not self.picking:  # the copy a pick makes is the first of the first steps, not the second
+                self._copied_again()
         notify = files and (self.reshow or self.panel_look()) != "front"
         self._done(said)
         if notify:
@@ -2714,7 +2723,7 @@ class App:
                               on_done=on_done, remember=remember, deadline=time.time() + 3, started=time.monotonic(),
                               window=None, where=core.window_words(target), point=None, back=None, mouse_back=False,
                               activated=False, pasted=False, text_put=False, seq=None, clip=None, words=None,
-                              pasted_image=None, front_before=None, area_top=None, timers=[], ended=False,
+                              pasted_image=None, png=None, front_before=None, area_top=None, timers=[], ended=False,
                               cancelled=False, complete=False, reading=None, held_back=False, from_panel=from_panel)
         self.job = job
         if session is not None:
@@ -2828,7 +2837,8 @@ class App:
             self._paste_end(job, "Didn't paste: the clipboard was busy. Try again.", alert=True)
             return
         if job.remember:
-            self._remember(job.image, job.words)
+            self._remember(job.image, job.words, png=job.png)
+            self._copied_again()
         if not self._paste_window(job):
             return
         if job.steps[0][0] != "click":  # Keep my cursor: no click, so the mouse is left where it is
@@ -2854,7 +2864,10 @@ class App:
         if job.clip == what and plat.clipboard_seq() == job.seq:
             return
         if what == "picture":
-            plat.image_to_clipboard(job.pasted_image)
+            if job.pasted_image is job.image:  # not made smaller for the paste: the history keeps the same one
+                job.png = plat.image_to_clipboard(job.image, job.png)
+            else:
+                plat.image_to_clipboard(job.pasted_image)
         else:
             plat.text_to_clipboard(job.words if what == "words" else job.message)
             job.text_put = True  # the picture goes back on the clipboard however this ends
@@ -3046,7 +3059,7 @@ class App:
         try:
             if job.text_put:
                 job.text_put = False
-                plat.image_to_clipboard(job.image)
+                plat.image_to_clipboard(job.image, job.png)
             if job.from_panel and self.panel is not None and self.panel.state() == "normal":
                 self.reshow = "front"  # the destination may have covered the panel without us hiding it
             if alert:
@@ -3368,6 +3381,7 @@ class App:
             self._build_panel()
         self._refresh_panel()
         self._tab_opened(self.notebook.index("current"))
+        self.notebook.fit()
         self.panel.deiconify()
         self.panel.lift()
         self.panel.focus_force()
@@ -3395,6 +3409,7 @@ class App:
                 src_rect = tuple(live_src["rect"])
         self.map_picks = (src_rect, live_spot)
         self._draw_map()
+        self._refresh_guide()
         if getattr(self, "watch_btn", None) is not None and self.watch_btn.winfo_exists():
             self.watch_btn.set_kind("active_green" if self.watching else "plain")
         if getattr(self, "answer_btn", None) is not None and self.answer_btn.winfo_exists():
@@ -3635,6 +3650,7 @@ class App:
         self.status_strips.append((self.lamp, self.status_label))
         self.panel = p
         self._refresh_panel()  # the real words first, so the window is measured as it will be
+        self.notebook.fit()
         p.update_idletasks()
         width, height = p.winfo_reqwidth(), p.winfo_reqheight()
         screen_w, screen_h = plat.primary_size()
@@ -3668,6 +3684,89 @@ class App:
                 canvas.create_line(x + dx * near, y + dy * near, x + dx * far, y + dy * far, fill=ui.BLUE_ON_INK,
                                    width=line)
 
+    def guide_steps(self):
+        """The first steps to show now (core.guide_steps)."""
+        settings = self.settings()
+        keys = "" if "again" in self.taken else core.button_keys(settings["hotkeys"], "again")
+        granted = plat.permissions()
+        return core.guide_steps(settings, keys, any(not granted[what] for what in self.permission_rows))
+
+    def _copied_again(self):
+        """What's picked was copied once more: that ticks off the second of the first steps."""
+        if self.settings()["guide"] == "new":
+            self.save(guide="copied")
+
+    def _refresh_guide(self):
+        """The first steps, on top of the picture of the screens until they're done or skipped; done
+        is saved, so they stay away. This never opens the window or brings it up.
+
+        The picture stays in the layout underneath, and the card is made when it's wanted and
+        destroyed after: on a Mac, Tk can leave what's taken out and put back undrawn (ui.Tabs)."""
+        if self.panel is None:
+            return
+        steps = self.guide_steps()
+        if steps == self.guide_shown:
+            return
+        self.guide_shown = steps
+        if steps:
+            if self.guide is None:
+                self._make_guide()
+            self._draw_guide(steps)
+            return
+        focused = self._focused()
+        if self.guide.focus_lastfor() is self.guide_skip and (
+                focused is None or focused.winfo_toplevel() is self.panel):  # else it would bring the window up
+            self.show_btn.take_focus(self.guide_skip)
+        self.picture.tkraise(self.guide)
+        self.guide.destroy()
+        self.guide = None
+        if self.settings()["guide"] != "done":
+            self.save(guide="done")
+
+    def _make_guide(self):
+        look, px = self.look, self.px
+        self.guide = tk.Frame(self.picture.master, bg=ui.INK, padx=px(12), pady=px(8))
+        self.guide.grid(**dict(self.picture.grid_info(), sticky="nsew"))
+        self.guide.tkraise(self.picture)  # right after it in the Tab key's order too
+        head = tk.Frame(self.guide, bg=ui.INK)
+        head.pack(side="top", fill="x", pady=(0, px(6)))
+        look.words(head, text="FIRST STEPS", kind="label", fg=ui.DIM_ON_INK).pack(side="left")
+        self.guide_skip = ui.Button(head, look, text="Skip", small=True, command=self.skip_guide)
+        self.guide_skip.pack(side="right")
+        wide = int(self.map_canvas["width"]) + 2 * max(1, px(1)) - px(24)
+        self.guide_canvas = tk.Canvas(self.guide, width=wide, height=1, bg=ui.INK, highlightthickness=0, bd=0)
+        self.guide_canvas.pack(side="top")
+
+    def _draw_guide(self, steps):
+        """Each step with a box before it, ticked once it's done; the one to do now is the brightest."""
+        canvas, px, look = self.guide_canvas, self.px, self.look
+        canvas.delete("all")
+        side, left, y = px(12), px(20), 0
+        line = look.metrics(look.text)[1]
+        now = next(index for index, (_text, done) in enumerate(steps) if not done)
+        for index, (text, done) in enumerate(steps):
+            words = canvas.create_text(left, y, text=text, font=look.text, width=int(canvas["width"]) - left,
+                                       fill=ui.ON_INK if index == now else ui.DIM_ON_INK, anchor="nw")
+            top, thick = y + (line - side) // 2, max(1, px(1))
+            canvas.create_rectangle(thick, top, side, top + side, width=thick, fill=ui.LAMP_ON if done else "",
+                                    outline=ui.LAMP_ON if done else ui.BLUE_ON_INK if index == now else ui.DIM_ON_INK)
+            if done:
+                canvas.create_line(px(3), top + px(6), px(5), top + px(9), px(10), top + px(3), fill=ui.INK,
+                                   width=max(2, px(2)))
+            y = canvas.bbox(words)[3] + px(6)
+        canvas.configure(height=y - px(6))
+
+    def skip_guide(self):
+        """Put the first steps away. Settings has a button that brings them back."""
+        self.save(guide="done")
+        self._refresh_guide()
+
+    def show_guide(self):
+        """Settings' Show first steps: start them again, on the Snip tab."""
+        if self.save(guide="new"):
+            self._refresh_guide()
+            self.notebook.select(self.tab_names.index("Snip"))
+
     def _tab_snip(self, f, wrap):
         px, look = self.px, self.look
         f.grid_columnconfigure(1, weight=1)
@@ -3686,16 +3785,19 @@ class App:
         step(0, "1", ui.RED, "COPY FROM", self.area_text, "Pick", "pick", self._keys("pick"))
         look.rule(f).grid(row=1, column=0, columnspan=2, sticky="we", pady=px(7))
         step(2, "2", ui.BLUE, "PASTE INTO (OPTIONAL)", self.spot_text, "Pick paste spot", "spot")
-        picture = tk.Frame(f, bg=ui.FACE)
+        self.guide, self.guide_shown = None, []  # _refresh_guide puts the first steps up, if they're wanted
+        self.picture = picture = tk.Frame(f, bg=ui.FACE)
         picture.grid(row=0, column=2, rowspan=3, sticky="nse", padx=(gap, 0), pady=(px(5), 0))
-        ui.Button(picture, look, text="Show what's picked", command=lambda: self.run("show")).pack(
-            side="bottom", fill="x", pady=(px(8), 0))
+        self.show_btn = ui.Button(picture, look, text="Show what's picked", command=lambda: self.run("show"))
+        # Tk asks when the Tab key gets to it: no keyboard while the first steps are over it
+        self.show_btn.configure(takefocus=lambda _path: "0" if self.guide is not None else "")
+        self.show_btn.pack(side="bottom", fill="x", pady=(px(8), 0))
         self.map_frame = tk.Frame(picture, bg=ui.INK, padx=max(1, px(1)), pady=max(1, px(1)))
         self.map_frame.pack(side="top", fill="both", expand=True)
         self.map_canvas = tk.Canvas(self.map_frame, width=side, height=px(96), bg=ui.INK,
                                     highlightthickness=0, bd=0, cursor="hand2")
         self.map_canvas.pack(fill="both", expand=True)
-        self.map_canvas.bind("<Configure>", self._draw_map)
+        ui.on_change(self.map_canvas, "<Configure>", self._draw_map)
         self.map_canvas.bind("<Button-1>", lambda _e: self.run("show"))
         self.map_canvas.bind("<Enter>", lambda _e: self.map_frame.configure(bg=ui.BLUE_ON_INK))
         self.map_canvas.bind("<Leave>", lambda _e: self.map_frame.configure(bg=ui.INK))
@@ -3881,8 +3983,10 @@ class App:
                    text="Once a day it asks GitHub whether a newer version is out. Nothing is downloaded "
                         "until you click Update: then it gets the new version from its GitHub release, checks "
                         "it (on a Mac, Apple's signature too), installs it and starts it.").pack(anchor="w")
-        ui.Button(this, look, text="Check for updates", kind="go", command=self.check_now).pack(
-            anchor="w", pady=(px(6), 0))
+        buttons = tk.Frame(this, bg=ui.FIELD)
+        buttons.pack(fill="x", pady=(px(6), 0))
+        ui.Button(buttons, look, text="Check for updates", kind="go", command=self.check_now).pack(side="left")
+        ui.Button(buttons, look, text="Show first steps", command=self.show_guide).pack(side="right")
         look.words(this, textvariable=self.check_text, wrap=look.box_wrap(wrap)).pack(anchor="w", pady=(px(4), 0))
         advanced = section(3, "ADVANCED", "advanced")
         look.words(advanced, kind="small", fg=ui.MUTED, wrap=look.box_wrap(wrap),

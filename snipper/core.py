@@ -5,6 +5,7 @@ strings ("ctrl+alt+a" to a structured combo and back, plus the "Ctrl+Alt+A" disp
 instance names, and the box and spot math the app layer needs.
 """
 import functools
+import io
 import json
 import logging
 import math
@@ -635,7 +636,7 @@ def default_settings():
 
     >>> s = default_settings()
     >>> list(s)
-    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer', 'files']
+    ['version', 'box', 'source', 'spot', 'target', 'paste', 'message', 'hotkeys', 'history', 'watch', 'updates', 'autostart', 'tray_promoted', 'answer', 'files', 'guide']
     >>> s["source"]
     {'kind': 'area'}
     >>> s["hotkeys"]["pick"], s["paste"]["kind"], s["paste"]["wait"], s["history"], s["updates"]
@@ -655,7 +656,55 @@ def default_settings():
             "tray_promoted": False,
             "answer": {"submit": False, "backend": "auto", "about": "", "instruction": "", "prompt": False,
                        "recent": {}, "type_like": "fast", "recheck": "area"},
-            "files": {"folder": "", "format": "PNG", "watch": False}}
+            "files": {"folder": "", "format": "PNG", "watch": False}, "guide": "new"}
+
+
+# The first steps on the Snip tab: shown, shown with a copy made again since, and put away for good.
+GUIDE = ("new", "copied", "done")
+
+
+def _picks(settings):
+    """(whether something to copy is picked, whether a paste spot is) in clean settings.
+
+    >>> _picks(default_settings()), _picks(dict(default_settings(), source={"kind": "screen", "screen": {}}))
+    ((False, False), (True, False))
+    >>> _picks(dict(default_settings(), box=[1, 2, 3, 4], spot={"x": 1, "y": 2}, target={"exe": "x"}))
+    (True, True)
+    """
+    return (settings["source"]["kind"] != "area" or settings["box"] is not None,
+            bool(settings["spot"] and settings["target"]))
+
+
+def guide_steps(settings, keys, blocked=False):
+    """The first steps as [(what to do, whether it's done)], or [] when they're not to be shown:
+    skipped, or all done. keys: the Copy again shortcut as shown, "" when it has none that works.
+    blocked: a Mac still has a permission off, which comes before anything else.
+
+    >>> for step in guide_steps(default_settings(), "Ctrl+Alt+C"): print(step)
+    ('Click Pick, then drag over part of your screen.', False)
+    ('Press Ctrl+Alt+C to copy it again.', False)
+    ('Pick a paste spot for it, or skip this.', False)
+    >>> picked = dict(default_settings(), box=[1, 2, 3, 4])
+    >>> [done for _, done in guide_steps(picked, "")], guide_steps(picked, "")[1][0]
+    ([True, False, False], 'Click Copy again to copy it again.')
+    >>> all_done = dict(picked, guide="copied", spot={"x": 1, "y": 2}, target={"exe": "x"})
+    >>> guide_steps(all_done, ""), guide_steps(all_done, "", blocked=True), guide_steps(dict(picked, guide="done"), "")
+    ([], [], [])
+    >>> [text for text, _ in guide_steps(default_settings(), "Control+Option+C", blocked=True)][0]
+    'Turn on what the bottom of this window asks for.'
+    """
+    if settings["guide"] == "done":
+        return []
+    picked, spot = _picks(settings)
+    steps = [("Click Pick, then drag over part of your screen.", picked),
+             (f"Press {keys} to copy it again." if keys else "Click Copy again to copy it again.",
+              settings["guide"] == "copied"),
+             ("Pick a paste spot for it, or skip this.", spot)]
+    if all(done for _text, done in steps):
+        return []
+    if blocked:  # still three lines: Screen Recording needs a restart anyway, and the third is there after it
+        return [("Turn on what the bottom of this window asks for.", False), *steps[:2]]
+    return steps
 
 
 ANSWER_BACKENDS = ("auto", "claude", "codex", "chat")  # auto: Claude if found, else Codex, else the chat window
@@ -756,6 +805,8 @@ def migrate_v1(old):
         new["target"] = {"exe": target.get("exe", ""), "cls": target.get("cls", ""),
                          "title": target.get("title", ""), "rect": _box_list(target.get("rect"))}
     new["paste"] = paste_settings(None, old.get("enter", True), old.get("delay", 1.0))
+    if any(_picks(new)):
+        new["guide"] = "done"
     return new
 
 
@@ -871,6 +922,9 @@ def normalize(raw):
     ['chat', 'auto', 'auto']
     >>> normalize({"version": 3, "target": dict(chatgpt, title="Notepad"), "answer": {}})["answer"]["backend"]
     'auto'
+    >>> [normalize(dict(s, version=3))["guide"]  # someone who already uses it isn't shown the first steps
+    ...  for s in ({}, {"box": [1, 2, 3, 4]}, {"box": [1, 2, 3, 4], "guide": "new"}, {"guide": 5})]
+    ['new', 'done', 'new', 'new']
     """
     if not isinstance(raw, dict):
         return default_settings()
@@ -931,6 +985,8 @@ def normalize(raw):
                          recent=recent_instructions(answer.get("recent")),
                          type_like=type_like if type_like in TYPE_LIKE else "fast",
                          recheck=recheck if recheck in RECHECK else "area")
+    if raw.get("guide") not in GUIDE:  # a file from before the first steps
+        out["guide"] = "done" if any(_picks(out)) else "new"
     return out
 
 
@@ -1060,8 +1116,8 @@ def import_settings(src, dest):
     >>> s = load_settings(dest)
     >>> s["box"], s["spot"], s["paste"]["kind"], s["hotkeys"]["pick"], s["tray_promoted"], "junk" in s
     ([1, 2, 30, 40], {'x': 5, 'y': 6}, 'plain', 'ctrl+shift+q', False, False)
-    >>> s["source"]  # the box it brought is what it copies
-    {'kind': 'area'}
+    >>> s["source"], s["guide"]  # the box it brought is what it copies, and no first steps for an old hand
+    ({'kind': 'area'}, 'done')
     >>> _ = old.write_text("[1, 2]")
     >>> import_settings(old, dest)
     Traceback (most recent call last):
@@ -1082,6 +1138,8 @@ def import_settings(src, dest):
         settings["paste"]["wait"] = picked["paste"]["wait"]
     if "box" in carried:
         settings["source"] = {"kind": "area"}
+    if picked["guide"] == "done":
+        settings["guide"] = "done"
     save_settings(dest, settings)
     return carried, left_out
 
@@ -2173,9 +2231,28 @@ def capture_folder(files):
     return Path(files["folder"]) if files["folder"] else Path.home() / "Pictures" / APP_NAME
 
 
-def save_capture(files, image, now=None):
+def png_bytes(image):
+    """image as a PNG that keeps its dpi (a Retina grab says 144, so it comes back at its size on
+    screen) and its color profile (a Mac's screen pictures carry the display's, and without it the
+    colors shift when the PNG is pasted). A big screen takes 0.15 s, so a copy makes one and
+    everything that keeps it shares it.
+
+    >>> from PIL import Image
+    >>> pic = Image.new("RGB", (4, 3), "red")
+    >>> pic.info.update(dpi=(144, 144), icc_profile=b"a display's profile")
+    >>> with Image.open(io.BytesIO(png_bytes(pic))) as again:
+    ...     again.size, again.getpixel((0, 0)), [round(v) for v in again.info["dpi"]], again.info["icc_profile"]
+    ((4, 3), (255, 0, 0), [144, 144], b"a display's profile")
+    """
+    out = io.BytesIO()
+    image.save(out, "PNG", **{key: image.info[key] for key in ("dpi", "icc_profile") if image.info.get(key)})
+    return out.getvalue()
+
+
+def save_capture(files, image, now=None, png=None):
     """Save a full-size picture outside the rolling clip history. Never overwrite another
-    picture, even if the clock repeats or another instance picks the same name.
+    picture, even if the clock repeats or another instance picks the same name. png is image's
+    png_bytes, when the caller has them.
 
     >>> from PIL import Image
     >>> folder = Path(tempfile.mkdtemp())
@@ -2183,7 +2260,7 @@ def save_capture(files, image, now=None):
     >>> pic, when = Image.new("RGBA", (4, 3), "red"), datetime(2026, 12, 5, 14, 5)
     >>> first = save_capture(files, pic, when)
     >>> second = save_capture(files, Image.new("RGB", (1, 1)), when)
-    >>> third = save_capture(dict(files, format="JPEG"), pic, when)
+    >>> third = save_capture(dict(files, format="JPEG"), pic, when, png=png_bytes(pic))
     >>> clear_history(folder)
     0
     >>> for path in (first, second, third):
@@ -2199,11 +2276,12 @@ def save_capture(files, image, now=None):
     stem = f"{APP_NAME} {(now or datetime.now()):%Y-%m-%d %H-%M-%S}"
     fmt = files["format"]
     ext = "jpg" if fmt == "JPEG" else "png"
-    dpi = image.info.get("dpi")
-    options = {"dpi": dpi} if dpi else {}
     if fmt == "JPEG":
-        image = image.convert("RGB")
-        options["quality"] = 95
+        dpi, out = image.info.get("dpi"), io.BytesIO()
+        image.convert("RGB").save(out, "JPEG", quality=95, **({"dpi": dpi} if dpi else {}))
+        data = out.getvalue()
+    else:
+        data = png or png_bytes(image)
     count = 1
     while True:
         suffix = f" ({count})" if count > 1 else ""
@@ -2215,7 +2293,7 @@ def save_capture(files, image, now=None):
             count += 1
     try:
         with stream:
-            image.save(stream, fmt, **options)
+            stream.write(data)
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -2324,12 +2402,15 @@ def history_text(folder, stem):
     ('Hello', None)
     >>> history_text(folder, "../settings") is None
     True
+    >>> _ = (folder / "20261205-180102-345Z-0002.txt").write_text("saved again by some editor", encoding="utf-16")
+    >>> history_text(folder, "20261205-180102-345Z-0002") is None
+    True
     """
     if _history_key(stem) is None:
         return None
     try:
         text = (Path(folder) / f"{stem}.txt").read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return text or None
 
@@ -2347,9 +2428,9 @@ def clear_history(folder):
     return len(prune_history(folder, 0))
 
 
-def save_history(folder, image, text=None, now=None, keep=50):
+def save_history(folder, image, text=None, now=None, keep=50, png=None):
     """Save a clip as a PNG (and its words beside it as .txt, when there are some), then keep only
-    the newest keep. Returns its name.
+    the newest keep. png is image's png_bytes, when the caller has them. Returns its name.
 
     >>> import tempfile
     >>> from PIL import Image
@@ -2370,8 +2451,12 @@ def save_history(folder, image, text=None, now=None, keep=50):
     while (folder / f"{stem}.png").exists():
         count += 1
         stem = history_stem(when, count)
-    dpi = image.info.get("dpi")  # a Retina grab says 144, so the clip copies back at its size on screen
-    image.save(folder / f"{stem}.png", "PNG", **({"dpi": dpi} if dpi else {}))
+    data, path = png or png_bytes(image), folder / f"{stem}.png"
+    try:
+        path.write_bytes(data)
+    except OSError:
+        path.unlink(missing_ok=True)  # half a picture (the disk is full) would show as a broken clip
+        raise
     if text and text.strip():
         (folder / f"{stem}.txt").write_text(text, encoding="utf-8")
     prune_history(folder, keep)

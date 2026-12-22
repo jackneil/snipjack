@@ -57,6 +57,8 @@ If SnipJack moves an open panel out of the way, it brings it back when the actio
 
 ## The Snip tab
 
+The first time you open SnipJack, **First steps** is at the top right: pick something, copy it again with its shortcut, and pick a paste spot if you want one. Each step ticks itself off when you do it, and after the last one the picture of your screens takes its place. **Skip** puts it away sooner, and **Show first steps** under Settings brings it back.
+
 - **1, Copy from:** what it copies (an area's size and place, the window, or the screen) and the Pick button.
 - **2, Paste into:** the paste spot's app and window, and the Pick paste spot button. Click the spot where pastes should go: a chat box, a field, a document. As you move the mouse over windows, a blue crosshair and hint badge show the target window, whether it will switch **Each paste** for that app, or warn if a window floats or is the same window as Copy from. On a Mac, a window that floats over the others (a palette, a launcher) can't be a paste spot, and it says so.
 - **The picture of your screens:** what it copies as a red box and the paste spot as a blue ring. Click the picture or **Show what's picked** to outline them on the real screens for a few seconds without blocking hotkeys or clicks; click **Show what's picked** (or the picture) again, or press Esc in the window, to clear them sooner.
@@ -204,6 +206,8 @@ History keeps copies, pastes and changes saved or sent by Watch. The History tab
 
 The clip history window shows each clip with the time it was taken (and a **Copy text** link when text was saved from Copy as text or a text paste), three buttons (**Copy** puts it back on the clipboard, **Paste to spot** pastes it into the paste spot the way Copy and paste now does, and **Delete** removes it), plus a status line at the bottom. Click a clip thumbnail to open a larger preview with selectable saved text, press **Open folder** to open the clips folder, **Clear all** to delete them all after asking, or press Esc to close the window.
 
+It works from the keyboard too. The arrow keys, Page Up, Page Down, Home and End move from clip to clip, Tab moves through a clip's picture and buttons and on to the next clip, and Space or Enter presses the one with the ring. After a Delete you're on the clip that took its place.
+
 ![The History tab](docs/images/history-tab.png)
 
 ## Shortcuts
@@ -313,7 +317,7 @@ Check for updates and Update, chosen in the menu, say how they're going in a sma
 
 ## First run on a Mac
 
-The app needs two permissions, which you turn on in System Settings, Privacy and Security:
+The app needs two permissions, which you turn on in System Settings, Privacy and Security. First steps on the Snip tab starts with them:
 
 - **Accessibility**, so it can click the paste spot and press Command+V and Return in the other app.
 - **Screen Recording**, so it can copy what other apps show on screen.

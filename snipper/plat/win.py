@@ -38,7 +38,9 @@ A person at the keyboard
                                   and the margin covers one step on each reading with room.
 
 Clipboard
-    image_to_clipboard(img)       Replace the clipboard with img, as a bitmap and as a PNG.
+    image_to_clipboard(img, png)  Replace the clipboard with img, as a bitmap and as a PNG (png:
+                                  its core.png_bytes, when the caller has them). Returns that PNG,
+                                  so whatever keeps the picture next needn't make it again.
     text_to_clipboard(text)       Replace the clipboard with plain text.
     clipboard_text() -> str|None  The clipboard's plain text, or None when it holds none.
     clipboard_image_size()        (width, height) of the clipboard's bitmap, or None.
@@ -184,9 +186,12 @@ monitors, no permissions to ask for, nothing to hand back)
                                   a paste keystroke arrives as), cancel_buttons, hint_y, click_refused,
                                   os_name, and the flags mac_words, permission_lines (the window shows
                                   a line and a button per missing permission), hand_back (Tk takes the
-                                  front whenever it shows a window, so give it back after a paste) and
+                                  front whenever it shows a window, so give it back after a paste),
                                   display_scaling (Tk's scaling follows the display's, so text grows
-                                  with it).
+                                  with it), stack_pages (every tab's page stays in the layout,
+                                  the open one on top, instead of only the open one) and
+                                  event_timer (Python answers a window event from a timer, not
+                                  inside it).
     tk_started(root, on_quit=None, on_reopen=None)
                                   Tk is up; on_quit and on_reopen are for the OS's quit and reopen
                                   requests where it sends them.
@@ -274,6 +279,8 @@ ui = {
     "click_refused": "Didn't paste: Windows refused the click.", "os_name": "Windows",
     "mac_words": False, "permission_lines": False, "hand_back": False, "display_scaling": True,
     "note_corner": "bottom right",  # where toast() puts a note: above the taskbar's notification area
+    "stack_pages": False,  # a tab's page leaves the layout while another is open (ui.Tabs)
+    "event_timer": False,  # Python can answer a window event right in it (ui.on_change)
     "ocr_budget_s": 2.5,  # Copy as text tries cleaned-up views of the area for this long (a read is about 0.1 s)
 }
 
@@ -1797,12 +1804,13 @@ def _dib_size(header):
     return width, abs(height)
 
 
-def image_to_clipboard(img):
-    """Put the image on the clipboard as a bitmap and as a PNG."""
-    bmp, png = io.BytesIO(), io.BytesIO()
+def image_to_clipboard(img, png=None):
+    """Put the image on the clipboard as a bitmap and as a PNG (png, or one made here). Returns that PNG."""
+    bmp = io.BytesIO()
     img.convert("RGB").save(bmp, "BMP")
-    img.save(png, "PNG")
-    _set_clipboard([(CF_DIB, bmp.getvalue()[14:]), (PNG_FORMAT, png.getvalue())])
+    png = png or core.png_bytes(img)
+    _set_clipboard([(CF_DIB, bmp.getvalue()[14:]), (PNG_FORMAT, png)])
+    return png
 
 
 def text_to_clipboard(text):

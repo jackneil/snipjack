@@ -512,9 +512,9 @@ class SelfTest:
 
     def flat_widgets(self, win, part):
         """The widgets in part (a frame of win) that should show something but are one flat color in
-        a picture of the screen: words, a picture, a text box, a number box or a check box. Tk on a
-        Mac can leave a widget undrawn while every value in it is right, which no other check sees.
-        Raises core.PermissionNeeded("screen") on a Mac without Screen Recording."""
+        a picture of the screen: words, a picture, a drawing, a text box, a number box or a check
+        box. Tk on a Mac can leave a widget undrawn while every value in it is right, which no other
+        check sees. Raises core.PermissionNeeded("screen") on a Mac without Screen Recording."""
         from tkinter import ttk
         covering = [h.win for h in (self.source, self.target) if h is not None and h.win.winfo_viewable()]
         for helper in covering:  # kept on top, so they'd be in the picture
@@ -534,6 +534,9 @@ class SelfTest:
             if isinstance(widget, tk.Label):
                 if not (str(widget.cget("text")).strip() or widget.cget("image")):
                     continue
+            elif isinstance(widget, tk.Canvas):  # a button is one too
+                if not widget.find_all():
+                    continue
             elif not isinstance(widget, (ttk.Entry, ttk.Spinbox, ttk.Checkbutton)):
                 continue
             x, y = widget.winfo_rootx() - left, widget.winfo_rooty() - top
@@ -543,12 +546,14 @@ class SelfTest:
             if not widget.winfo_viewable() or w < 4 or h < 4 or off_screen:
                 continue
             # a box's border is its outermost pixel (all an empty text box shows), so it's kept; words
-            # lose a pixel all round, so no neighbor's edge gets in
-            inset = 1 if isinstance(widget, tk.Label) else 0
+            # lose a pixel all round, so no neighbor's edge gets in; a button loses its edge and its
+            # ring, which show without its words
+            inset = 1 if isinstance(widget, tk.Label) else widget.face.inset if isinstance(widget, ui.Button) else 0
             box = tuple(round(v * scale) for v in (x + inset, y + inset, x + w - inset, y + h - inset))
             if picture.crop(box).getcolors(1) is not None:  # None: more than one color
-                flat.append(f"{widget.winfo_class()} {str(widget.cget('text'))[:30]!r}"
-                            if isinstance(widget, (tk.Label, ttk.Checkbutton)) else widget.winfo_class())
+                words = (widget.text if isinstance(widget, ui.Button) else widget.cget("text")
+                         if isinstance(widget, (tk.Label, ttk.Checkbutton)) else None)
+                flat.append(widget.winfo_class() if words is None else f"{type(widget).__name__} {str(words)[:30]!r}")
         return flat
 
     def window_shot(self, suffix, win):
@@ -617,7 +622,7 @@ class SelfTest:
         self.app.notebook.select(0)
         self.pump(0.2)
         next(w for w in ui.descendants(self.app.panel)
-             if isinstance(w, ui.Button) and w.title.cget("text") == text).invoke()
+             if isinstance(w, ui.Button) and w.text == text).invoke()
 
     # -- running it --
 
@@ -748,6 +753,8 @@ class SelfTest:
         pump(3, until=lambda: plat.clipboard_image_size() is not None)
         check("the copy hotkey copies the remembered box", plat.clipboard_image_size() == size,
               plat.clipboard_image_size(), needs=screen)
+        check("...and ticks off the second of the first steps, after the pick",
+              [done for _text, done in app.guide_steps()] == [True, True, False], app.guide_steps(), needs=both)
         check("the flash shows", bool(app.last_flash), needs=screen)
         check("the flash leaves focus where it was", bool(app.last_flash) and plat.foreground_window() == before,
               needs=screen)
@@ -767,6 +774,7 @@ class SelfTest:
         check("clicking a spot remembers it", spot == (cx, cy), spot)
         check("...and the window under it", bool(saved_target) and saved_target["cls"] == plat.own_window_class(),
               saved_target)
+        check("...and the first steps are done", app.guide_steps() == [], app.guide_steps(), needs=both)
 
         self.set_paste(kind="send", wait=0.4)
         back = plat.cursor()
@@ -2344,8 +2352,11 @@ class SelfTest:
             for name in ("each copy is kept in the clip history", "with keep at 3, only the newest 3 stay",
                          "with the history off, nothing is written", "copied text is kept beside its picture",
                          "the history window shows each clip", "Copy in the history puts that clip on the clipboard",
+                         "...and so does the keyboard, with the ring on what it presses",
                          "Paste to spot sends that clip to the paste spot, without adding it again",
-                         "Delete takes one clip out", "Clear all asks first, and only clears on yes"):
+                         "Delete takes one clip out", "...and so does a held Space, however long it's held",
+                         "Clear all asks first, and only clears on yes",
+                         "Copy on a clip that's gone says so, and the window catches up"):
                 check(name, False, needs=("screen",))
             return
         source = self.ensure_source()
@@ -2393,29 +2404,52 @@ class SelfTest:
 
         app.run("history")
         pump(1, until=lambda: app.history_win is not None)
-        pump(0.5)
-        stems = core.list_history(app.history_dir)
-        check("the history window shows each clip", app.history_cells == len(stems) == 3,
-              (app.history_cells, stems))
+        grid, stems = app.history_grid, core.list_history(app.history_dir)
+        pump(5, until=lambda: grid.pictures_in_view() == 3)
+        check("the history window shows each clip", grid.stems == stems and grid.pictures_in_view() == len(stems) == 3,
+              (grid.stems, grid.pictures_in_view(), stems))
         self.window_shot("-history", app.history_win)
+
+        def click(stem, part):
+            left, top, right, bottom = grid.cells[stem].boxes[part]
+            x, y = (left + right) // 2, int((top + bottom) // 2 - grid.canvasy(0))
+            for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                grid.event_generate(event, x=x, y=y)
+
         oldest = stems[-1]
         plat.clear_clipboard()
-        app.history_copy(oldest)
+        click(oldest, "copy")
         check("Copy in the history puts that clip on the clipboard", plat.clipboard_image_size() == size_of(oldest),
               (plat.clipboard_image_size(), size_of(oldest)))
+        plat.clear_clipboard()
+        grid.start_over()
+        grid.focus_force()
+        for keysym in ("Tab", "Right", "Tab", "Return"):  # the ring on the first clip, the second, its Copy
+            self.key(grid, keysym)
+            pump(0.05)
+        check("...and so does the keyboard, with the ring on what it presses",
+              (grid.at, grid.part) == (stems[1], "copy") and plat.clipboard_image_size() == size_of(stems[1]),
+              (grid.at, grid.part, plat.clipboard_image_size(), size_of(stems[1])))
         target.clear()
-        target.text.focus_set()
         self.set_paste(kind="plain")
         app.save(message="")
-        app.history_paste(oldest)
+        click(oldest, "paste")
         pump(0.3)
         self.wait_idle()
         check("Paste to spot sends that clip to the paste spot, without adding it again",
               len(target.pastes) == 1 and core.list_history(app.history_dir) == stems,
               (target.pastes, app.status.get()), needs=("access",))
-        app.history_delete(stems[0])
-        check("Delete takes one clip out", core.list_history(app.history_dir) == stems[1:]
-              and app.history_cells == 2, core.list_history(app.history_dir))
+        click(stems[0], "delete")
+        check("Delete takes one clip out", core.list_history(app.history_dir) == grid.stems == stems[1:],
+              (core.list_history(app.history_dir), grid.stems, stems))
+        grid.focus_force()
+        self.key(grid, "Left")  # the ring onto Delete, where the click left the keyboard
+        for events in (("KeyPress",), ("KeyPress",), ("KeyRelease", "KeyPress"), ("KeyRelease", "KeyPress"), ("KeyRelease",)):
+            for event in events:  # a held key: on Windows press after press, on a Mac a release before each repeat
+                grid.event_generate(f"<{event}-space>")
+            pump(0.03)
+        check("...and so does a held Space, however long it's held",
+              core.list_history(app.history_dir) == grid.stems == stems[2:], (grid.stems, grid.part, stems))
         asked = []
         app.confirm = lambda question: asked.append(question) or False
         app.history_clear()
@@ -2423,16 +2457,16 @@ class SelfTest:
         app.confirm = lambda question: asked.append(question) or True
         app.history_clear()
         check("Clear all asks first, and only clears on yes",
-              kept == 2 and len(asked) == 2 and not core.list_history(app.history_dir), (kept, asked))
+              kept == 1 and len(asked) == 2 and not core.list_history(app.history_dir), (kept, asked))
         app.confirm = app._ask
         stem = core.save_history(app.history_dir, Image.new("RGB", (8, 8)))
         app._fill_history()
-        shown = app.history_cells
+        shown = len(grid.stems)
         core.delete_history(app.history_dir, stem)  # gone behind the window's back
         app.history_copy(stem)
         check("Copy on a clip that's gone says so, and the window catches up",
               shown == 1 and app.status.get().endswith(" is gone: it was deleted or is no longer kept.")
-              and app.history_cells == 0, (shown, app.status.get(), app.history_cells))
+              and not grid.stems, (shown, app.status.get(), grid.stems))
         app.history_win.destroy()
         app.history_win = None
 
@@ -2900,9 +2934,17 @@ class SelfTest:
         for helper in (self.source, self.target):  # they'd sit over the big window in the pictures
             if helper is not None:
                 helper.win.withdraw()
-        seen, flat = {}, {}
+        seen, flat, guide = {}, {}, app.settings()["guide"]
         scales = (("100", 1), ("200", 2)) if plat.ui["display_scaling"] else (("100", 1),)
+
+        def look_at(where, win, part):
+            try:
+                flat[where] = self.flat_widgets(win, part)
+            except core.PermissionNeeded:
+                flat[where] = ["no picture: Screen Recording is off"]
+
         try:
+            app.save(guide="done")
             for label, factor in scales:
                 self.root.tk.call("tk", "scaling", base * factor)
                 app.rebuild_panel()
@@ -2915,10 +2957,14 @@ class SelfTest:
                     pump(0.3)
                     opened.append(app.notebook.index("current") == index)
                     self.window_shot(f"-{label}-{name.lower().replace(' ', '-')}", app.panel)
-                    try:
-                        flat[f"{label} {name}"] = self.flat_widgets(app.panel, app.notebook.select())
-                    except core.PermissionNeeded:
-                        flat[f"{label} {name}"] = ["no picture: Screen Recording is off"]
+                    look_at(f"{label} {name}", app.panel, app.notebook.select())
+                app.show_guide()  # put up over the picture of the screens, then skipped
+                pump(0.3)
+                self.window_shot(f"-{label}-first-steps", app.panel)
+                look_at(f"{label} First steps", app.panel, app.guide)
+                app.skip_guide()
+                pump(0.3)
+                look_at(f"{label} the picture after them", app.panel, app.picture)
                 seen[label] = {"tabs": all(opened) and len(opened) == len(app.tab_names) + 1,
                                "size": (app.panel.winfo_width(), app.panel.winfo_height()),
                                "line": tkfont.Font(root=self.root, font=app.look.text).metrics("linespace")}
@@ -2926,16 +2972,14 @@ class SelfTest:
                 options = app.answer_options.win
                 pump(20, until=lambda: app.answer_options.states)  # the real CLIs' status commands
                 self.window_shot(f"-{label}-answer-options", options)
-                try:
-                    flat[f"{label} Answer it options"] = self.flat_widgets(options, options)
-                except core.PermissionNeeded:
-                    flat[f"{label} Answer it options"] = ["no picture: Screen Recording is off"]
+                look_at(f"{label} Answer it options", options, options)
                 seen[label]["options"] = (options.winfo_width(), options.winfo_height())
                 app.answer_options.close()
         finally:
             if app.answer_options is not None:
                 app.answer_options.close()
             self.root.tk.call("tk", "scaling", base)
+            app.save(guide=guide)
             app.rebuild_panel()
             pump(0.3)
         check(f"every tab of the window opens ({', '.join(app.tab_names)})",
