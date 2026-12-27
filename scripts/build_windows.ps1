@@ -21,8 +21,9 @@ One command, from any folder:
    the signing script's exit code. -Release -AllowUnsigned builds without a signature on purpose
    and says RELEASE IS UNSIGNED, loudly; a signing setup that is there but broken still fails it.
 4. Zips the app folder as dist\SnipJack-windows.zip.
-5. Compiles packaging\windows\installer.iss with Inno Setup 6 into dist\SnipJack-Setup.exe,
-   and signs and checks that the same way.
+5. Compiles packaging\windows\installer.iss with Inno Setup 6 into dist\SnipJack-Setup.exe. When
+   the exe was signed, Inno runs scripts\sign_windows.ps1 on the uninstaller and on Setup as it
+   makes them, and stops if either has no signature. Setup is then checked the same way as the exe.
 6. Prints the SHA-256 of each artifact and writes them to dist\SHA256SUMS-windows.txt. (A
    release's SHA256SUMS.txt covers the Mac file too: scripts\release_sums.py writes it.)
 
@@ -134,12 +135,20 @@ function Invoke-Sign {
     if ($NoSign) { return }
     & $sign -Files $File
     if ($LASTEXITCODE -ne 0) { throw "Signing $(Split-Path -Leaf $File) failed" }
-    if (-not $Release) { return }
+    Assert-Signed $File
+}
+
+function Assert-Signed {
     # a release is judged by the file's own signature, not by what the signing script said
-    $status = (Get-AuthenticodeSignature -LiteralPath $File).Status
+    param([string]$File)
+    if (-not $Release) { return }
+    $signature = Get-AuthenticodeSignature -LiteralPath $File
+    $status = $signature.Status
     $leaf = Split-Path -Leaf $File
     if ($status -eq "Valid") {
-        Write-Host "Signature checked: $leaf is signed and valid"
+        # the certificate lasts three days: only the timestamp keeps the signature good after that
+        if (-not $signature.TimeStamperCertificate) { throw "$leaf is signed but has no timestamp, so its signature would soon expire" }
+        Write-Host "Signature checked: $leaf is signed by $($signature.SignerCertificate.GetNameInfo('SimpleName', $false)) and timestamped"
     } elseif ($status -eq "NotSigned" -and $AllowUnsigned) {
         $script:Unsigned += $leaf
         Write-Host "RELEASE IS UNSIGNED: $leaf has no signature (-AllowUnsigned)" -ForegroundColor Yellow
@@ -241,11 +250,18 @@ $isccArgs += "/DSourceDir=$appDir"
 $icon = Join-Path $Build "pyinstaller\snipper\icon\snipper.ico"  # the spec draws it there (workpath\icon)
 if (-not (Test-Path -LiteralPath $icon)) { throw "The spec made no icon at $icon" }
 $isccArgs += "/DIconFile=$icon"
+# Setup and the uninstaller inside it are signed exactly when the app was. $q and $f are Inno's: a
+# quote, and the file to sign.
+$innoSigns = (Get-AuthenticodeSignature -LiteralPath $exe).Status -eq "Valid"
+if ($innoSigns) {
+    $isccArgs += "/DSigned"
+    $isccArgs += '/Ssnipjack=$q' + (Get-Process -Id $PID).Path + '$q -NoProfile -File $q' + $sign + '$q -Files $f'
+}
 $isccArgs += (Join-Path $Packaging "installer.iss")
 Invoke-Native $iscc $isccArgs
 $setup = Join-Path $Dist "SnipJack-Setup.exe"
 if (-not (Test-Path -LiteralPath $setup)) { throw "Inno Setup made no $setup" }
-Invoke-Sign $setup
+if ($innoSigns) { Assert-Signed $setup } else { Invoke-Sign $setup }
 
 # 6. checksums
 $sums = foreach ($file in @($exe, $zip, $setup)) {
