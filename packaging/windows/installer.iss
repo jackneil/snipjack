@@ -37,6 +37,13 @@ UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
 SetupIconFile={#IconFile}
 OutputBaseFilename=SnipJack-Setup
+; Inno signs Setup, the uninstaller and the temporary copies Setup runs, and stops if any of them
+; ends up without a signature. The build script defines Signed, and this tool, when it signed the app.
+#ifdef Signed
+SignTool=snipjack
+SignedUninstaller=yes
+SignToolRetryDelay=5000
+#endif
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

@@ -22,7 +22,7 @@ Copy part of your screen, a whole window or a whole screen with one key. Save it
 
 ## Download
 
-- Windows installer: [SnipJack-Setup.exe](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-Setup.exe)
+- Windows installer: [SnipJack-Setup.exe](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-Setup.exe). It's signed by Jack Neil.
 - Windows, no installer: [SnipJack-windows.zip](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-windows.zip). Unzip it anywhere and run `SnipJack.exe`.
 - Mac: [SnipJack-mac.dmg](https://github.com/jackneil/snipjack/releases/latest/download/SnipJack-mac.dmg). Open it and drag SnipJack to Applications. It's signed and notarized by Apple.
 
@@ -370,7 +370,7 @@ A Mac app has no console, so give the self-test a file to write to: `open -n "/A
 
 `scripts\build_windows.ps1` builds the app folder, its zip and the installer into `dist\`, and prints the SHA-256 of each. Run it in PowerShell 7 (`pwsh`). It needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e --scope user`). It installs its Python packages from `packaging\windows\requirements-lock.txt`, which pins every file by its hash. After you change `requirements.txt` or `packaging\windows\build-requirements.txt`, remake the lock with the uv command at its top; the build stops while they disagree. Every build starts the new app once with `--smoke` and stops unless it answers ok.
 
-A plain build signs the files with Azure Artifact Signing when that's set up (see `scripts\sign_windows.ps1`), and skips signing otherwise. For a release, add `-Release`: it starts from a new build venv and stops unless the app and the installer carry a valid signature. `-Release -AllowUnsigned` makes an unsigned release on purpose and says RELEASE IS UNSIGNED; Windows warns whoever runs an unsigned app.
+A plain build signs the files with Azure Artifact Signing when that's set up (see `scripts\sign_windows.ps1`), and skips signing otherwise. For a release, add `-Release`: it starts from a new build venv and stops unless the app, the installer and the uninstaller are signed. `-Release -AllowUnsigned` makes an unsigned release on purpose and says RELEASE IS UNSIGNED; Windows warns whoever runs an unsigned app.
 
 ### The Mac app and disk image
 
